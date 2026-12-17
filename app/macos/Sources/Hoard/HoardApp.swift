@@ -109,6 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     override init() {
         let env = ProcessInfo.processInfo.environment
         let settings = SettingsModel(path: UserDefaults.standard.string(forKey: Self.pathKey) ?? "",
+                                     bundled: AllmyramLocator.bundledCLI(in: .main),
                                      environmentPATH: env["PATH"], home: NSHomeDirectory())
         model = AppModel(store: HoardStore(), settings: settings)
         super.init()

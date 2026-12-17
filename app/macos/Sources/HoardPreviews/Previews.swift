@@ -207,6 +207,9 @@ struct Previews {
         scenes.append(Scene(name: "settings-not-found", size: nil, view: AnyView(SettingsView(settings: notFound))))
         let badPath = SettingsModel(path: "/opt/tools/allmyram", environmentPATH: "/nonexistent", home: "/nonexistent")
         scenes.append(Scene(name: "settings-bad-path", size: nil, view: AnyView(SettingsView(settings: badPath))))
+        let bundled = SettingsModel(path: "", bundled: URL(fileURLWithPath: "/Applications/Hoard.app/Contents/Helpers/allmyram"),
+                                    environmentPATH: "/nonexistent", home: "/nonexistent")
+        scenes.append(Scene(name: "settings-bundled", size: nil, view: AnyView(SettingsView(settings: bundled))))
         return scenes
     }
 

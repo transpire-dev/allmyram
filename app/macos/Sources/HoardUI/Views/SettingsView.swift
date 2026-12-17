@@ -25,7 +25,7 @@ public struct SettingsView: View {
                     .font(.callout)
                 HStack {
                     Button("Choose…", action: choose)
-                    Button("Search Instead", action: settings.useSearch)
+                    Button(settings.defaultButtonTitle, action: settings.useSearch)
                         .disabled(!settings.canUseSearch)
                     Spacer()
                     Button("Apply", action: settings.apply)

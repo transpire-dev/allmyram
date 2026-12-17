@@ -2,7 +2,7 @@
 # Generated into build/Hoard.xcodeproj by `just app-e2e`; never checked in.
 name: Hoard
 options:
-  bundleIdPrefix: local.allmyram
+  bundleIdPrefix: org.allmyram
   deploymentTarget:
     macOS: "15.0"
   createIntermediateGroups: true
@@ -25,7 +25,7 @@ targets:
     info:
       path: ../../build/Hoard-Info.plist
       properties:
-        CFBundleIdentifier: local.allmyram.hoard
+        CFBundleIdentifier: org.allmyram.hoard.dev
         CFBundleExecutable: Hoard
         CFBundleName: Hoard
         CFBundleShortVersionString: "0.1.0"
@@ -35,7 +35,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: Hoard
-        PRODUCT_BUNDLE_IDENTIFIER: local.allmyram.hoard
+        PRODUCT_BUNDLE_IDENTIFIER: org.allmyram.hoard.dev
         SWIFT_VERSION: "6.0"
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGNING_ALLOWED: YES
@@ -51,10 +51,10 @@ targets:
     info:
       path: ../../build/HoardE2ETests-Info.plist
       properties:
-        CFBundleIdentifier: local.allmyram.hoard.e2etests
+        CFBundleIdentifier: org.allmyram.hoard.dev.e2etests
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: local.allmyram.hoard.e2etests
+        PRODUCT_BUNDLE_IDENTIFIER: org.allmyram.hoard.dev.e2etests
         TEST_TARGET_NAME: HoardApp
         SWIFT_VERSION: "6.0"
         CODE_SIGN_IDENTITY: "-"

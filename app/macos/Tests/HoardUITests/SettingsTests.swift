@@ -37,14 +37,14 @@ import Testing
 
     @Test func aFinderPATHStillFindsAllmyramInLocalBin() throws {
         let home = try Home()
-        let c = AllmyramLocator.configuration(setting: "", environmentPATH: "/usr/bin:/bin:/usr/sbin:/sbin", home: home.path)
+        let c = AllmyramLocator.configuration(setting: "", bundled: nil, environmentPATH: "/usr/bin:/bin:/usr/sbin:/sbin", home: home.path)
         #expect(c.executable == nil)
         #expect(try ServeProcess.find(c).get().path == home.binary)
     }
 
     @Test func aSetPathIsUsedAsItIsWithTildeExpanded() throws {
         let home = try Home()
-        let c = AllmyramLocator.configuration(setting: " ~/.local/bin/allmyram ", environmentPATH: nil, home: home.path)
+        let c = AllmyramLocator.configuration(setting: " ~/.local/bin/allmyram ", bundled: nil, environmentPATH: nil, home: home.path)
         #expect(c.executable?.path == home.binary)
     }
 
@@ -72,6 +72,46 @@ import Testing
         #expect(m.placeholder == "/usr/local/bin/allmyram")
         #expect(m.footer == "With no path set, Hoard looks on the PATH, then in\n~/.local/bin\n/usr/local/bin\n/opt/homebrew/bin\n"
             + "An app started from the Finder has a short PATH, so set the path here if allmyram is somewhere else.")
+    }
+
+    @Test func settingWinsOverBundled() {
+        let c = AllmyramLocator.configuration(setting: "/opt/x/allmyram", bundled: URL(fileURLWithPath: "/B/allmyram"),
+                                              environmentPATH: nil, home: "/nonexistent")
+        #expect(c.executable?.path == "/opt/x/allmyram")
+    }
+
+    @Test func bundledWinsOverSearch() {
+        let c = AllmyramLocator.configuration(setting: "", bundled: URL(fileURLWithPath: "/B/allmyram"),
+                                              environmentPATH: "/usr/bin", home: "/nonexistent")
+        #expect(c.executable?.path == "/B/allmyram")
+        #expect(c.searchPath == nil)
+    }
+
+    @Test func searchWhenNoBundled() {
+        let c = AllmyramLocator.configuration(setting: "", bundled: nil, environmentPATH: "/usr/bin", home: "/home/x")
+        #expect(c.executable == nil)
+        #expect(c.searchPath == "/usr/bin:/home/x/.local/bin:/usr/local/bin:/opt/homebrew/bin")
+    }
+
+    @Test func statusSaysBundled() throws {
+        let home = try Home()
+        let m = SettingsModel(path: "", bundled: URL(fileURLWithPath: home.binary), environmentPATH: "/nonexistent",
+                              home: "/nonexistent")
+        #expect(m.status.text == "Using the allmyram inside Hoard")
+        #expect(m.status.detail == home.binary)
+    }
+
+    @Test func footerWithBundled() {
+        let m = SettingsModel(path: "", bundled: URL(fileURLWithPath: "/B/allmyram"), environmentPATH: nil, home: "/nonexistent")
+        #expect(m.footer == "With no path set, Hoard uses the allmyram inside it.\nSet a path here to use another one.")
+    }
+
+    @Test func theDefaultButtonSaysWhatItDoes() {
+        let withBundled = SettingsModel(path: "", bundled: URL(fileURLWithPath: "/B/allmyram"), environmentPATH: nil,
+                                        home: "/nonexistent")
+        #expect(withBundled.defaultButtonTitle == "Use Default")
+        let without = SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent")
+        #expect(without.defaultButtonTitle == "Search Instead")
     }
 
     @Test func applyIsOfferedOnlyForAChangeAndTellsTheApp() throws {

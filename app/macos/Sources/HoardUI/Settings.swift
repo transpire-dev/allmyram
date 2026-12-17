@@ -22,13 +22,22 @@ public enum AllmyramLocator {
         return dirs.joined(separator: ":")
     }
 
+    /// The `allmyram` inside the app bundle, when it is there and can be run.
+    public static func bundledCLI(in bundle: Bundle) -> URL? {
+        let url = bundle.bundleURL.appendingPathComponent("Contents/Helpers/allmyram")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }
+
     /// How to start `serve`: from `setting` when the owner set a path, else
-    /// by searching.
-    public static func configuration(setting: String, environmentPATH: String?, home: String,
+    /// the `bundled` one, else by searching.
+    public static func configuration(setting: String, bundled: URL?, environmentPATH: String?, home: String,
                                      extra: [String] = extraDirectories) -> ServeConfiguration {
         let path = setting.trimmingCharacters(in: .whitespaces)
         if !path.isEmpty {
             return ServeConfiguration(executable: URL(fileURLWithPath: expand(path, home: home)))
+        }
+        if let bundled {
+            return ServeConfiguration(executable: bundled)
         }
         return ServeConfiguration(searchPath: searchPath(environmentPATH: environmentPATH, home: home, extra: extra))
     }
@@ -49,6 +58,7 @@ public final class SettingsModel {
     /// The setting in use.
     public private(set) var applied: String
 
+    @ObservationIgnored private let bundled: URL?
     @ObservationIgnored private let environmentPATH: String?
     @ObservationIgnored private let home: String
     @ObservationIgnored private let extra: [String]
@@ -57,27 +67,29 @@ public final class SettingsModel {
     /// `extraDirectories` are looked in after the PATH; tests and
     /// previews give their own, so what this Mac has installed does not
     /// matter.
-    public init(path: String, environmentPATH: String?, home: String,
+    public init(path: String, bundled: URL? = nil, environmentPATH: String?, home: String,
                 extraDirectories: [String] = AllmyramLocator.extraDirectories) {
         self.path = path
         self.applied = path
+        self.bundled = bundled
         self.environmentPATH = environmentPATH
         self.home = home
         self.extra = extraDirectories
     }
 
     public var configuration: ServeConfiguration {
-        AllmyramLocator.configuration(setting: applied, environmentPATH: environmentPATH, home: home, extra: extra)
+        AllmyramLocator.configuration(setting: applied, bundled: bundled, environmentPATH: environmentPATH, home: home, extra: extra)
     }
 
     /// What the field's path would find, in words, with a mark.
     public var status: NoticeLine {
-        let c = AllmyramLocator.configuration(setting: path, environmentPATH: environmentPATH, home: home, extra: extra)
+        let c = AllmyramLocator.configuration(setting: path, bundled: bundled, environmentPATH: environmentPATH, home: home, extra: extra)
         let searched = path.trimmingCharacters(in: .whitespaces).isEmpty
         switch ServeProcess.find(c) {
         case .success(let url):
-            return NoticeLine(Mark(Symbols.allWell, .ok), searched ? "Found allmyram" : "This file can be run",
-                              detail: url.path)
+            let text = !searched ? "This file can be run"
+                : bundled != nil ? "Using the allmyram inside Hoard" : "Found allmyram"
+            return NoticeLine(Mark(Symbols.allWell, .ok), text, detail: url.path)
         case .failure(.notFound(let searched)):
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
                               detail: Verdicts.lookedIn(searched))
@@ -89,10 +101,19 @@ public final class SettingsModel {
     /// Shown in the empty field.
     public let placeholder = "/usr/local/bin/allmyram"
 
-    /// Under the field: where Hoard looks with no path set, and why to set
+    /// Under the field: what Hoard runs with no path set, and why to set
     /// one.
-    public let footer = "With no path set, Hoard looks on \(Verdicts.searchedPlaces)\n"
-        + "An app started from the Finder has a short PATH, so set the path here if allmyram is somewhere else."
+    public var footer: String {
+        if bundled != nil {
+            return "With no path set, Hoard uses the allmyram inside it.\nSet a path here to use another one."
+        }
+        return "With no path set, Hoard looks on \(Verdicts.searchedPlaces)\n"
+            + "An app started from the Finder has a short PATH, so set the path here if allmyram is somewhere else."
+    }
+
+    /// The button that drops the set path: back to the bundled allmyram, or
+    /// to searching when there is none.
+    public var defaultButtonTitle: String { bundled != nil ? "Use Default" : "Search Instead" }
 
     /// Apply is offered once the field differs from the setting in use.
     public var canApply: Bool { normalized(path) != normalized(applied) }
@@ -103,10 +124,11 @@ public final class SettingsModel {
         onApply?(applied)
     }
 
-    /// "Search Instead" is offered while a path is set or typed.
+    /// The default button is offered while a path is set or typed.
     public var canUseSearch: Bool { !normalized(path).isEmpty || !normalized(applied).isEmpty }
 
-    /// Back to searching the PATH and the usual places.
+    /// Back to the default: the bundled allmyram, else searching the PATH
+    /// and the usual places.
     public func useSearch() {
         path = ""
         if canApply { apply() }
