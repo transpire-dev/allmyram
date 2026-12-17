@@ -634,6 +634,7 @@ func newTestRig(t *testing.T) *testRig {
 	r := New(cfg, fb)
 	logs := &logBuffer{}
 	r.log = slog.New(slog.NewTextHandler(logs, nil))
+	r.localLog = r.log
 	r.store.Log = r.log
 	r.poll = 20 * time.Millisecond
 	r.SetEgressReady(true)

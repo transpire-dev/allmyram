@@ -125,10 +125,13 @@ func (r *Runner) stageArtifactsDir(runID string) error {
 var errArtifactsShutdown = errors.New("the runner is shutting down; the run's artifacts are archived at the next start")
 
 // keepArtifacts asks the backend to archive the run's artifacts and
-// stores the result in e. It returns an error only when the runner is
-// shutting down, so the ending is retried at the next start: a non-native
-// run's directory stays in staging until then. A native run's guest goes
-// at the Stop that follows, so for one the shutdown records them lost.
+// stores the result in e, and on the record at once: from the moment the
+// archive is in the store, a restart must find it recorded, as a second
+// call would find nothing left to archive. It returns an error only when
+// the runner is shutting down, so the ending is retried at the next start:
+// a non-native run's directory stays in staging until then. A native run's
+// guest goes at the Stop that follows, so for one the shutdown records
+// them lost.
 func (r *Runner) keepArtifacts(e *ending) error {
 	if e.unstarted {
 		// No job ran, so it wrote nothing. A Create the runner abandoned
@@ -141,11 +144,15 @@ func (r *Runner) keepArtifacts(e *ending) error {
 	}
 	rec, err := r.store.Get(e.runID)
 	if err != nil {
-		r.log.Error("read run record to archive its artifacts", "run_id", e.runID, "err", err)
-		if !e.native {
-			return fmt.Errorf("read run record: %w", err)
-		}
-		e.artifactsDone, e.artifacts = true, &ArtifactsResult{NotKept: notKeptArchiveFailed}
+		// With no record there is no key to archive to; the run is ended as
+		// one whose record is damaged is.
+		r.log.Error("read run record to archive its artifacts; discarding them", "run_id", e.runID, "err", err)
+		e.artifactsDone = true
+		r.discardArtifacts(e.runID, e.native)
+		return nil
+	}
+	if rec.Artifacts != nil {
+		e.artifactsDone = true // settled by an attempt before a restart
 		return nil
 	}
 	if rec.ClientKey == "" {
@@ -160,9 +167,12 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		ctx, cancel := context.WithTimeout(r.ctx, r.artifactsTimeout)
 		resp, err := r.sandbox(e.native).Artifacts(ctx, warden.ArtifactsRequest{RunID: e.runID, Recipient: rec.ClientKey})
 		cancel()
-		// An answer that came is the answer, even as the runner stops.
-		if err == nil || r.ctx.Err() == nil {
+		// An answer that came, the backend's refusal included, is the
+		// answer, even as the runner stops.
+		var werr *warden.Error
+		if err == nil || errors.As(err, &werr) || r.ctx.Err() == nil {
 			e.artifactsDone, e.artifacts = true, r.artifactsResult(e, rec, resp, err)
+			r.recordArtifacts(e.runID, e.artifacts)
 			return nil
 		}
 	}
@@ -176,19 +186,26 @@ func (r *Runner) keepArtifacts(e *ending) error {
 // artifactsResult turns the backend's answer into what the run records,
 // storing a finished archive. No call is retried: after a lost answer, a
 // second call to a VM's warden finds the first one's archive and refuses.
+//
+// The backend's own words can name the job's files, so they go only to
+// the local log; the log the sink also gets has the run and the fixed
+// reason.
 func (r *Runner) artifactsResult(e *ending, rec Record, resp warden.ArtifactsResponse, err error) *ArtifactsResult {
 	var werr *warden.Error
 	switch {
 	case errors.As(err, &werr) && werr.Detail == warden.SandboxGoneDetail:
-		r.log.Warn("the run's artifacts were lost with its sandbox", "run_id", e.runID, "err", err)
+		r.localLog.Warn("artifacts: the backend's answer", "run_id", e.runID, "err", err)
+		r.log.Warn("the run's artifacts were lost with its sandbox", "run_id", e.runID)
 		return &ArtifactsResult{NotKept: notKeptLostWithSandbox}
 	case err != nil:
-		r.log.Error("could not archive the run's artifacts", "run_id", e.runID, "err", err)
+		r.localLog.Error("artifacts: the backend's answer", "run_id", e.runID, "err", err)
+		r.log.Error("could not archive the run's artifacts (the backend's answer is in the local log)", "run_id", e.runID)
 		return &ArtifactsResult{NotKept: notKeptArchiveFailed}
 	case resp.NotKept == artifacts.NotKeptTooLarge:
 		return &ArtifactsResult{NotKept: resp.NotKept, Skipped: resp.Skipped}
 	case resp.NotKept != "":
-		r.log.Error("the backend kept none of the run's artifacts, for a reason the runner does not know", "run_id", e.runID, "not_kept", resp.NotKept)
+		r.localLog.Error("artifacts: the backend's answer", "run_id", e.runID, "not_kept", resp.NotKept)
+		r.log.Error("the backend kept none of the run's artifacts, for a reason the runner does not know (in the local log)", "run_id", e.runID)
 		return &ArtifactsResult{NotKept: notKeptArchiveFailed, Skipped: resp.Skipped}
 	case resp.Files == 0 && resp.Skipped > 0:
 		return &ArtifactsResult{NotKept: notKeptOnlySkipped(resp.Skipped), Skipped: resp.Skipped}
@@ -206,9 +223,34 @@ func (r *Runner) artifactsResult(e *ending, rec Record, resp warden.ArtifactsRes
 		return &ArtifactsResult{NotKept: notKeptStoreFailed, Skipped: resp.Skipped}
 	}
 	r.log.Info("kept the run's artifacts", "run_id", e.runID, "files", resp.Files, "bytes", fi.Size(), "skipped", resp.Skipped)
+	// A run whose end could not be written yet ends now, as far as the
+	// record will say: its final write sets Finished to about this time.
+	finished := rec.Finished
+	if finished.IsZero() {
+		finished = time.Now().UTC()
+	}
 	return &ArtifactsResult{
 		Files: resp.Files, Bytes: fi.Size(), Skipped: resp.Skipped,
-		Expires: time.Now().UTC().Add(keepFor(rec.Created, rec.Finished)),
+		Expires: time.Now().UTC().Add(keepFor(rec.Created, finished)),
+	}
+}
+
+// recordArtifacts writes what became of the run's artifacts to its record,
+// unless it holds that already. A failed write is logged; the run's final
+// write tries again.
+func (r *Runner) recordArtifacts(runID string, a *ArtifactsResult) {
+	if a == nil {
+		return
+	}
+	_, err := r.update(runID, func(cur *Record) bool {
+		if cur.Artifacts != nil {
+			return false
+		}
+		cur.Artifacts = a
+		return true
+	})
+	if err != nil {
+		r.log.Error("record the run's artifacts", "run_id", runID, "err", err)
 	}
 }
 
@@ -220,7 +262,8 @@ func (r *Runner) discardArtifacts(runID string, native bool) {
 	ctx, cancel := r.stopCtx()
 	defer cancel()
 	if _, err := r.sandbox(native).Artifacts(ctx, warden.ArtifactsRequest{RunID: runID, Discard: true}); err != nil {
-		r.log.Warn("could not discard the run's artifacts", "run_id", runID, "err", err)
+		// The warden's words may name the job's files.
+		r.localLog.Warn("could not discard the run's artifacts", "run_id", runID, "err", err)
 	}
 }
 
@@ -247,6 +290,8 @@ func (r *Runner) removeStagedArchive(runID string, native bool) {
 
 // moveArchive moves the archive at src to dst with rename, or, when they
 // are on different filesystems, copies it into place whole and removes src.
+// Once the copy is in place it has succeeded: a source it could not remove
+// is left for removeStaged.
 func moveArchive(rename func(oldpath, newpath string) error, src, dst string) error {
 	err := rename(src, dst)
 	if !errors.Is(err, syscall.EXDEV) {
@@ -268,5 +313,6 @@ func moveArchive(rename func(oldpath, newpath string) error, src, dst string) er
 	if err := out.CloseAtomicallyReplace(); err != nil {
 		return err
 	}
-	return os.Remove(src)
+	_ = os.Remove(src)
+	return nil
 }

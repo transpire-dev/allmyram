@@ -43,7 +43,12 @@ type Runner struct {
 	backend    Backend
 	store      *Store
 	log        *slog.Logger
-	poll       time.Duration // how often a running job's status is checked
+	// localLog is for lines the sink must not get: a backend's words about
+	// a run's artifacts can name the job's files. log also goes to the
+	// sink once telemetry wraps it (SetLog); localLog stays the default
+	// logger, which nothing ships.
+	localLog *slog.Logger
+	poll     time.Duration // how often a running job's status is checked
 	// probeEvery is how often a running job's /tmp and root filesystem
 	// totals are read, and walkEvery the least time between walks that name
 	// the largest directories (see discarded.go).
@@ -199,6 +204,7 @@ func New(cfg Config, b Backend) *Runner {
 		backend:          b,
 		store:            &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
 		log:              slog.Default(),
+		localLog:         slog.Default(),
 		poll:             time.Second,
 		probeEvery:       defaultProbeEvery,
 		walkEvery:        defaultWalkEvery,
@@ -1766,10 +1772,9 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 }
 
 // jobNeverRan reports whether a run's record says its job never ran: its
-// start failed, or the runner stopped before its sandbox was recorded.
-func jobNeverRan(rec Record) bool {
-	return rec.Reason == outcomeStartFailed.reason || rec.State == Starting
-}
+// start failed. A run still Starting may have had its sandbox made before
+// the runner stopped, so it is not taken to have no artifacts.
+func jobNeverRan(rec Record) bool { return rec.Reason == outcomeStartFailed.reason }
 
 // reconcileProbes stops the egress probes a runner that died mid-check left
 // behind, as Reconcile does runs.

@@ -593,7 +593,7 @@ func TestReconcileRetriesArtifactsAfterRestart(t *testing.T) {
 	r := New(g.cfg, g.backend)
 	t.Cleanup(r.Close)
 	r.SetLog(slog.New(slog.NewTextHandler(g.logs, nil)))
-	r.store.Log = r.log
+	r.localLog, r.store.Log = r.log, r.log
 	if err := r.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +703,7 @@ func TestArtifactsStoreUnavailableRecorded(t *testing.T) {
 	r := New(cfg, g.backend)
 	t.Cleanup(r.Close)
 	r.SetLog(slog.New(slog.NewTextHandler(g.logs, nil)))
-	r.store.Log = r.log
+	r.localLog, r.store.Log = r.log, r.log
 	r.poll = g.r.poll
 	r.SetEgressReady(true)
 	if !strings.Contains(logs.String(), "artifacts store") {
@@ -793,5 +793,174 @@ func TestLoadConfigArtifactsRoot(t *testing.T) {
 	}
 	if _, err := LoadConfig(writeConfig(t, macos+`,"artifacts_root":"/a"}`)); err == nil || !strings.Contains(err.Error(), "artifacts_root") {
 		t.Errorf("macos with artifacts_root: %v, want a refusal naming it", err)
+	}
+}
+
+// The log the sink also gets names the run and the fixed reason; the
+// backend's own words, which can name the job's files, stay in the local log.
+func TestArtifactsErrorStaysOffTheSink(t *testing.T) {
+	g := newTestRig(t)
+	local := &logBuffer{}
+	g.r.localLog = slog.New(slog.NewTextHandler(local, nil))
+	pub, _ := testClientKey(t)
+	g.backend.artifactsErr = errors.New("warden: archive artifacts: read secret-name.txt: input/output error")
+	id, _ := g.artifactsRun(pub, map[string]string{"secret-name.txt": "x"}, exitedOK)
+	if strings.Contains(g.logs.String(), "secret-name") {
+		t.Errorf("the backend's words reached the shipped log:\n%s", g.logs)
+	}
+	if !strings.Contains(g.logs.String(), "could not archive the run's artifacts") || !strings.Contains(g.logs.String(), id) {
+		t.Errorf("the shipped log does not say the run's artifacts were not archived:\n%s", g.logs)
+	}
+	if strings.Count(local.String(), "secret-name.txt") != 1 {
+		t.Errorf("the local log does not hold the backend's answer once:\n%s", local)
+	}
+}
+
+// pendingEnding records a Linux run that has ended, with its teardown
+// pending, as the runner does before archiving, and returns its ending.
+func (g *testRig) pendingEnding(pub ssh.PublicKey, state State, created time.Time) *ending {
+	g.t.Helper()
+	rec := Record{RunID: job.NewRunID(), State: state, Job: testJob(), Created: created, TeardownPending: state != Running}
+	if state != Running {
+		rec.Reason, rec.Finished = "Completed", time.Now().UTC()
+	}
+	if pub != nil {
+		rec.ClientKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	}
+	if err := g.r.store.Put(rec); err != nil {
+		g.t.Fatal(err)
+	}
+	return &ending{runID: rec.RunID, o: outcome{state: Exited, reason: "Completed"}, stopped: true}
+}
+
+// The result goes on the record as soon as the archive is stored, before
+// the final write: a restart in between must find it there.
+func TestKeptArtifactsRecordedAtOnce(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	e := g.pendingEnding(pub, Exited, time.Now().UTC())
+	g.backend.setArtifacts(e.runID, map[string]string{"out.txt": "x"})
+	if err := g.r.keepArtifacts(e); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.record(e.runID)
+	if !rec.TeardownPending || rec.Artifacts == nil || rec.Artifacts.Files != 1 {
+		t.Fatalf("record %+v, want the artifacts recorded with the teardown still pending", rec)
+	}
+}
+
+// A restart after the archive was stored and recorded, but before the
+// run's final write, finishes the ending without asking again: the staged
+// directory is gone, and a second call would find nothing.
+func TestReconcileKeepsArtifactsRecordedBeforeRestart(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	e := g.pendingEnding(pub, Exited, time.Now().UTC())
+	kept := &ArtifactsResult{Files: 3, Bytes: 42, Expires: time.Now().UTC().Add(time.Hour)}
+	if _, err := g.r.update(e.runID, func(cur *Record) bool { cur.Artifacts = kept; return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.record(e.runID)
+	if rec.TeardownPending || rec.Artifacts == nil || rec.Artifacts.Files != 3 || rec.Artifacts.Bytes != 42 {
+		t.Errorf("record %+v, want the recorded artifacts kept", rec)
+	}
+	if calls := archiveCalls(g.backend); len(calls) != 0 {
+		t.Errorf("Artifacts asked again: %+v", calls)
+	}
+}
+
+// A refusal that arrives as the runner stops is still the answer: it is
+// recorded, not asked again at the next start.
+func TestArtifactsRefusalDuringShutdownSettles(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	e := g.pendingEnding(pub, Exited, time.Now().UTC())
+	g.backend.onArtifacts = func(context.Context, warden.ArtifactsRequest) error {
+		g.r.cancel()
+		return &warden.Error{Message: "warden: archive artifacts: no space left on device"}
+	}
+	if err := g.r.keepArtifacts(e); err != nil {
+		t.Fatalf("keepArtifacts: %v, want the refusal settled", err)
+	}
+	if e.artifacts == nil || e.artifacts.NotKept != "could not archive the artifacts (details in the runner's log)" {
+		t.Errorf("artifacts %+v", e.artifacts)
+	}
+}
+
+// A record that can't be read holds no key: the artifacts are discarded
+// and the ending goes on to clean up.
+func TestUnreadableRecordDiscardsArtifacts(t *testing.T) {
+	g := newTestRig(t)
+	e := &ending{runID: job.NewRunID(), o: outcome{state: Exited, reason: "Completed"}, stopped: true}
+	if err := g.r.keepArtifacts(e); err != nil || !e.artifactsDone || e.artifacts != nil {
+		t.Fatalf("keepArtifacts: %v, done %v, %+v", err, e.artifactsDone, e.artifacts)
+	}
+	if calls := g.backend.artifactsRequests(); len(calls) != 1 || !calls[0].Discard {
+		t.Errorf("Artifacts calls %+v, want one Discard", calls)
+	}
+}
+
+// A run still Starting when the runner stopped may have had its sandbox
+// made: Reconcile archives what its job wrote.
+func TestReconcileArchivesStartingRun(t *testing.T) {
+	g := newTestRig(t)
+	pub, key := testClientKey(t)
+	e := g.pendingEnding(pub, Starting, time.Now().UTC())
+	g.backend.setArtifacts(e.runID, map[string]string{"early.txt": "written"})
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	rec := g.record(e.runID)
+	if rec.Artifacts == nil || rec.Artifacts.Files != 1 {
+		t.Fatalf("record %+v", rec)
+	}
+	if got := openArchive(t, g.r.artifactPath(e.runID), key); got["early.txt"] != "written" {
+		t.Errorf("archive holds %v", got)
+	}
+}
+
+// A run whose end could not be written yet is kept as long as one that
+// ends now: an hour-long run's archive for a day.
+func TestExpiryOfRunWhoseEndIsUnwritten(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	e := g.pendingEnding(pub, Running, time.Now().UTC().Add(-time.Hour))
+	g.backend.setArtifacts(e.runID, map[string]string{"out.txt": "x"})
+	if err := g.r.keepArtifacts(e); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.artifacts.Expires.Sub(time.Now().Add(24 * time.Hour)); d > time.Second || d < -time.Second {
+		t.Errorf("Expires %v, want a day from now", e.artifacts.Expires)
+	}
+}
+
+// Once the copy is in place the archive is stored, even if its source
+// can't be removed (removeStaged tries again).
+func TestArtifactsCopiedButSourceStuck(t *testing.T) {
+	skipIfRoot(t)
+	dir := t.TempDir()
+	stage := filepath.Join(dir, "staging")
+	if err := os.Mkdir(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src, dst := filepath.Join(stage, "r.artifacts.age"), filepath.Join(dir, "r.age")
+	if err := os.WriteFile(src, []byte("ciphertext"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stage, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(stage, 0o755) })
+	exdev := func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+	}
+	if err := moveArchive(exdev, src, dst); err != nil {
+		t.Fatalf("moveArchive: %v, want success once the copy is in place", err)
+	}
+	if b, err := os.ReadFile(dst); err != nil || string(b) != "ciphertext" {
+		t.Errorf("stored %q %v", b, err)
 	}
 }
