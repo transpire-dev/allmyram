@@ -42,6 +42,10 @@ func (noBackend) Probe(context.Context, warden.ProbeRequest) (warden.ProbeRespon
 	return warden.ProbeResponse{}, errors.New("unused")
 }
 
+func (noBackend) Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	return warden.ArtifactsResponse{}, nil
+}
+
 func TestRunnerRefusesSubmitUntilPassed(t *testing.T) {
 	r := runner.New(runner.Config{StateDir: t.TempDir()}, noBackend{})
 	defer r.Close()

@@ -78,9 +78,18 @@ type Record struct {
 	// while it ran. It is written with the run's outcome and again, with
 	// the Stop's final reading, once the sandbox is stopped. Nil when
 	// nothing was measured.
-	Usage    *RunUsage `json:",omitempty"`
-	Created  time.Time
-	Finished time.Time
+	Usage *RunUsage `json:",omitempty"`
+	// ClientKey is the submitting laptop's client key, one authorized_keys
+	// line with no newline, and ClientKeyID its ssh.FingerprintSHA256. Both
+	// are empty for a run submitted with no ssh-ed25519 client key, which
+	// keeps no artifacts.
+	ClientKey   string `json:",omitempty"`
+	ClientKeyID string `json:",omitempty"`
+	// Artifacts is what became of the run's artifacts, written with the
+	// end of its teardown; nil when it had none.
+	Artifacts *ArtifactsResult `json:",omitempty"`
+	Created   time.Time
+	Finished  time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.

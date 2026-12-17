@@ -34,6 +34,7 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `lima/` | the VM's `LIMA_HOME`, including the job data disk |
 | `vm-share/` | the share: the one Mac directory the VM sees |
 | `macos-staging/` | a native job's staged snapshot, and its artifacts archive `<run>.artifacts.age`, encrypted to the submitting laptop's key, until the run ends (see [Native macOS jobs](#native-macos-jobs)) |
+| `artifacts/` | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from `macos-staging/` or the share's `staging/` when the run ends |
 | `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, `ExitTimeOut` 150 s so the runner can stop its jobs and the VM on the way down, and `PATH` (see [Host tools](#host-tools)) |
 | `~/Library/Logs/allmyram/runner.log` | the runner's stdout and stderr |
 
@@ -182,7 +183,7 @@ failure; and 2 when the runner hasn't joined.
 
 | Field | Why |
 |---|---|
-| `staging_root`, `warden_socket` | derived from `state_dir` |
+| `staging_root`, `warden_socket`, `artifacts_root` | derived from `state_dir`; `artifacts_root` is `<state_dir>/artifacts` |
 | `workspace_root` | the warden keeps workspaces on the VM's disk, out of the runner's reach |
 | `proxy_listen` | the proxy runs in the VM |
 | `jobs_cgroup`, `warden_cgroup` | the cgroups are in the VM, where the runner can't read them |
@@ -237,7 +238,8 @@ there is archived when the run ends, before the guest is deleted: the
 guest's `tar` streams the directory to the Mac, which keeps directories
 and regular files, leaves out links and special files, and encrypts the
 stream as it arrives, so only ciphertext reaches the Mac's disk, in
-`macos-staging/<run>.artifacts.age`. A file the guest's `tar` cannot
+`macos-staging/<run>.artifacts.age`, which the runner then moves into
+`artifacts/`. A file the guest's `tar` cannot
 read, such as one the job made mode 000, is left out and the rest kept;
 however many there are, the run counts one entry skipped for them. If
 the directory has been replaced by a link, nothing is archived. A job

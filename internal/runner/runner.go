@@ -50,6 +50,10 @@ type Backend interface {
 	// *warden.Error: usage is a report, so callers treat it as a missing
 	// sample.
 	Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error)
+	// Artifacts archives a stopped run's artifacts directory, encrypted to
+	// r.Recipient, into the staging root, or with r.Discard drops it
+	// unread. A refusal is a *warden.Error beside the response.
+	Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
 }
 
 var _ Backend = warden.Client{}
@@ -141,6 +145,12 @@ type Config struct {
 	// filesystem as StagingRoot: a run's pads are moved, not copied, from
 	// staging into it. Empty: the runner refuses jobs that ask for pads.
 	PadsRoot string
+	// ArtifactsRoot (artifacts_root) holds the runs' encrypted archives,
+	// <ArtifactsRoot>/<runID>.age. Empty: <StateDir>/artifacts, which Mac
+	// backends always use. Install puts it on the staging root's
+	// filesystem, so storing an archive is a rename and it counts against
+	// the free-space floor.
+	ArtifactsRoot string
 	// PadsFreeFloorBytes (pads_free_floor_bytes) is the free space pads
 	// must leave on their filesystem. Zero: the smaller of 10% of the
 	// filesystem and 40 GiB.
@@ -221,6 +231,7 @@ type configFile struct {
 	MaxWorkspaceEntries int    `json:"max_workspace_entries,omitempty"`
 	NTPServer           string `json:"ntp_server,omitempty"`
 	PadsRoot            string `json:"pads_root,omitempty"`
+	ArtifactsRoot       string `json:"artifacts_root,omitempty"`
 	PadsFreeFloorBytes  int64  `json:"pads_free_floor_bytes,omitempty"`
 	DataFreeFloorBytes  int64  `json:"data_free_floor_bytes,omitempty"`
 	Backend             string `json:"backend,omitempty"`
@@ -260,6 +271,7 @@ func LoadConfig(path string) (Config, error) {
 		DefaultTimeLimit: defaultTimeLimit,
 		MaxPushBytes:     f.MaxPushBytes, MaxWorkspaceBytes: f.MaxWorkspaceBytes, MaxWorkspaceEntries: f.MaxWorkspaceEntries,
 		PadsRoot: f.PadsRoot, PadsFreeFloorBytes: f.PadsFreeFloorBytes, DataFreeFloorBytes: f.DataFreeFloorBytes,
+		ArtifactsRoot: f.ArtifactsRoot,
 	}
 	if f.MaxPushBytes < 0 || f.MaxWorkspaceBytes < 0 || f.MaxWorkspaceEntries < 0 {
 		return Config{}, fmt.Errorf("%s: max_push_bytes, max_workspace_bytes and max_workspace_entries must be positive", path)
@@ -305,6 +317,9 @@ func LoadConfig(path string) (Config, error) {
 	default:
 		return Config{}, fmt.Errorf("%s: backend %q must be %q, %q or %q", path, cfg.Backend, BackendWarden, BackendLima, BackendMacOS)
 	}
+	if cfg.ArtifactsRoot == "" && cfg.StateDir != "" {
+		cfg.ArtifactsRoot = defaultArtifactsRoot(cfg.StateDir)
+	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"warden_socket", cfg.WardenSocket},
@@ -348,7 +363,8 @@ func WriteConfig(path string, c Config) error {
 		StagingRoot: c.StagingRoot, WorkspaceRoot: c.WorkspaceRoot, WardenSocket: c.WardenSocket,
 		ProxyListen: c.ProxyListen, TrustFile: c.TrustFile, HostKey: c.HostKey, NTPServer: c.NTPServer,
 		PadsRoot: c.PadsRoot, PadsFreeFloorBytes: c.PadsFreeFloorBytes, DataFreeFloorBytes: c.DataFreeFloorBytes,
-		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
+		ArtifactsRoot: c.ArtifactsRoot,
+		MaxPushBytes:  c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
 		Limactl: c.Limactl, Tart: c.Tart, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
 	}
 	if c.DefaultTimeLimit != 0 {
@@ -368,7 +384,7 @@ func WriteConfig(path string, c Config) error {
 		f.HeartbeatInterval = c.HeartbeatInterval.String()
 	}
 	if c.Backend == BackendLima || c.Backend == BackendMacOS {
-		f.StagingRoot, f.WorkspaceRoot, f.WardenSocket, f.ProxyListen = "", "", "", ""
+		f.StagingRoot, f.WorkspaceRoot, f.WardenSocket, f.ProxyListen, f.ArtifactsRoot = "", "", "", "", ""
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
 	if err != nil {
@@ -412,6 +428,7 @@ func refuseLimaFields(f configFile) error {
 func (c *Config) applyMac(f configFile) error {
 	for _, derived := range []struct{ name, value string }{
 		{"staging_root", f.StagingRoot}, {"workspace_root", f.WorkspaceRoot}, {"warden_socket", f.WardenSocket},
+		{"artifacts_root", f.ArtifactsRoot},
 	} {
 		if derived.value != "" {
 			return fmt.Errorf("%s cannot be set with the backend %q; remove it", derived.name, c.Backend)
@@ -487,6 +504,10 @@ func (c *Config) applyMac(f configFile) error {
 	c.WardenSocket = filepath.Join(c.LimaHome(), "warden.sock")
 	return nil
 }
+
+// defaultArtifactsRoot is the artifacts store a config that names none
+// uses, and a Mac runner's always.
+func defaultArtifactsRoot(stateDir string) string { return filepath.Join(stateDir, "artifacts") }
 
 // LimaHome is the VM's LIMA_HOME, <StateDir>/lima.
 func (c Config) LimaHome() string { return filepath.Join(c.StateDir, "lima") }
@@ -567,6 +588,9 @@ type SubmitRequest struct {
 	Snapshot       string  `json:"snapshot"` // the snapshot commit's SHA
 	IdempotencyKey string  `json:"idempotency_key,omitempty"`
 	Branch         string  `json:"branch,omitempty"` // the client's current branch; "" for a detached HEAD
+	// ClientKey is the submitting session's client key, never on the
+	// wire. The run's artifacts are encrypted to it; nil keeps none.
+	ClientKey ssh.PublicKey `json:"-"`
 }
 
 // runGit runs git and returns its stdout; the error carries its stderr.

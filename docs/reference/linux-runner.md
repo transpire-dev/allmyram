@@ -59,7 +59,8 @@ reconfigure the host's own.
 | `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `<data dir>/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
-| `<data dir>/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
+| `<data dir>/runner/artifacts` | allmyram-runner, 0700 | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from staging when the run ends |
+| `<data dir>/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here, and its artifacts directory, `<run>.artifacts`; the warden leaves a run's encrypted archive here, `<run>.artifacts.age`, for the runner to take |
 | `<data dir>/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
 | `<data dir>/warden/overlay` | root, 0700 | [where gVisor keeps each container's root overlay](#the-data-directory): one unlinked file per running container, so it never lists anything |
 | `<data dir>/warden/workspaces/.allmyram-probe` | allmyram-warden, 0755 | [the probe](#the-probe), written from the warden's own binary each time it starts and mounted in every job's container; install does not write it, and `uninstall --purge` removes it with the rest of `/var/lib/allmyram` |
@@ -82,10 +83,11 @@ On the sink:
 everything a job fills: staging, workspaces, the warden's logs, scratch pads
 and gVisor's root overlay files. It defaults to `/var/lib/allmyram`, which
 lays out exactly as it always has. The paths below it are fixed (`staging`,
-`warden/workspaces`, `warden/logs`, `warden/overlay`, `runner/pads`), so
-they share one filesystem: a run's workspace moves from staging to its
-workspace directory, and a published pad from staging into the pads store,
-both by rename.
+`warden/workspaces`, `warden/logs`, `warden/overlay`, `runner/pads`,
+`runner/artifacts`), so they share one filesystem: a run's workspace moves
+from staging to its workspace directory, a published pad from staging into
+the pads store, and a run's artifacts archive from staging into the
+artifacts store, all by rename.
 
 Everything else stays in `/var/lib/allmyram`: run records, the runner's
 keys and pushed repos (`runner/state`, `runner/repos`). With the data
@@ -390,6 +392,7 @@ bytes.
 | `trust_file` | required | `trust.json` |
 | `host_key` | required | the SSH host private key |
 | `pads_root` | | the scratch pads directory; without it the runner refuses jobs that ask for pads |
+| `artifacts_root` | `<state_dir>/artifacts` | where the runner keeps runs' encrypted artifacts archives. Install writes `<data dir>/runner/artifacts`, on the staging root's filesystem, so storing an archive is a rename and it counts against the free-space floor; elsewhere the runner copies the archive in. If the runner cannot make it, jobs still run, and each run that kept files records that they could not be stored |
 | `default_time_limit` | `2h` | for jobs that set none |
 | `proxy_listen` | `10.78.0.1:3128` | the egress proxy's address |
 | `max_push_bytes` | 2 GiB | largest single push |

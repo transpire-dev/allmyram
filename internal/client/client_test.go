@@ -136,6 +136,10 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
 }
 
+func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	return warden.ArtifactsResponse{}, nil
+}
+
 func (f *fakeBackend) setStatus(st warden.StatusResponse) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

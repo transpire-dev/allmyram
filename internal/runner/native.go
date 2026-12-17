@@ -19,6 +19,9 @@ type NativeBackend interface {
 	Create(context.Context, warden.CreateRequest) (warden.CreateResponse, error)
 	Status(context.Context, string) (warden.StatusResponse, error)
 	Stop(context.Context, string) (warden.StopResponse, error)
+	// Artifacts archives the run's artifacts from its guest, before the
+	// Stop that deletes it, into the native staging root.
+	Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
 }
 
 // Pause atomically refuses busy or paused machines and stops idle Lima.

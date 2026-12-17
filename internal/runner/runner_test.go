@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -29,6 +30,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/trust"
@@ -182,6 +184,20 @@ type fakeBackend struct {
 	// probe and every call is refused. probes records the calls.
 	probe  func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error)
 	probes []warden.ProbeRequest
+	// artifacts is what each run's job wrote to its artifacts directory,
+	// name to content. Artifacts archives it for real, encrypted to the
+	// request's recipient, into <stagingRoot>/<runID>.artifacts.age, as
+	// the warden does. A run with none archives nothing.
+	artifacts map[string]map[string]string
+	// artifactsErr fails every Artifacts call that is not a Discard;
+	// artifactsNotKept, if set, is the answer instead of an archive.
+	artifactsErr     error
+	artifactsNotKept string
+	// onArtifacts, if set, runs as each Artifacts call begins; an error
+	// it returns is the call's.
+	onArtifacts func(ctx context.Context, r warden.ArtifactsRequest) error
+	// artifactsCalls lists every Artifacts call, Discards too.
+	artifactsCalls []warden.ArtifactsRequest
 }
 
 // setJobStarted gives run a pod, in which the job's container started or not.
@@ -262,6 +278,80 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 	return probe(ctx, r)
 }
 
+// Artifacts records the call (as the event "artifacts", unless it is a
+// Discard) and archives the run's files from f.artifacts for real.
+func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	f.mu.Lock()
+	f.artifactsCalls = append(f.artifactsCalls, r)
+	if !r.Discard {
+		f.events = append(f.events, "artifacts")
+	}
+	hook, aerr, notKept, root := f.onArtifacts, f.artifactsErr, f.artifactsNotKept, f.stagingRoot
+	files := maps.Clone(f.artifacts[r.RunID])
+	f.mu.Unlock()
+	if hook != nil {
+		if err := hook(ctx, r); err != nil {
+			return warden.ArtifactsResponse{}, err
+		}
+	}
+	switch {
+	case r.Discard:
+		return warden.ArtifactsResponse{}, nil
+	case aerr != nil:
+		return warden.ArtifactsResponse{}, aerr
+	case notKept != "":
+		return warden.ArtifactsResponse{NotKept: notKept}, nil
+	case len(files) == 0:
+		return warden.ArtifactsResponse{}, nil
+	}
+	out, err := os.OpenFile(filepath.Join(root, r.RunID+job.ArtifactsArchiveSuffix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	defer out.Close()
+	w, err := artifacts.NewWriter(out, r.Recipient)
+	if err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := w.File(name, 0o644, int64(len(files[name])), strings.NewReader(files[name])); err != nil {
+			return warden.ArtifactsResponse{}, err
+		}
+	}
+	sum, err := w.Close()
+	if err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	return warden.ArtifactsResponse{Files: sum.Files, PlaintextBytes: sum.PlaintextBytes, Skipped: sum.Skipped}, out.Close()
+}
+
+// setArtifacts makes files what the run's job wrote to its artifacts directory.
+func (f *fakeBackend) setArtifacts(runID string, files map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.artifacts == nil {
+		f.artifacts = map[string]map[string]string{}
+	}
+	f.artifacts[runID] = files
+}
+
+// artifactsRequests returns the Artifacts calls so far, in order.
+func (f *fakeBackend) artifactsRequests() []warden.ArtifactsRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]warden.ArtifactsRequest(nil), f.artifactsCalls...)
+}
+
+// lastCreateRequest returns the last Create call's request.
+func (f *fakeBackend) lastCreateRequest() warden.CreateRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.creates) == 0 {
+		return warden.CreateRequest{}
+	}
+	return f.creates[len(f.creates)-1]
+}
+
 // probeCalls returns the Probe calls so far, in order.
 func (f *fakeBackend) probeCalls() []warden.ProbeRequest {
 	f.mu.Lock()
@@ -318,6 +408,12 @@ func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warde
 				return warden.CreateResponse{Error: err.Error()}, err
 			}
 		}
+		if r.Artifacts {
+			if err := os.Rename(filepath.Join(f.stagingRoot, r.RunID+job.ArtifactsStagingSuffix),
+				filepath.Join(f.workspaceRoot, r.RunID+job.ArtifactsStagingSuffix)); err != nil {
+				return warden.CreateResponse{Error: err.Error()}, err
+			}
+		}
 	}
 	if f.createErr != nil {
 		return warden.CreateResponse{Error: f.createErr.Error(), Detail: f.createDetail}, f.createErr
@@ -369,10 +465,15 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 	return resp, nil
 }
 
-// moveBack moves the run's workspace and pads back to staging, as the
-// warden's Stop does, refusing as rename(2) would refuse the warden.
+// moveBack moves the run's workspace, artifacts directory and pads back
+// to staging, as the warden's Stop does, refusing as rename(2) would
+// refuse the warden.
 func (f *fakeBackend) moveBack(runID string) error {
 	if err := f.moveDirBack(filepath.Join(f.workspaceRoot, runID), filepath.Join(f.stagingRoot, runID)); err != nil {
+		return err
+	}
+	name := runID + job.ArtifactsStagingSuffix
+	if err := f.moveDirBack(filepath.Join(f.workspaceRoot, name), filepath.Join(f.stagingRoot, name)); err != nil {
 		return err
 	}
 	pads, err := filepath.Glob(filepath.Join(f.workspaceRoot, runID+".pad-*"))
@@ -529,7 +630,7 @@ func newTestRig(t *testing.T) *testRig {
 	if err := os.Mkdir(cfg.StagingRoot, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	fb := &fakeBackend{podIP: "10.78.0.10"}
+	fb := &fakeBackend{podIP: "10.78.0.10", stagingRoot: cfg.StagingRoot}
 	r := New(cfg, fb)
 	logs := &logBuffer{}
 	r.log = slog.New(slog.NewTextHandler(logs, nil))
@@ -984,10 +1085,11 @@ func TestRunIDFor(t *testing.T) {
 // sshRig serves the runner's commands over real SSH on loopback.
 type sshRig struct {
 	*testRig
-	addr     string
-	client   *ssh.Client
-	keyPath  string
-	certPath string
+	addr      string
+	client    *ssh.Client
+	clientKey ssh.PublicKey // the key the client's certificate certifies
+	keyPath   string
+	certPath  string
 }
 
 func newSSHRig(t *testing.T) *sshRig {
@@ -1085,7 +1187,7 @@ func newSSHRig(t *testing.T) *sshRig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { client.Close() })
-	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, keyPath: keyPath, certPath: certPath}
+	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, clientKey: clientKey.PublicKey(), keyPath: keyPath, certPath: certPath}
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -1730,7 +1832,8 @@ func TestLoadConfigLima(t *testing.T) {
 		TrustFile:        cfg.TrustFile,
 		Owner:            cfg.Owner,
 		Allowed:          cfg.Allowed, HostKey: "/hk",
-		MaxPushBytes: 2 << 30, MaxWorkspaceBytes: 8 << 30, MaxWorkspaceEntries: 500000,
+		ArtifactsRoot: "/Users/me/allmyram/artifacts",
+		MaxPushBytes:  2 << 30, MaxWorkspaceBytes: 8 << 30, MaxWorkspaceEntries: 500000,
 		OwnerReserve: 4 << 30, ZFSCacheShare: 0.5, HeartbeatInterval: 30 * time.Second, TelemetrySpillCap: 64 << 20,
 	}
 	if fmt.Sprintf("%+v", cfg) != fmt.Sprintf("%+v", want) {

@@ -98,6 +98,10 @@ func (b *usageBook) gauges() []telemetry.RunGauge {
 // runEnd describes an ended run from its record and its usage.
 func runEnd(rec Record, u runUsage) telemetry.RunEnd {
 	limit := rec.Job.Limits.MemoryBytes
+	var kept *telemetry.ArtifactCounts
+	if a := rec.Artifacts; a != nil && a.Files > 0 && a.NotKept == "" {
+		kept = &telemetry.ArtifactCounts{Files: int64(a.Files), Bytes: a.Bytes}
+	}
 	return telemetry.RunEnd{
 		RunID:              rec.RunID,
 		Reason:             rec.Reason,
@@ -110,6 +114,7 @@ func runEnd(rec Record, u runUsage) telemetry.RunEnd {
 		ReservedGiBMinutes: float64(limit) / gibibyte * rec.Finished.Sub(rec.Created).Minutes(),
 		CoreMinutes:        float64(u.cpuUsec) / 60e6,
 		Discarded:          rec.Usage.peaks(),
+		Artifacts:          kept,
 	}
 }
 

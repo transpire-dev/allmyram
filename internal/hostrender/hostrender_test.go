@@ -556,6 +556,7 @@ func TestRunnerDataDirMovesJobData(t *testing.T) {
 		StateDir      string `json:"state_dir"`
 		RepoDir       string `json:"repo_dir"`
 		PadsRoot      string `json:"pads_root"`
+		ArtifactsRoot string `json:"artifacts_root"`
 		StagingRoot   string `json:"staging_root"`
 		WorkspaceRoot string `json:"workspace_root"`
 	}
@@ -567,6 +568,7 @@ func TestRunnerDataDirMovesJobData(t *testing.T) {
 	want := rc
 	want.StateDir, want.RepoDir = "/var/lib/allmyram/runner/state", "/var/lib/allmyram/runner/repos"
 	want.PadsRoot, want.StagingRoot, want.WorkspaceRoot = "/tank/allmyram/runner/pads", "/tank/allmyram/staging", "/tank/allmyram/warden/workspaces"
+	want.ArtifactsRoot = "/tank/allmyram/runner/artifacts"
 	if rc != want {
 		t.Errorf("runner.json paths = %+v, want %+v", rc, want)
 	}

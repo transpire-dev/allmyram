@@ -35,6 +35,7 @@ func TestRunnerDirsModes(t *testing.T) {
 	want := map[string]os.FileMode{
 		libDir + "/staging":            0o770 | os.ModeSetgid,
 		libDir + "/runner/pads":        0o700,
+		libDir + "/runner/artifacts":   0o700,
 		libDir + "/warden/overlay":     0o700,
 		libDir + "/warden/logs":        0o711,
 		libDir + "/containerd":         0o711,
@@ -85,6 +86,7 @@ func TestRunnerDirsWithADataDir(t *testing.T) {
 		data + "/staging":              0o770 | os.ModeSetgid,
 		data + "/runner":               0o700,
 		data + "/runner/pads":          0o700,
+		data + "/runner/artifacts":     0o700,
 		data + "/warden":               0o755,
 		data + "/warden/workspaces":    0o711,
 		data + "/warden/logs":          0o711,
@@ -105,7 +107,7 @@ func TestRunnerDirsWithADataDir(t *testing.T) {
 			t.Errorf("%s: %+v, want mode %v", p, d, m)
 		}
 	}
-	for _, p := range []string{libDir + "/staging", libDir + "/warden", libDir + "/warden/logs", libDir + "/runner/pads"} {
+	for _, p := range []string{libDir + "/staging", libDir + "/warden", libDir + "/warden/logs", libDir + "/runner/pads", libDir + "/runner/artifacts"} {
 		if _, ok := got[p]; ok {
 			t.Errorf("%s is still made with the data directory elsewhere", p)
 		}

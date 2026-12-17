@@ -52,6 +52,7 @@ func (r *Runner) cmdSubmit(ctx context.Context, s sshsrv.Session) error {
 	if err := dec.Decode(&req); err != nil {
 		return fmt.Errorf("submit: %w", version.CantRead("the request", err))
 	}
+	req.ClientKey = s.ClientKey()
 	id, err := r.Submit(ctx, req)
 	if err != nil {
 		r.log.Info("submit refused", "client", s.KeyID(), "run_id", id, "err", err)

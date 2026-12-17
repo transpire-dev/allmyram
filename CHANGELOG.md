@@ -101,6 +101,17 @@ number means anything else.
   directory beside its workspace in the guest; before the guest is deleted
   the Mac reads it as a tar stream and writes it only encrypted, under
   `macos-staging/`.
+- **The runner keeps a run's artifacts** when the run ends, whatever its
+  outcome, unless it never started: the warden (or, for a native macOS
+  job, the Mac) archives the directory encrypted to the client key of the
+  laptop that submitted the run, and the runner moves the archive into its
+  artifacts store (`artifacts_root` in `runner.json`; install writes
+  `<data dir>/runner/artifacts` on Linux, and a Mac runner uses
+  `artifacts/` in its state directory). The run records the file count,
+  the archive's size and when it expires, 24 times the run's duration, at
+  least an hour and at most a week; or why none were kept: over 1 GiB,
+  lost with the sandbox or a restart, or a failure whose details are only
+  in the runner's log. No artifact failure changes the job's result.
 
 ### The sink
 

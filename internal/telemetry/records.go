@@ -80,7 +80,13 @@ type RunEnd struct {
 	// filesystem at the most, both lost when it exits. It is nil when no
 	// probe measured it: unknown, not zero.
 	Discarded *DiscardedPeaks
+	// Artifacts counts the files the run kept and its archive's size; nil
+	// when no archive was kept. Never a name or a byte of content.
+	Artifacts *ArtifactCounts
 }
+
+// ArtifactCounts is what the sink learns of a run's kept artifacts.
+type ArtifactCounts struct{ Files, Bytes int64 }
 
 // DiscardedPeaks are the peaks, in bytes, of what a job held in /tmp
 // (memory) and wrote to the rest of its root filesystem (disk).

@@ -2258,7 +2258,7 @@ func TestFinalWriteThatOnlyAddsPadsDoesNotReportTheEndAgain(t *testing.T) {
 	nextRunEnd(t, ends)
 	g.waitFor(id, tornDown)
 	pads := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true}}
-	if err := g.r.recordFinalEnd(id, outcomeCancelled, pads, true); err != nil {
+	if err := g.r.recordFinalEnd(id, outcomeCancelled, pads, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	assertNoRunEnd(t, ends)
