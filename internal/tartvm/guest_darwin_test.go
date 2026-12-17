@@ -401,6 +401,39 @@ func TestGuestStreamCapped(t *testing.T) {
 	assertNoFile(t, out)
 }
 
+// TestGuestStreamAtCap: a whole stream exactly at the cap is kept; one
+// byte under the cap, it is too large.
+func TestGuestStreamAtCap(t *testing.T) {
+	var stream bytes.Buffer
+	tw := tar.NewWriter(&stream)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "f", Mode: 0o644, Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("abc")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "whole.tar")
+	if err := os.WriteFile(file, stream.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := maxGuestStream
+	t.Cleanup(func() { maxGuestStream = old })
+	for limit, want := range map[int64]warden.ArtifactsResponse{
+		int64(stream.Len()):     {Files: 1, PlaintextBytes: 3},
+		int64(stream.Len()) - 1: {NotKept: artifacts.NotKeptTooLarge},
+	} {
+		maxGuestStream = limit
+		out := filepath.Join(t.TempDir(), "r.artifacts.age")
+		resp, err := collect(exec.CommandContext(t.Context(), "/bin/cat", file), newLaptopKey(t).recipient, out)
+		if err != nil || resp != want {
+			t.Fatalf("cap %d for a %d-byte stream: collect = %+v, %v; want %+v", limit, stream.Len(), resp, err, want)
+		}
+	}
+}
+
 // TestGuestStderrBounded: a guest's diagnostics are kept for the error up
 // to a bound, and the command is never failed for writing more.
 func TestGuestStderrBounded(t *testing.T) {

@@ -44,7 +44,9 @@ printf '%d' "$status" > "$dir/status"
 `
 
 // archiveScript streams the guest's artifacts directory as a tar. A link
-// in the directory's place is refused, as the Linux warden refuses one.
+// in the directory's place is refused, as the Linux warden refuses one:
+// the check is of where cd landed, so a link swapped in after it changes
+// nothing tar reads.
 // The guest's own tar (bsdtar) does not follow symlinks when creating
 // unless asked (-H/-L), and --no-mac-metadata keeps it from adding
 // AppleDouble "._" files for extended attributes, which would read as the
@@ -53,8 +55,8 @@ printf '%d' "$status" > "$dir/status"
 // of tart and of the guest going away: tar exits 1 when it skips a file it
 // cannot read, and still ends its stream properly.
 const archiveScript = `
-if [ -L "$1/artifacts" ]; then echo "the artifacts directory is a link" >&2; exit 1; fi
 cd "$1/artifacts"
+[ "$(pwd -P)" = "$(cd -P "$1" && pwd -P)/artifacts" ] || { echo "the artifacts directory is a link" >&2; exit 1; }
 /usr/bin/tar --no-mac-metadata -cf - . || exit 70
 `
 
@@ -185,15 +187,20 @@ type guestStream struct {
 	ended bool
 }
 
+// Read lets one byte past the cap through to the guest, so that a stream
+// ending exactly at the cap is seen to end rather than refused.
 func (s *guestStream) Read(p []byte) (int, error) {
-	if s.left <= 0 {
+	if s.left < 0 {
 		return 0, artifacts.ErrTooLarge
 	}
-	if int64(len(p)) > s.left {
-		p = p[:s.left]
+	if int64(len(p)) > s.left+1 {
+		p = p[:s.left+1]
 	}
 	n, err := s.r.Read(p)
 	s.left -= int64(n)
+	if s.left < 0 {
+		return n - 1, artifacts.ErrTooLarge
+	}
 	if err == io.EOF {
 		s.ended = true
 	}

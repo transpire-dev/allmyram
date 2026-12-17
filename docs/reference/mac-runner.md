@@ -242,8 +242,8 @@ read, such as one the job made mode 000, is left out and the rest kept;
 however many there are, the run counts one entry skipped for them. If
 the directory has been replaced by a link, nothing is archived. A job
 cancelled or stopped at its time limit is archived as its files stand
-then. Over 1 GiB of file content, or a stream past 2 GiB, nothing is
-kept.
+then. Over 1 GiB of file content, or a `tar` stream over 2 GiB and
+1 MiB, nothing is kept.
 
 Only the command and optional `--time-limit` describe the native workload.
 The time limit starts after VM preparation. The base must contain all
