@@ -60,7 +60,7 @@ type Config struct {
 	// Name (name) is the runner's name: the principal on its SSH host certificate.
 	Name string
 	// Backend (backend) is where the sandboxes run: BackendWarden (the
-	// default) or BackendLima.
+	// default), BackendLima, or BackendMacOS.
 	Backend string
 	// StateDir (state_dir) holds the run records, in <StateDir>/runs, and the
 	// tailcat identity, in <StateDir>/tailcat-key.json. With BackendLima it
@@ -72,7 +72,8 @@ type Config struct {
 	// StagingRoot (staging_root) is where the runner prepares each run's
 	// workspace, <StagingRoot>/<runID>, for the warden to move into place. It
 	// must be the warden's staging_root. With BackendLima it is derived,
-	// <ShareDir>/staging, and may not be set.
+	// <ShareDir>/staging, and may not be set. BackendMacOS uses
+	// <StateDir>/macos-staging and has no warden socket or workspace root.
 	StagingRoot string
 	// WorkspaceRoot (workspace_root) is the warden's workspace_root, where a
 	// run's workspace lives while its sandbox exists. With BackendLima it is
@@ -95,11 +96,10 @@ type Config struct {
 	// to read; empty otherwise, where the runner's own proxy asks RunIDFor.
 	PodMapDir string
 
-	// The VM's settings, for BackendLima only.
-	//
-	// Limactl (limactl) is the absolute path of limactl. Required.
+	// Limactl (limactl) is the absolute path of limactl for BackendLima.
 	Limactl string
-	// Tart (tart) opts in to native macOS jobs with this absolute executable path.
+	// Tart (tart) is the absolute executable path. Required for BackendMacOS,
+	// optional for BackendLima to enable native jobs alongside Linux jobs.
 	Tart string
 	// VMCPUs (vm_cpus) is the VM's CPU count. Default 4.
 	VMCPUs int
@@ -177,6 +177,8 @@ const (
 	BackendWarden = "warden"
 	// BackendLima is the warden in a Lima VM the runner owns, on a Mac.
 	BackendLima = "lima"
+	// BackendMacOS runs only native jobs in disposable Tart guests.
+	BackendMacOS = "macos"
 )
 
 const (
@@ -296,19 +298,19 @@ func LoadConfig(path string) (Config, error) {
 		if _, err := netip.ParseAddrPort(cfg.ProxyListen); err != nil {
 			return Config{}, fmt.Errorf("%s: proxy_listen: %w", path, err)
 		}
-	case BackendLima:
-		if err := cfg.applyLima(f); err != nil {
+	case BackendLima, BackendMacOS:
+		if err := cfg.applyMac(f); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", path, err)
 		}
 	default:
-		return Config{}, fmt.Errorf("%s: backend %q is neither %q nor %q", path, cfg.Backend, BackendWarden, BackendLima)
+		return Config{}, fmt.Errorf("%s: backend %q must be %q, %q or %q", path, cfg.Backend, BackendWarden, BackendLima, BackendMacOS)
 	}
 	for _, req := range []struct{ name, value string }{
 		{"name", cfg.Name}, {"state_dir", cfg.StateDir}, {"repo_dir", cfg.RepoDir},
 		{"staging_root", cfg.StagingRoot}, {"workspace_root", cfg.WorkspaceRoot}, {"warden_socket", cfg.WardenSocket},
 		{"trust_file", cfg.TrustFile}, {"host_key", cfg.HostKey},
 	} {
-		if req.name == "workspace_root" && cfg.Backend == BackendLima {
+		if (req.name == "workspace_root" && cfg.Backend != BackendWarden) || (req.name == "warden_socket" && cfg.Backend == BackendMacOS) {
 			continue
 		}
 		if req.value == "" {
@@ -365,7 +367,7 @@ func WriteConfig(path string, c Config) error {
 	if c.HeartbeatInterval != 0 {
 		f.HeartbeatInterval = c.HeartbeatInterval.String()
 	}
-	if c.Backend == BackendLima {
+	if c.Backend == BackendLima || c.Backend == BackendMacOS {
 		f.StagingRoot, f.WorkspaceRoot, f.WardenSocket, f.ProxyListen = "", "", "", ""
 	}
 	b, err := json.MarshalIndent(f, "", "  ")
@@ -387,14 +389,16 @@ func WriteConfig(path string, c Config) error {
 	return os.Rename(tmp.Name(), path)
 }
 
-// refuseLimaFields refuses the VM's settings in a warden backend's config,
-// where nothing would read them.
+// refuseLimaFields rejects Lima settings on runners without Lima.
 func refuseLimaFields(f configFile) error {
+	if f.Tart != "" && f.Backend != BackendMacOS {
+		return errors.New("tart is only for Mac runners")
+	}
 	for _, set := range []struct {
 		name string
 		set  bool
 	}{
-		{"tart", f.Tart != ""}, {"limactl", f.Limactl != ""}, {"vm_cpus", f.VMCPUs != 0},
+		{"limactl", f.Limactl != ""}, {"vm_cpus", f.VMCPUs != 0},
 		{"vm_memory", f.VMMemory != ""}, {"vm_idle_stop", f.VMIdleStop != ""},
 	} {
 		if set.set {
@@ -404,18 +408,17 @@ func refuseLimaFields(f configFile) error {
 	return nil
 }
 
-// applyLima checks a lima backend's settings, fills in their defaults and
-// derives the paths that must agree with the VM's.
-func (c *Config) applyLima(f configFile) error {
+// applyMac checks the common Mac settings, then derives paths for each backend.
+func (c *Config) applyMac(f configFile) error {
 	for _, derived := range []struct{ name, value string }{
 		{"staging_root", f.StagingRoot}, {"workspace_root", f.WorkspaceRoot}, {"warden_socket", f.WardenSocket},
 	} {
 		if derived.value != "" {
-			return fmt.Errorf("%s is derived from state_dir with the backend %q; remove it", derived.name, BackendLima)
+			return fmt.Errorf("%s cannot be set with the backend %q; remove it", derived.name, c.Backend)
 		}
 	}
 	if f.ProxyListen != "" {
-		return fmt.Errorf("proxy_listen: with the backend %q the egress proxy runs in the VM; remove it", BackendLima)
+		return fmt.Errorf("proxy_listen: unsupported with the backend %q; remove it", c.Backend)
 	}
 	// The jobs' and the warden's cgroups are in the VM, where the runner on
 	// the Mac can't read them.
@@ -423,13 +426,27 @@ func (c *Config) applyLima(f configFile) error {
 		{"jobs_cgroup", f.JobsCgroup}, {"warden_cgroup", f.WardenCgroup},
 	} {
 		if vm.value != "" {
-			return fmt.Errorf("%s: with the backend %q the cgroups are in the VM, where the runner can't read them; remove it", vm.name, BackendLima)
+			return fmt.Errorf("%s: unsupported with the backend %q; remove it", vm.name, c.Backend)
 		}
 	}
 	// Mac runners refuse pads until a follow-up (the scratch pads design,
 	// "macOS"): with no pads_root the runner refuses jobs that ask for them.
 	if f.PadsRoot != "" || f.PadsFreeFloorBytes != 0 {
-		return fmt.Errorf("pads_root, pads_free_floor_bytes: a runner with the backend %q has no scratch pads yet; remove them", BackendLima)
+		return fmt.Errorf("pads_root, pads_free_floor_bytes: a runner with the backend %q has no scratch pads yet; remove them", c.Backend)
+	}
+	if c.Backend == BackendMacOS {
+		if err := refuseLimaFields(f); err != nil {
+			return err
+		}
+		if !filepath.IsAbs(c.StateDir) {
+			return errors.New("state_dir must be an absolute path")
+		}
+		if !filepath.IsAbs(f.Tart) {
+			return errors.New("tart must be an absolute path")
+		}
+		c.Tart = f.Tart
+		c.StagingRoot = filepath.Join(c.StateDir, "macos-staging")
+		return nil
 	}
 	// limavm refuses relative paths too; saying so here names the field.
 	for _, abs := range []struct{ name, value string }{

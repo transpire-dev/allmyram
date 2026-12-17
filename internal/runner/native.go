@@ -11,6 +11,7 @@ import (
 	"runtime"
 
 	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // NativeBackend runs a single batch command, without pod services or probes.
@@ -32,8 +33,8 @@ type linuxMachine interface {
 // when the backend is no longer configured.
 func (r *Runner) EnableMacOS(b NativeBackend) error {
 	machine, ok := r.backend.(linuxMachine)
-	if runtime.GOOS != "darwin" || r.cfg.Backend != BackendLima || !ok || b == nil {
-		return errors.New("native macOS jobs require a Mac runner with pausable Lima and a native backend")
+	if runtime.GOOS != "darwin" || (r.cfg.Backend != BackendMacOS && (r.cfg.Backend != BackendLima || !ok)) || b == nil {
+		return errors.New("native macOS jobs require a Mac runner and native backend")
 	}
 	dir := r.nativeRoot()
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -57,4 +58,47 @@ func (r *Runner) sandbox(native bool) NativeBackend {
 		return r.native
 	}
 	return r.backend
+}
+
+// A native-only runner has no Linux VM whose pause would reserve the Mac.
+func (r *Runner) reserveNative(ctx context.Context) error {
+	if r.cfg.Backend != BackendMacOS {
+		return r.linuxVM.Pause(ctx)
+	}
+	if !r.nativeBusy.CompareAndSwap(false, true) {
+		return errors.New("a macOS guest is already reserved")
+	}
+	return nil
+}
+
+func (r *Runner) releaseNative() {
+	if r.cfg.Backend == BackendMacOS {
+		r.nativeBusy.Store(false)
+		return
+	}
+	r.linuxVM.Resume()
+}
+
+// A native-only runner cannot determine whether a Linux sandbox remains.
+// Refuse startup before changing records or scheduling retries.
+func (r *Runner) checkNativeState(records []Record, unreadable []string) error {
+	stale := errors.New("possible Linux sandbox remains; reconcile with the Lima runner before switching to macOS-only mode")
+	if len(unreadable) != 0 {
+		return stale
+	}
+	for _, rec := range records {
+		if rec.Job.Target != job.TargetMacOS && (active(rec.State) || rec.TeardownPending) {
+			return stale
+		}
+	}
+	probes, err := os.ReadDir(r.probeDir())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, ent := range probes {
+		if runIDPattern.MatchString(ent.Name()) {
+			return stale
+		}
+	}
+	return nil
 }

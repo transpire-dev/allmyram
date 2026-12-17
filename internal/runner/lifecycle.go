@@ -34,13 +34,14 @@ import (
 // TeardownPending set, and either a monitor in this process keeps retrying
 // the Stop or, after a restart, Reconcile does.
 type Runner struct {
-	native  NativeBackend
-	linuxVM linuxMachine
-	cfg     Config
-	backend Backend
-	store   *Store
-	log     *slog.Logger
-	poll    time.Duration // how often a running job's status is checked
+	native     NativeBackend
+	linuxVM    linuxMachine
+	nativeBusy atomic.Bool
+	cfg        Config
+	backend    Backend
+	store      *Store
+	log        *slog.Logger
+	poll       time.Duration // how often a running job's status is checked
 	// probeEvery is how often a running job's /tmp and root filesystem
 	// totals are read, and walkEvery the least time between walks that name
 	// the largest directories (see discarded.go).
@@ -530,6 +531,9 @@ func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
 // returns its ID along with the error.
 func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) {
 	native := req.Job.Target == job.TargetMacOS
+	if !native && r.cfg.Backend == BackendMacOS {
+		return "", errors.New("this runner accepts only native macOS jobs")
+	}
 	if native && r.native == nil {
 		return "", errors.New("native macOS jobs are not enabled on this runner")
 	}
@@ -800,13 +804,13 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	// job's own is not among them, the run waits for its services.
 	waits := !slices.Contains(rec.Job.InitialStarts(), job.MainContainer)
 	if ctl.native {
-		if err := r.linuxVM.Pause(ctl.createCtx); err != nil {
+		if err := r.reserveNative(ctl.createCtx); err != nil {
 			if ctl.cancelRequested() {
 				r.endUnstarted(ctl, id, outcomeCancelled)
 				return nil
 			}
-			r.log.Warn("could not pause Lima", "run_id", id, "err", err)
-			o, failure := startFailed("could not reserve this Mac for a native job (busy or unable to stop Lima)")
+			r.log.Warn("could not reserve the Mac", "run_id", id, "err", err)
+			o, failure := startFailed("could not reserve this Mac for a native job (see the runner log)")
 			r.endUnstarted(ctl, id, o)
 			return failure
 		}
@@ -1201,7 +1205,7 @@ func (r *Runner) stopSandbox(e *ending) (warden.Usage, error) {
 		resp, err := r.native.Stop(ctx, e.runID)
 		e.heard(resp.JobStarted)
 		if err == nil && r.ctl(e.runID) != nil {
-			r.linuxVM.Resume()
+			r.releaseNative()
 		}
 		return resp.Usage, err
 	}
@@ -1548,6 +1552,9 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	ctl := r.ctl(runID)
 	if ctl == nil {
 		// Nothing in this process owns the run (it outlived a Close).
+		if rec.Job.Target != job.TargetMacOS && r.cfg.Backend == BackendMacOS {
+			return errors.New("cannot cancel a Linux job without Lima")
+		}
 		if rec.Job.Target == job.TargetMacOS && r.native == nil {
 			return errors.New("native macOS backend unavailable for cancellation")
 		}
@@ -1613,6 +1620,11 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if r.cfg.Backend == BackendMacOS {
+		if err := r.checkNativeState(recs, unreadable); err != nil {
+			return err
+		}
+	}
 	// A record that can't be read may belong to a run whose sandbox still
 	// exists; its file's name is the run ID, so the sandbox can be stopped.
 	for _, id := range unreadable {
@@ -1657,7 +1669,9 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 		}
 		r.log.Info("stopped run left from before the restart", "run_id", rec.RunID)
 	}
-	r.reconcileProbes()
+	if r.cfg.Backend != BackendMacOS {
+		r.reconcileProbes()
+	}
 	r.removeUnfinishedRepos()
 	// Nothing publishes during Reconcile (it ends runs as RunnerRestarted)
 	// and no request has been served yet, so no publish is under way.
