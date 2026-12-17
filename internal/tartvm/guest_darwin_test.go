@@ -6,13 +6,25 @@ package tartvm
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/pem"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
+	"filippo.io/age"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
+
+	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/warden"
 )
 
 func TestGuestWorkspace(t *testing.T) {
@@ -114,4 +126,214 @@ func TestGuestStopsReadingWorkspace(t *testing.T) {
 	if err := transfer(exec.CommandContext(t.Context(), "/usr/bin/true"), dir); err == nil {
 		t.Fatal("accepted incomplete workspace transfer")
 	}
+}
+
+// TestGuestArtifactsEnv: the guest directory holds an artifacts directory
+// beside the workspace, and the job finds it in $ALLMYRAM_ARTIFACTS.
+func TestGuestArtifactsEnv(t *testing.T) {
+	dest := unpackEmpty(t)
+	if info, err := os.Stat(filepath.Join(dest, "artifacts")); err != nil || !info.IsDir() {
+		t.Fatalf("artifacts directory after unpack: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest,
+		"sh", "-c", `printf %s "$ALLMYRAM_ARTIFACTS" > out; echo x > "$ALLMYRAM_ARTIFACTS/a"`)
+	if err := runLogged(cmd, filepath.Join(t.TempDir(), "run.log")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := os.ReadFile(filepath.Join(dest, "work", "out")); err != nil || string(out) != filepath.Join(dest, "artifacts") {
+		t.Fatalf("ALLMYRAM_ARTIFACTS = %q, %v; want %q", out, err, filepath.Join(dest, "artifacts"))
+	}
+	if _, err := os.Stat(filepath.Join(dest, "artifacts", "a")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGuestArchive: the guest's tar stream of its artifacts directory is
+// archived encrypted to the laptop's key; a link and a FIFO are left out
+// and counted.
+func TestGuestArchive(t *testing.T) {
+	dest := unpackEmpty(t)
+	dir := filepath.Join(dest, "artifacts")
+	if err := os.Mkdir(filepath.Join(dir, "d"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "d", "f"), []byte("guest output\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// macOS tar stores extended attributes as AppleDouble "._" files
+	// unless told not to; they must not reach the laptop as files.
+	for _, p := range []string{dir, filepath.Join(dir, "d"), filepath.Join(dir, "d", "f")} {
+		if err := unix.Setxattr(p, "org.allmyram.test", []byte("x"), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k := newLaptopKey(t)
+	out := filepath.Join(t.TempDir(), "r.artifacts.age")
+	resp, err := collect(archiveCommand(t, dest), k.recipient, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp != (warden.ArtifactsResponse{Files: 1, PlaintextBytes: int64(len("guest output\n")), Skipped: 2}) {
+		t.Fatalf("collect = %+v", resp)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got := filepath.Join(t.TempDir(), "got")
+	if _, err := artifacts.Unpack(f, k.identity, got); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(got, "d", "f")); err != nil || string(data) != "guest output\n" {
+		t.Fatalf("d/f = %q, %v", data, err)
+	}
+	for sub, want := range map[string]string{".": "d", "d": "f"} {
+		entries, err := os.ReadDir(filepath.Join(got, sub))
+		if err != nil || len(entries) != 1 || entries[0].Name() != want {
+			t.Fatalf("unpacked %s holds %v, %v; want only %s", sub, entries, err, want)
+		}
+	}
+
+	// A second call never replaces a finished archive.
+	if _, err := collect(archiveCommand(t, dest), k.recipient, out); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("second collect: %v, want the archive kept and an error", err)
+	}
+	if _, err := os.Stat(out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestGuestArchiveEmpty: an empty artifacts directory leaves no archive.
+func TestGuestArchiveEmpty(t *testing.T) {
+	dest := unpackEmpty(t)
+	out := filepath.Join(t.TempDir(), "r.artifacts.age")
+	resp, err := collect(archiveCommand(t, dest), newLaptopKey(t).recipient, out)
+	if err != nil || resp != (warden.ArtifactsResponse{}) {
+		t.Fatalf("collect = %+v, %v; want nothing", resp, err)
+	}
+	assertNoFile(t, out)
+}
+
+// TestGuestArchiveOverLimit: content over the limit keeps nothing and says
+// why. The file is sparse, and the writer refuses it on its header alone.
+func TestGuestArchiveOverLimit(t *testing.T) {
+	dest := unpackEmpty(t)
+	big := filepath.Join(dest, "artifacts", "big")
+	if err := os.WriteFile(big, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(big, artifacts.MaxPlaintextBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "r.artifacts.age")
+	resp, err := collect(archiveCommand(t, dest), newLaptopKey(t).recipient, out)
+	if err != nil || resp != (warden.ArtifactsResponse{NotKept: artifacts.NotKeptTooLarge}) {
+		t.Fatalf("collect = %+v, %v; want not kept", resp, err)
+	}
+	assertNoFile(t, out)
+}
+
+// TestGuestArchiveFails: a guest whose artifacts directory is gone, or a
+// stream cut short, is an error and leaves no archive; so is a bad key.
+func TestGuestArchiveFails(t *testing.T) {
+	k := newLaptopKey(t)
+	for name, tt := range map[string]struct {
+		cmd       func(t *testing.T) *exec.Cmd
+		recipient string
+	}{
+		"no directory": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, filepath.Join(t.TempDir(), "missing")) }, k.recipient},
+		"cut short": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// The directory and the whole file, then the guest goes: a tar
+			// reader sees a clean end, so only the exit status tells.
+			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
+				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 1536; exit 1`, "archive", dest)
+		}, k.recipient},
+		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "r.artifacts.age")
+			resp, err := collect(tt.cmd(t), tt.recipient, out)
+			if err == nil {
+				t.Fatalf("collect = %+v, want an error", resp)
+			}
+			assertNoFile(t, out)
+		})
+	}
+}
+
+// TestArtifactsOnlyForCurrentRun: with no guest for the run, its artifacts
+// went with the guest.
+func TestArtifactsOnlyForCurrentRun(t *testing.T) {
+	b := &Backend{root: t.TempDir()}
+	for _, current := range []*run{nil, {id: "r-fedcba9876543210", guestDir: "/private/tmp/allmyram-x"}} {
+		b.current = current
+		_, err := b.Artifacts(t.Context(), warden.ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: newLaptopKey(t).recipient})
+		var werr *warden.Error
+		if !errors.As(err, &werr) || werr.Detail != warden.SandboxGoneDetail {
+			t.Fatalf("Artifacts with current %+v: %v, want the sandbox gone", current, err)
+		}
+	}
+	for _, id := range []string{"", "base", "-h"} {
+		if _, err := b.Artifacts(t.Context(), warden.ArtifactsRequest{RunID: id}); err == nil {
+			t.Fatalf("Artifacts of %q accepted", id)
+		}
+	}
+}
+
+func unpackEmpty(t *testing.T) string {
+	t.Helper()
+	dest := filepath.Join(t.TempDir(), "guest")
+	unpack := exec.CommandContext(t.Context(), "/bin/bash", "-ec", unpackScript, "unpack", dest)
+	if err := transfer(unpack, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	return dest
+}
+
+func archiveCommand(t *testing.T, dest string) *exec.Cmd {
+	return exec.CommandContext(t.Context(), "/bin/bash", "-ec", archiveScript, "archive", dest)
+}
+
+func assertNoFile(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s left behind: %v", path, err)
+	}
+}
+
+type laptopKey struct {
+	recipient string
+	identity  age.Identity
+}
+
+func newLaptopKey(t *testing.T) laptopKey {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sshPub, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := artifacts.ParseIdentity(pem.EncodeToMemory(block))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return laptopKey{recipient: string(ssh.MarshalAuthorizedKey(sshPub)), identity: id}
 }

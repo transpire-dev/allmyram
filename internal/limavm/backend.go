@@ -242,6 +242,18 @@ func (b *Backend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.Prob
 	return b.h.Probe(ctx, r)
 }
 
+// Artifacts asks the warden to archive a stopped run's artifacts
+// directory. A VM that isn't running holds no run's files, so there is
+// nothing to archive. A transport error is returned as it is, never
+// retried: a second call finds the first one's archive and answers
+// "already archived".
+func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	if err := b.needRunning(ctx, r.RunID); err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	return b.h.Artifacts(ctx, r)
+}
+
 // needRunning refuses a call that needs the run's sandbox while the VM is not
 // running. It never starts the VM: a run's sandbox can't outlive it, so the
 // refusal is the warden's own for a run whose sandbox is gone.
@@ -260,9 +272,9 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start, Healthcheck and Probe go straight to the warden, and Status's LogPath is
-// rewritten from the VM's share path to the Mac's. It does nothing to the VM
-// and counts no runs.
+// Start, Healthcheck, Probe and Artifacts go straight to the warden, and
+// Status's LogPath is rewritten from the VM's share path to the Mac's. It
+// does nothing to the VM and counts no runs.
 //
 // It is for callers that already hold the VM up. The egress self-check is
 // one: Backend's Create runs the check while holding its transition lock, so
@@ -318,6 +330,11 @@ func (v WardenView) Healthcheck(ctx context.Context, r warden.HealthcheckRequest
 // written to its root filesystem.
 func (v WardenView) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
 	return v.h.Probe(ctx, r)
+}
+
+// Artifacts asks the warden to archive a stopped run's artifacts directory.
+func (v WardenView) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	return v.h.Artifacts(ctx, r)
 }
 
 // translateLogPath maps a path under the share in the VM to the same file on

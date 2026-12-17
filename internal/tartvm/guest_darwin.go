@@ -10,16 +10,21 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"time"
+
+	"allmyram.org/internal/artifacts"
+	"allmyram.org/internal/warden"
 )
 
-// Use a fresh directory on the guest disk, never a shared host mount.
+// Use a fresh directory on the guest disk, never a shared host mount. The
+// job's artifacts directory sits beside its workspace.
 const unpackScript = `
 umask 077
-/bin/mkdir "$1" "$1/work"
+/bin/mkdir "$1" "$1/work" "$1/artifacts"
 cd "$1/work"
 /usr/bin/tar -xf -
 `
@@ -31,17 +36,32 @@ const runScript = `
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 dir=$1
 shift
+export ALLMYRAM_ARTIFACTS="$dir/artifacts"
 cd "$dir/work"
 status=0
 (exec -- "$@") </dev/null || status=$?
 printf '%d' "$status" > "$dir/status"
 `
 
-func (b *Backend) execute(ctx context.Context, vm, workspace, logPath string, argv []string) (int, error) {
+// archiveScript streams the guest's artifacts directory as a tar. The
+// guest's own tar (bsdtar) does not follow symlinks when creating unless
+// asked (-H/-L), and --no-mac-metadata keeps it from adding AppleDouble
+// "._" files for extended attributes, which would read as the job's own;
+// artifacts.ArchiveTar drops what is not a directory or a regular file.
+const archiveScript = `
+cd "$1/artifacts"
+exec /usr/bin/tar --no-mac-metadata -cf - .
+`
+
+// newGuestDir names a fresh directory for a run on the guest disk.
+func newGuestDir() string {
+	return "/private/tmp/allmyram-" + rand.Text()
+}
+
+func (b *Backend) execute(ctx context.Context, vm, dir, workspace, logPath string, argv []string) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return -1, errors.New("empty guest command")
 	}
-	dir := "/private/tmp/allmyram-" + rand.Text()
 	unpack := b.command(ctx, "exec", "-i", vm, "/bin/bash", "-ec", unpackScript, "unpack", dir)
 	if err := transfer(unpack, workspace); err != nil {
 		return -1, fmt.Errorf("transfer workspace: %w", err)
@@ -51,6 +71,69 @@ func (b *Backend) execute(ctx context.Context, vm, workspace, logPath string, ar
 		return -1, fmt.Errorf("guest execution: %w", err)
 	}
 	return readStatus(b.command(ctx, "exec", vm, "/bin/cat", dir+"/status"))
+}
+
+// collect runs cmd, a tar stream on its stdout, and archives the stream
+// into out, encrypted to recipient; out is removed unless files were kept.
+// Only ciphertext reaches the disk. An existing out is never replaced: a
+// second call for a run whose answer was lost must not misreport it.
+func collect(cmd *exec.Cmd, recipient, out string) (warden.ArtifactsResponse, error) {
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return warden.ArtifactsResponse{}, fmt.Errorf("create the archive: %w", err)
+	}
+	sum, err := archiveStream(cmd, f, recipient)
+	kept := err == nil && sum.Files > 0
+	if kept {
+		err = errors.Join(f.Sync(), f.Close())
+	} else {
+		_ = f.Close() // removed below
+	}
+	if kept && err == nil {
+		return warden.ArtifactsResponse{Files: sum.Files, PlaintextBytes: sum.PlaintextBytes, Skipped: sum.Skipped}, nil
+	}
+	if rerr := os.Remove(out); rerr != nil {
+		return warden.ArtifactsResponse{}, errors.Join(err, fmt.Errorf("remove the unfinished archive: %w", rerr))
+	}
+	switch {
+	case errors.Is(err, artifacts.ErrTooLarge):
+		return warden.ArtifactsResponse{NotKept: artifacts.NotKeptTooLarge}, nil
+	case err != nil:
+		return warden.ArtifactsResponse{}, fmt.Errorf("archive the guest's artifacts: %w", err)
+	}
+	return warden.ArtifactsResponse{Skipped: sum.Skipped}, nil // no files: no archive
+}
+
+// archiveStream archives cmd's tar stream into dst. On an error what dst
+// holds must be thrown away. A stream cut short at an entry's end reads as
+// a whole one, so the guest's exit status decides.
+func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Summary, error) {
+	w, err := artifacts.NewWriter(dst, recipient)
+	if err != nil {
+		return artifacts.Summary{}, err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		_, _ = w.Close() // releases the compressor; the output is discarded
+		return artifacts.Summary{}, err
+	}
+	if err := artifacts.ArchiveTar(stdout, w); err != nil {
+		// Over the limit or a bad stream: nothing more of it is wanted.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_, _ = w.Close()
+		return artifacts.Summary{}, err
+	}
+	// tar pads its last record past the end-of-archive blocks.
+	_, err = io.Copy(io.Discard, stdout)
+	if err = errors.Join(err, cmd.Wait()); err != nil {
+		_, _ = w.Close()
+		return artifacts.Summary{}, fmt.Errorf("guest tar: %w", err)
+	}
+	return w.Close()
 }
 
 // Wait for both sides before launching the command. A guest tar that sees

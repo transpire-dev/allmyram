@@ -33,6 +33,7 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `vm-bin/` | what the runner hands the VM: its linux/arm64 binaries and `warden.json`, assembled at each start from what the runner binary carries |
 | `lima/` | the VM's `LIMA_HOME`, including the job data disk |
 | `vm-share/` | the share: the one Mac directory the VM sees |
+| `macos-staging/` | a native job's staged snapshot, and its artifacts archive `<run>.artifacts.age`, encrypted to the submitting laptop's key, until the run ends (see [Native macOS jobs](#native-macos-jobs)) |
 | `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, `ExitTimeOut` 150 s so the runner can stop its jobs and the VM on the way down, and `PATH` (see [Host tools](#host-tools)) |
 | `~/Library/Logs/allmyram/runner.log` | the runner's stdout and stderr |
 
@@ -229,6 +230,16 @@ in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM.
 The runner stops idle Lima first. Active Linux jobs prevent a native start.
 While the native VM is reserved, the runner refuses other starts. After
 teardown, the next Linux job can start Lima again. There is no wait queue.
+
+The command finds `ALLMYRAM_ARTIFACTS` in its environment, naming an
+empty directory beside the workspace in the guest. What the job writes
+there is archived when the run ends, before the guest is deleted: the
+guest's `tar` streams the directory to the Mac, which keeps directories
+and regular files, leaves out links and special files, and encrypts the
+stream as it arrives, so only ciphertext reaches the Mac's disk, in
+`macos-staging/<run>.artifacts.age`. A job cancelled or stopped at its
+time limit is archived as its files stand then. Over 1 GiB of file
+content, nothing is kept.
 
 Only the command and optional `--time-limit` describe the native workload.
 The time limit starts after VM preparation. The base must contain all

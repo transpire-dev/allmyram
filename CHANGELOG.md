@@ -97,6 +97,10 @@ number means anything else.
   any case, is refused, as one that sets a proxy variable is, and no pad
   can be mounted at or under `/.allmyram-artifacts`. The runner sets it in
   the job's own container, naming the directory for the job's artifacts.
+  A native macOS job finds it in its command's environment, naming a
+  directory beside its workspace in the guest; before the guest is deleted
+  the Mac reads it as a tar stream and writes it only encrypted, under
+  `macos-staging/`.
 
 ### The sink
 
