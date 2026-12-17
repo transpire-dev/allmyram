@@ -6,10 +6,11 @@ signed, notarized zip. It also carries its own copy of `allmyram`, so it
 runs with nothing else installed, and it can put that copy on your `PATH`
 for Terminal.
 
-You need an Apple-silicon Mac. Hoard shows what the laptop's `allmyram
-serve` shows, so it has runs to show once the laptop is [set
-up](set-up-the-laptop.md) with `allmyram init`. You can install Hoard first
-and use its command-line tool for `allmyram init` and the rest of the set-up.
+You need an Apple-silicon Mac with macOS 15 or later. Hoard shows what the
+laptop's `allmyram serve` shows, so it has runs to show once the laptop is
+[set up](set-up-the-laptop.md) with `allmyram init`. You can install Hoard
+first and use its command-line tool for `allmyram init` and the rest of the
+set-up.
 
 ## Install
 
@@ -63,7 +64,9 @@ shell reads it, since Hoard asks a login shell for the PATH:
 
 - zsh, the macOS default: add `export PATH="$HOME/.local/bin:$PATH"` to
   `~/.zprofile`.
-- bash: add the same line to `~/.bash_profile`.
+- bash: add the same line to `~/.bash_profile`, or to `~/.bash_login` or
+  `~/.profile` if you have one of those and no `~/.bash_profile`, since bash
+  reads only the first of them it finds.
 - fish: run `fish_add_path ~/.local/bin` once.
 
 Then close Settings and open it again to see the change.

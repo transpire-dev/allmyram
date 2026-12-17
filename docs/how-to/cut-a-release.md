@@ -38,8 +38,8 @@ gh run list --repo transpire-dev/allmyram --workflow release.yml --limit 1
 ```
 
 The rehearsal builds the app as version 0.0.0 (the CLI keeps Go's
-pseudo-version), signs it, has Apple notarize
-it as for a release, and leaves a `final` artifact on the run: the zip
+pseudo-version, or the tag when the commit has one), signs it, has Apple
+notarize it as for a release, and leaves a `final` artifact on the run: the zip
 `Hoard-rehearsal-<short sha>.zip` and the signed `allmyram`. The run stops
 at `sign` and again at `notarize` until you approve them (see [Approve the
 signing](#approve-the-signing)).
@@ -50,14 +50,18 @@ download and Gatekeeper checks it:
 
 1. Open the run's page on GitHub in Safari and download the `final`
    artifact from its Artifacts list.
-2. Unzip it, if Safari has not already, then unzip the
-   `Hoard-rehearsal-<short sha>.zip` inside, and move `Hoard.app` to
-   Applications.
+2. Open it in Finder, if Safari has not already, then open the
+   `Hoard-rehearsal-<short sha>.zip` inside it in Finder too, and move
+   `Hoard.app` to Applications. Finder keeps the quarantine on what it
+   unpacks; `unzip` in Terminal may not. Check that it is there:
+   `xattr -p com.apple.quarantine /Applications/Hoard.app` prints a value.
 3. Open Hoard. macOS should ask once to confirm opening an app downloaded
    from the Internet, naming the developer, Transpire LLC. It must not say
    that it cannot check the app for malicious software.
-4. Hoard should start its own `allmyram`, and its Settings button should
-   install the command.
+4. Hoard's Settings button should install the command. On a Mac set up
+   with `allmyram init`, Hoard should also start its own `allmyram serve`
+   and show the runs; on one that is not set up, serve cannot start, and
+   that is expected.
 
 To try the signed `allmyram` alone in Terminal, `gh` is quicker; it does not
 quarantine, so it checks the signature but not Gatekeeper:
@@ -71,10 +75,14 @@ codesign --verify --strict --verbose=2 allmyram
 The `chmod` is needed because a workflow artifact loses the executable
 bit.
 
-To rehearse a failure, start the run with the box `bad_notary_key` ticked
-(`gh workflow run release.yml --repo transpire-dev/allmyram --ref main -f bad_notary_key=true`). `sign`
-then submits with a notary key ID that does not exist, so the run must stop
-at `sign`, and nothing may reach `notarize` or `final`.
+To rehearse a failure, start the run with the box `bad_notary_key` ticked:
+
+```sh
+gh workflow run release.yml --repo transpire-dev/allmyram --ref main -f bad_notary_key=true
+```
+
+`sign` then submits with a notary key ID that does not exist, so the run
+must stop at `sign`, and nothing may reach `notarize` or `final`.
 
 ## Steps
 
@@ -210,7 +218,12 @@ gh secret set NOTARY_KEY --env release -R transpire-dev/allmyram < AuthKey_KEYID
 ```
 
 The last line is needed only if the App Store Connect API key is renewed as
-well.
+well. Then set the new key's ID too, or the jobs send the new key under the
+old ID:
+
+```sh
+gh variable set NOTARY_KEY_ID --env release -R transpire-dev/allmyram --body KEYID
+```
 
 ## If the release fails
 
