@@ -47,7 +47,9 @@ printf '%d' "$status" > "$dir/status"
 // in the directory's place is refused, as the Linux warden refuses one:
 // the directory cd landed in must be the very entry, by device and inode
 // (stat without -L does not follow a link), so a link swapped in after the
-// check changes nothing tar reads, and no path text is compared.
+// check changes nothing tar reads, and no path text is compared. Each
+// stat is its own assignment so that under -e a failed one ends the
+// script, rather than two empty strings comparing equal.
 // The guest's own tar (bsdtar) does not follow symlinks when creating
 // unless asked (-H/-L), and --no-mac-metadata keeps it from adding
 // AppleDouble "._" files for extended attributes, which would read as the
@@ -57,7 +59,9 @@ printf '%d' "$status" > "$dir/status"
 // cannot read, and still ends its stream properly.
 const archiveScript = `
 cd "$1/artifacts"
-[ "$(/usr/bin/stat -f %d:%i .)" = "$(/usr/bin/stat -f %d:%i "$1/artifacts")" ] || { echo "the artifacts directory is a link" >&2; exit 1; }
+here=$(/usr/bin/stat -f %d:%i .)
+entry=$(/usr/bin/stat -f %d:%i "$1/artifacts")
+[ "$here" = "$entry" ] || { echo "the artifacts directory is a link" >&2; exit 1; }
 /usr/bin/tar --no-mac-metadata -cf - . || exit 70
 `
 
