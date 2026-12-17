@@ -1,0 +1,24 @@
+# Source from run-offline. A second agent RPC might wait behind the job,
+# so use its own stdout to establish when the sleep started.
+guest 90 /bin/bash -ec 'echo started; sleep 60; echo completed' </dev/null >"$bootlog" 2>&1 &
+job=$!
+for attempt in {1..10}; do
+    if grep -qx started "$bootlog"; then
+        echo "Guest command started"
+        trap - EXIT
+        stop
+        status=0
+        wait "$job" || status=$?
+        echo "Interrupted client exit: $status"
+        if [[ $status == 0 ]] || ! grep -qx 'Error: unavailable (14): Transport became inactive' "$bootlog" ||
+            grep -qvxE 'started|Error: unavailable \(14\): Transport became inactive' "$bootlog"; then
+            cat "$bootlog" >&2
+            exit 1
+        fi
+        exit 0
+    fi
+    sleep 1
+done
+cat "$bootlog" >&2
+echo "Unable to confirm the guest command started" >&2
+exit 1

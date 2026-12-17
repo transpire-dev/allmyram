@@ -1,0 +1,14 @@
+#!/bin/bash
+# Send only the two sources, launcher, and generated project to an offline VM.
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ $# != 0 ]]; then
+    echo "Usage: ./pack  (writes build/desktop.tar.gz using XcodeGen)"
+    [[ $# == 1 && $1 == --help ]]
+    exit
+fi
+mkdir -p build
+xcodegen generate
+COPYFILE_DISABLE=1 tar -czf build/desktop.tar.gz Desktop.swift DesktopTests.swift probe \
+    Desktop.xcodeproj/project.pbxproj \
+    Desktop.xcodeproj/xcshareddata/xcschemes/Desktop.xcscheme

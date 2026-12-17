@@ -34,3 +34,66 @@ allmyram scheduling are outside this experiment. The VirtualMac model
 check guards against mistakes. It cannot authenticate a guest.
 
 For a compile-only check on a physical Mac, use `./probe build`.
+
+## Offline Tart experiment on the Mac mini
+
+The offline path uses Tart's guest agent over a virtual socket. It needs
+no SSH server or XcodeGen inside the guest. The host gives Tart a connected
+Unix datagram socket for its NIC. The other end counts and discards frames.
+The launcher disables graphics, clipboard, audio and USB sharing and passes
+no host directories. It provisions four virtual CPUs and 6144 MiB of RAM.
+
+1. On a Mac with XcodeGen run `./pack`. Check the five archive members
+   with `tar tzf build/desktop.tar.gz`.
+2. Put that archive, `offline.py`, `run-offline`, `cancel-case` and
+   `focus.swift` together on the test host. From that directory, with
+   Tart 2.43.0 on PATH and Apple developer tools installed, run the commands
+   below. Clone the base only once. The image download was 70.2 GB.
+   Allow room for the unpacked image and each clone's writes.
+3. Use `tart list` after each run. The probe stops its VM. Once finished
+   inspecting results, use `tart delete NAME` with the exact disposable
+   clone name it printed. Keep the stopped base for the next experiment.
+
+```sh
+export TART_NO_AUTO_PRUNE=1
+tart clone ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:94b7a957fc748b3e0a8c70a13f51bd81500cd7114b08669525b50446275fc896 amr-desktop-base
+caffeinate -i swift focus.swift amr-desktop-base
+caffeinate -i bash run-offline amr-desktop-base cancel
+```
+
+The focus sampler compares the frontmost process with the initial one every
+100 ms. Leave the mini's desktop idle. A manual app switch also counts as
+a change. Missing samples or a host without a visible desktop fail the
+measurement. To check only the guest run, use `bash run-offline amr-desktop-base`.
+Run `python3 -m unittest -v test_offline` beside the Python sources to check
+the datagram sink independently.
+
+### Observations on 2026-12-16
+
+The mini ran macOS 27.2.1 with 16 GiB. The guest reported VirtualMac2,1,
+macOS 27.3 (26C62), Xcode 27.3 (27C47) and the same admin user at the
+console and in the agent. The measured UI run reached the agent in 30 s
+and finished in 63 s including guest boot and shutdown. The result bundle
+recorded exactly one passing test. No app switch or missing observation
+occurred in 599 focus samples. The host discarded 89 Ethernet frames.
+
+The guest had no virtiofs mount and no route for 192.0.2.1, 192.168.1.1,
+100.64.0.1 or 2001:db8::1. Scoped IPv6 defaults on utun interfaces
+made counting default routes misleading. Darwin route also returned zero
+when it printed "not in table". Fresh clones did not see a marker written
+to the previous guest's temporary directory.
+
+A deliberate exit 37 reached the host with separate stdout and stderr.
+For cancellation, the host observed the job's start line before stopping
+the VM. The client exited 1 with a transport-unavailable error. That is
+insufficient to assign a job exit code. A runner needs to record its own
+cancellation decision and treat unexplained disconnection as unknown.
+
+### Limits
+
+A sampling interval can miss brief focus changes. This tested a SwiftUI
+menu bar app, not Hoard's complete workload. The offline NIC has no proxy
+or public egress. Route lookups do not establish resistance to a hostile
+guest. Owner resource admission, preemption, crash recovery, automatic
+clone disposal and the allmyram job protocol remain untested. The base
+image, host and guest agent are trusted for this experiment.

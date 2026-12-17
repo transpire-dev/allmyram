@@ -20,6 +20,11 @@ case "$1" in
         ;;
     *) usage >&2; exit 2 ;;
 esac
-xcodegen generate
+if [[ -f project.yml ]]; then
+    xcodegen generate
+elif [[ ! -f Desktop.xcodeproj/project.pbxproj ]]; then
+    echo "Missing project.yml or generated guest project" >&2
+    exit 1
+fi
 exec xcodebuild "$action" -project Desktop.xcodeproj -scheme Desktop \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath build -quiet

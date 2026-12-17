@@ -1,0 +1,97 @@
+#!/bin/bash
+# Run on the mini with a local Tart base and the archive from ./pack.
+set -euo pipefail
+cd "$(dirname "$0")"
+usage() {
+    echo "Usage: ./run-offline LOCAL_BASE [cancel]"
+    echo "Clones a local Tart VM, boots offline, tests guest execution and UI,"
+    echo "then stops the disposable VM. Inspect it with tart list after the run."
+}
+if [[ $# == 1 && $1 == --help ]]; then usage; exit 0; fi
+[[ $# == 1 || ( $# == 2 && $2 == cancel ) ]] || { usage >&2; exit 2; }
+[[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || { usage >&2; exit 2; }
+[[ -s desktop.tar.gz ]] || { echo "Copy build/desktop.tar.gz beside this script" >&2; exit 1; }
+export TART_NO_AUTO_PRUNE=1
+vm="amr-probe-$(uuidgen)"
+echo "Clone: $vm"
+tart clone "$1" "$vm"
+tart set "$vm" --cpu 4 --memory 6144
+
+# Limit a stuck guest or UI authorization prompt to one experiment.
+stop() {
+    if kill -0 "$boot" 2>/dev/null; then
+        tart stop "$vm" --timeout 10 || return 1
+    fi
+    wait "$boot"
+}
+started=$SECONDS
+/usr/bin/python3 offline.py "$vm" &
+boot=$!
+trap 'stop || echo "Check VM state: $vm" >&2' EXIT
+
+# Bound the blocking exec call as well as retries during boot.
+guest() {
+    /usr/bin/perl -e 'alarm shift; exec @ARGV or die $!' "$1" tart exec -i "$vm" "${@:2}"
+}
+bootlog=$(mktemp)
+until { guest 40 /usr/bin/true </dev/null; } 2>"$bootlog"; do
+    if ! kill -0 "$boot" 2>/dev/null || (( SECONDS - started >= 120 )); then
+        cat "$bootlog" >&2
+        echo "Guest agent unavailable: $vm" >&2
+        exit 1
+    fi
+    if ! grep -Eq "is not running|Alarm clock|not yet running" "$bootlog"; then
+        cat "$bootlog" >&2
+        exit 1
+    fi
+    sleep 3
+done
+echo "Agent ready after $((SECONDS - started)) seconds"
+guest 20 /bin/bash -ec '
+    sw_vers
+    /usr/sbin/sysctl hw.model hw.memsize hw.ncpu
+    id -un
+    stat -f "Console: %Su" /dev/console
+    xcodebuild -version
+    /sbin/ifconfig -l
+    for address in 192.0.2.1 192.168.1.1 100.64.0.1 2001:db8::1; do
+        family=-inet
+        [[ $address == *:* ]] && family=-inet6
+        # Darwin route can exit zero even when the kernel finds no route.
+        route=$(/sbin/route -n get "$family" "$address" 2>&1) || true
+        echo "$address $route"
+        [[ $route == *"not in table"* ]] || exit 1
+    done
+    mounts=$(/sbin/mount)
+    if [[ $mounts == *virtiofs* ]]; then echo "Unexpected host share" >&2; exit 1; fi
+    echo "No virtiofs mount"
+    test ! -e /private/tmp/amr-desktop-marker
+    touch /private/tmp/amr-desktop-marker
+' </dev/null
+result=0
+output=$(guest 10 /bin/bash -c 'echo probe-out; echo probe-err >&2; exit 37' </dev/null 2>"$bootlog") || result=$?
+echo "Intentional exit 37 returned $result"
+[[ $result == 37 ]]
+if [[ $output != probe-out || $(cat "$bootlog") != probe-err ]]; then
+    echo "Unexpected guest streams: stdout=$output stderr=$(cat "$bootlog")" >&2
+    exit 1
+fi
+echo "Confirmed separate stdout and stderr"
+if [[ ${2:-} == cancel ]]; then source ./cancel-case; fi
+guest 300 /bin/bash -ec '
+    test "$(stat -f %Su /dev/console)" = "$(id -un)"
+    cd "$(mktemp -d)"
+    echo "Guest directory: $PWD"
+    tar -xzf -
+    if ! ./probe test >xcode.log 2>&1; then cat xcode.log >&2; exit 1; fi
+    grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path .*: noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" xcode.log > unexpected.log || [[ $? == 1 ]]
+    if [[ -s unexpected.log ]]; then cat unexpected.log >&2; exit 1; fi
+    echo "Debugger lookup diagnostics: $(grep -c IDELaunchParametersSnapshot xcode.log)"
+    xcrun xcresulttool get test-results summary --path build/Logs/Test/*.xcresult > summary.json
+    plutil -extract passedTests raw summary.json
+    test "$(plutil -extract totalTestCount raw summary.json)" = 1
+    test "$(plutil -extract passedTests raw summary.json)" = 1
+' < desktop.tar.gz
+trap - EXIT
+stop
+echo "Probe finished after $((SECONDS - started)) seconds"
