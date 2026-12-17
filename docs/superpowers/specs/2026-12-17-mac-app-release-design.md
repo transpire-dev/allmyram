@@ -46,9 +46,11 @@ What is missing is making that reproducible inside the release.
 
 ## Non-goals
 
-- Bundling `allmyram` inside Hoard.app. The CLI is installed on its own, as
-  today, because the owner needs it to run jobs anyway. (My call; not
-  questioned by Gavin.)
+- Bundling `allmyram` inside Hoard.app, for now (Gavin, 2026-12-17). The
+  CLI is installed on its own, as today, because the owner needs it to run
+  jobs anyway. A later release may bundle it; nothing here should make that
+  harder, and since the CLI is signed with the same identity it could be
+  placed in the bundle without changing how it is signed.
 - A DMG, automatic updates (Sparkle), a Homebrew cask, the App Store.
 - Intel or universal builds: arm64 only, as the CLI.
 - An app icon. Wanted, not required to ship.
