@@ -37,6 +37,13 @@ func TestReconcileNativeJobWithoutWarden(t *testing.T) {
 	var logs bytes.Buffer
 	r.SetLog(slog.New(slog.NewTextHandler(&logs, nil)))
 	rec := Record{RunID: job.NewRunID(), State: Running, Job: job.Job{Target: job.TargetMacOS, Command: []string{"pwd"}}}
+	logPath := filepath.Join(root, "macos-logs", rec.RunID+".log")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(logPath, []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(root, "macos-staging", rec.RunID)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
@@ -51,7 +58,7 @@ func TestReconcileNativeJobWithoutWarden(t *testing.T) {
 		t.Fatal(logs.String())
 	}
 	got, err := r.store.Get(rec.RunID)
-	if err != nil || got.State != Stopped || got.TeardownPending || got.Reason != "RunnerRestarted" {
+	if err != nil || got.LogPath != logPath || got.State != Stopped || got.TeardownPending || got.Reason != "RunnerRestarted" {
 		t.Fatalf("record: %+v %v", got, err)
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {

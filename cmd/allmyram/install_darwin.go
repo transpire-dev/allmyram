@@ -34,6 +34,7 @@ import (
 	"allmyram.org/internal/preflight"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
+	"allmyram.org/internal/tartvm"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/version"
 )
@@ -177,6 +178,14 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "warning: %s\n", w)
 	}
 	agent := runnerAgent()
+	if !*noLaunchd && plan.tart != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := tartvm.CheckBase(ctx, plan.tart, l.state)
+		cancel()
+		if err != nil {
+			return fail(fmt.Errorf("check --tart: %w", err))
+		}
+	}
 	if !*noLaunchd {
 		// Nothing below may rewrite the runner's binary, config or trust
 		// while it runs.

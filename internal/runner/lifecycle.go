@@ -805,7 +805,8 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 				r.endUnstarted(ctl, id, outcomeCancelled)
 				return nil
 			}
-			o, failure := startFailed("could not pause the Linux VM: " + err.Error())
+			r.log.Warn("could not pause Lima", "run_id", id, "err", err)
+			o, failure := startFailed("could not reserve this Mac for a native job (busy or unable to stop Lima)")
 			r.endUnstarted(ctl, id, o)
 			return failure
 		}
@@ -1638,6 +1639,14 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted}
 		if rec.Job.Target == job.TargetMacOS {
 			// The Mac runner reaps all native clones before Reconcile.
+			if rec.LogPath == "" {
+				path := filepath.Join(r.cfg.StateDir, "macos-logs", rec.RunID+".log")
+				if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
+					e.unrecordedLogPath = path
+				} else if err != nil && !os.IsNotExist(err) {
+					return fmt.Errorf("recover native log: %w", err)
+				}
+			}
 			e.stopped = true
 			r.removeStaged(rec.RunID)
 		}

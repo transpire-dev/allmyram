@@ -1,0 +1,312 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package tartvm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sync"
+	"time"
+
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
+)
+
+// Backend owns one disposable clone at a time. The runner excludes Lima
+// while the clone exists, including retries of a failed teardown.
+type Backend struct {
+	tart, root string
+	mu         sync.Mutex
+	current    *run
+}
+
+type run struct {
+	id       string
+	cancel   context.CancelFunc
+	done     chan struct{}
+	finished chan struct{}
+	final    warden.StatusResponse
+	status   warden.StatusResponse
+}
+
+func (b *Backend) command(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, b.tart, args...)
+	cmd.Env = append(os.Environ(), "TART_HOME="+filepath.Join(b.root, "tart"), "TART_NO_AUTO_PRUNE=1")
+	return cmd
+}
+
+var runID = regexp.MustCompile("^r-[0-9a-f]{16}$")
+
+// New reaps only run IDs in this runner's private Tart home. No clone
+// may survive reconciliation, even if native jobs were just disabled.
+func New(ctx context.Context, tartPath, stateDir string) (*Backend, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if !filepath.IsAbs(stateDir) || (tartPath != "" && !filepath.IsAbs(tartPath)) {
+		return nil, errors.New("Tart and state paths must be absolute")
+	}
+	home := filepath.Join(stateDir, "tart")
+	if tartPath == "" {
+		entries, err := os.ReadDir(filepath.Join(home, "vms"))
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		for _, entry := range entries {
+			if runID.MatchString(entry.Name()) {
+				return nil, errors.New("restore the tart setting to reconcile remaining macOS guests")
+			}
+		}
+		return nil, nil
+	}
+	info, err := os.Lstat(home)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("Tart home must be a private directory")
+	}
+	b := &Backend{tart: tartPath, root: stateDir}
+	guests, err := b.inventory(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for name, state := range guests {
+		if runID.MatchString(name) {
+			if err := b.remove(ctx, name, state); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if guests["base"] != "stopped" {
+		return nil, errors.New("prepare a stopped local VM named base in the runner's Tart home")
+	}
+	return b, nil
+}
+
+func (b *Backend) inventory(ctx context.Context) (map[string]string, error) {
+	out, err := b.command(ctx, "list", "--format", "json").Output()
+	if err != nil {
+		return nil, fmt.Errorf("list Tart guests: %w", err)
+	}
+	var rows []struct{ Source, Name, State string }
+	if err := json.Unmarshal(out, &rows); err != nil {
+		return nil, err
+	}
+	states := map[string]string{}
+	for _, r := range rows {
+		if r.Source == "local" {
+			states[r.Name] = r.State
+		}
+	}
+	return states, nil
+}
+
+func (b *Backend) call(ctx context.Context, args ...string) error {
+	out, err := b.command(ctx, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("tart %s: %w: %s", args[0], err, out)
+	}
+	return nil
+}
+
+func (b *Backend) remove(ctx context.Context, id, state string) error {
+	if state == "running" {
+		if err := b.call(ctx, "stop", id, "--timeout", "10"); err != nil {
+			return err
+		}
+	}
+	return b.call(ctx, "delete", id)
+}
+
+func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.CreateResponse, error) {
+	var resp warden.CreateResponse
+	id := req.RunID
+	if !runID.MatchString(id) || req.Job.Target != job.TargetMacOS {
+		return resp, errors.New("invalid native macOS request")
+	}
+	if err := req.Job.Validate(); err != nil {
+		return resp, err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.current != nil {
+		return resp, errors.New("macOS guest already allocated")
+	}
+	boot, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	logDir := filepath.Join(b.root, "macos-logs")
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		return resp, err
+	}
+	logPath := filepath.Join(logDir, id+".log")
+	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return resp, err
+	}
+	if err := f.Close(); err != nil {
+		return resp, err
+	}
+	// Stop is called even on a failed Create and retries until teardown succeeds.
+	r := &run{id: id, status: warden.StatusResponse{State: warden.StateUnknown, LogPath: logPath}}
+	b.current = r
+	if err := b.call(boot, "clone", "base", id); err != nil {
+		return resp, err
+	}
+	if err := b.call(boot, "set", id, "--cpu", "4", "--memory", "6144"); err != nil {
+		return resp, err
+	}
+	nic, err := newOfflineNetwork()
+	if err != nil {
+		return resp, err
+	}
+	live, end := context.WithCancel(context.Background())
+	vm := b.command(live, "run", id, "--no-graphics", "--no-clipboard", "--no-audio", "--no-usb-accessories")
+	vm.Stderr = os.Stderr
+	if err := nic.attach(vm); err != nil {
+		end()
+		nic.close()
+		return resp, err
+	}
+	if err := vm.Start(); err != nil {
+		end()
+		nic.close()
+		return resp, err
+	}
+	r.cancel = end
+	r.done = make(chan struct{})
+	go func() {
+		defer close(r.done)
+		defer nic.close()
+		defer end()
+		if err := vm.Wait(); err != nil && live.Err() == nil {
+			slog.Error("Tart guest stopped", "run_id", id, "err", err)
+		}
+	}()
+	if err := b.ready(boot, live, id); err != nil {
+		return resp, err
+	}
+	r.status.State = warden.StateRunning
+	r.finished = make(chan struct{})
+	go func() {
+		defer close(r.finished)
+		code, err := b.execute(live, id, filepath.Join(b.root, "macos-staging", id), logPath, req.Job.Command)
+		if err != nil && live.Err() == nil {
+			slog.Error("native macOS job lost", "run_id", id, "err", err)
+		}
+		r.final = guestState(code, err, logPath)
+	}()
+	return resp, nil
+}
+
+func (b *Backend) ready(boot, live context.Context, id string) error {
+	ctx, cancel := context.WithCancel(boot)
+	defer cancel()
+	stop := context.AfterFunc(live, cancel)
+	defer stop()
+	for {
+		err := b.command(ctx, "exec", id, "/usr/bin/true").Run()
+		if err == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("Tart guest did not become ready: %w", ctx.Err())
+		case <-time.After(time.Second):
+		}
+	}
+	return b.call(ctx, "exec", id, "/bin/bash", "-ec", `
+ test "$(id -un)" = "$(stat -f %Su /dev/console)"
+ mounts=$(/sbin/mount)
+ [[ $mounts != *virtiofs* ]]
+ for addr in 192.0.2.1 192.168.1.1 100.64.0.1 2001:db8::1; do
+   family=-inet
+   [[ $addr == *:* ]] && family=-inet6
+   route=$(/sbin/route -n get "$family" "$addr" 2>&1) || true
+   [[ $route == *"not in table"* ]] || exit 1
+ done`)
+}
+
+func guestState(exit int, err error, path string) warden.StatusResponse {
+	st := warden.StatusResponse{State: warden.StateExited, ExitCode: exit, LogPath: path, Reason: "Completed"}
+	if err != nil {
+		st.State = warden.StateUnknown
+		st.Reason = "Error"
+		st.ExitCode = -1
+	} else if exit != 0 {
+		st.Reason = "Error"
+	}
+	return st
+}
+
+func (b *Backend) Status(_ context.Context, id string) (warden.StatusResponse, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.current
+	if r == nil || r.id != id {
+		return warden.StatusResponse{State: warden.StateUnknown}, nil
+	}
+	select {
+	case <-r.finished:
+		return r.final, nil
+	default:
+		return r.status, nil
+	}
+}
+
+func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, error) {
+	var resp warden.StopResponse
+	if !runID.MatchString(id) {
+		return resp, errors.New("invalid native run ID")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	r := b.current
+	if r == nil || r.id != id {
+		return resp, nil
+	}
+	if r.cancel != nil {
+		r.cancel()
+		for _, done := range []chan struct{}{r.done, r.finished} {
+			if done != nil {
+				select {
+				case <-done:
+				case <-ctx.Done():
+					return resp, ctx.Err()
+				}
+			}
+		}
+	}
+	guests, err := b.inventory(ctx)
+	if err != nil {
+		return resp, err
+	}
+	if state, found := guests[id]; found {
+		if err := b.remove(ctx, id, state); err != nil {
+			return resp, err
+		}
+	}
+	b.current = nil
+	return resp, nil
+}
+
+// CheckBase runs before the installer stops a working runner. Inspect the
+// owner's base without stopping or deleting any active jobs.
+func CheckBase(ctx context.Context, tartPath, stateDir string) error {
+	b := Backend{tart: tartPath, root: stateDir}
+	guests, err := b.inventory(ctx)
+	if err != nil {
+		return err
+	}
+	if guests["base"] != "stopped" {
+		return errors.New("Tart requires a stopped local VM named base")
+	}
+	return nil
+}

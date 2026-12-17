@@ -395,6 +395,8 @@ const vmStopTimeout = 2 * time.Minute
 // periodic self-check: the backend checks the VM on each start, before
 // admitting a run into it.
 func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, id runnerIdentity) error {
+	// Reap any guest even if Lima setup or shutdown fails.
+	native, nativeErr := prepareNative(ctx, cfg)
 	cacheDir := filepath.Join(cfg.StateDir, "cache")
 	vm, err := limavm.New(limavm.Config{
 		Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir(),
@@ -443,8 +445,8 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	// No sandbox from before may outlive the restart, and stopping the VM
 	// stops them all. This comes first, so that a failed download below
 	// still leaves no VM running.
-	if err := backend.StopIfRunning(ctx); err != nil {
-		return fmt.Errorf("stop the VM left from before the restart: %w", err)
+	if err := errors.Join(nativeErr, backend.StopIfRunning(ctx)); err != nil {
+		return fmt.Errorf("prepare Mac runner VMs: %w", err)
 	}
 	// Runs after r.Close, which stops the runs: a VM with nothing to do
 	// should not hold the Mac's memory until the runner's next start.
@@ -478,6 +480,12 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 
 	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 	r = runner.New(cfg, backend)
+	if native != nil {
+		if err := r.EnableMacOS(native); err != nil {
+			r.Close()
+			return err
+		}
+	}
 	// Telemetry as on Linux; it sets r's hooks, so it starts before
 	// Reconcile. Host readings are Linux-only (hostmetrics), so a Mac's
 	// heartbeats carry none.

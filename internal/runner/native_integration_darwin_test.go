@@ -23,6 +23,29 @@ import (
 // TestSubmitTart requires a dedicated, disposable state directory holding
 // a stopped tart/vms/base. Never point this at a running runner's state.
 func TestSubmitTart(t *testing.T) {
+	testNativeSubmission(t, "", []string{"/bin/bash", "-ec", `cat input; echo "$1" >&2; exit 1`, "test", "literal $HOME; *"}, 1, "from snapshot\n", "literal $HOME; *\n")
+}
+
+// TestSubmitTartUI consumes the offline project from spike/macos-desktop/pack.
+func TestSubmitTartUI(t *testing.T) {
+	archive := os.Getenv("ALLMYRAM_TEST_DESKTOP")
+	if archive == "" {
+		t.Skip("set ALLMYRAM_TEST_DESKTOP to the packed desktop probe")
+	}
+	testNativeSubmission(t, archive, []string{"/bin/bash", "-ec", `
+tar -xzf desktop.tar.gz
+if ! ./probe test > build.log 2>&1; then cat build.log >&2; exit 1; fi
+grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path .*: noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build.log >&2 || [[ $? == 1 ]]
+xcrun xcresulttool get test-results summary --path build/Logs/Test/*.xcresult > summary.json
+test "$(plutil -extract totalTestCount raw summary.json)" = 1
+plutil -extract passedTests raw summary.json
+`}, 0, "1\n", "")
+}
+
+func TestSubmitTartCancel(t *testing.T) {
+	testNativeSubmission(t, "", []string{"/bin/bash", "-ec", "echo started; sleep 90; echo finished"}, -1, "started\n", "")
+}
+func testNativeSubmission(t *testing.T, archive string, argv []string, exit int, stdout, stderr string) {
 	tart, state := os.Getenv("ALLMYRAM_TEST_TART"), os.Getenv("ALLMYRAM_TEST_STATE")
 	if tart == "" && state == "" {
 		t.Skip("set ALLMYRAM_TEST_TART and ALLMYRAM_TEST_STATE for a disposable Tart runner")
@@ -40,7 +63,7 @@ func TestSubmitTart(t *testing.T) {
 	}
 	defer os.RemoveAll(home)
 	share := filepath.Join(home, "share")
-	cfg := Config{Backend: BackendLima, StateDir: state, RepoDir: t.TempDir(), StagingRoot: filepath.Join(share, "staging"), DefaultTimeLimit: time.Minute}
+	cfg := Config{Backend: BackendLima, StateDir: state, RepoDir: t.TempDir(), StagingRoot: filepath.Join(share, "staging"), DefaultTimeLimit: 5 * time.Minute}
 	if err := os.MkdirAll(cfg.StagingRoot, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +81,17 @@ func TestSubmitTart(t *testing.T) {
 	if err := r.EnableMacOS(native); err != nil {
 		t.Fatal(err)
 	}
-	dir, sha := workRepo(t, map[string]string{"input": "from snapshot\n"})
+	files := map[string]string{"input": "from snapshot\n"}
+	if archive != "" {
+		data, err := os.ReadFile(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["desktop.tar.gz"] = string(data)
+	}
+	dir, sha := workRepo(t, files)
 	testGit(t, dir, "clone", "-q", "--bare", dir, r.repoPath(sha))
-	req := SubmitRequest{Repo: sha, Snapshot: sha, IdempotencyKey: job.NewRunID(), Job: job.Job{Target: job.TargetMacOS, Command: []string{
-		"/bin/bash", "-ec", `cat input; echo "$1" >&2; exit 1`, "test", "literal $HOME; *",
-	}}}
+	req := SubmitRequest{Repo: sha, Snapshot: sha, IdempotencyKey: job.NewRunID(), Job: job.Job{Target: job.TargetMacOS, Command: argv}}
 	r.testHookCreated = func(id string) {
 		if _, err := os.Stat(filepath.Join(r.nativeRoot(), id, "input")); err != nil {
 			t.Error(err)
@@ -79,6 +108,31 @@ func TestSubmitTart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if exit == -1 {
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			rec, err := r.store.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rec.LogPath != "" {
+				data, err := os.ReadFile(rec.LogPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(data) > 0 {
+					break
+				}
+			}
+			if !active(rec.State) || time.Now().After(deadline) {
+				t.Fatalf("no start signal: %+v", rec)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if err := r.Cancel(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
 	deadline := time.Now().Add(3 * time.Minute)
 	var rec Record
 	for {
@@ -94,14 +148,18 @@ func TestSubmitTart(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if rec.State != Exited || rec.ExitCode != 1 || rec.PodIP != "" {
+	if exit == -1 {
+		if rec.State != Stopped || rec.Reason != "Cancelled" || rec.ExitCode != -1 {
+			t.Fatalf("cancel outcome: %+v", rec)
+		}
+	} else if rec.State != Exited || rec.ExitCode != exit || rec.PodIP != "" {
 		t.Fatalf("unexpected run: %+v", rec)
 	}
 	streams := map[string]string{}
 	if err := crilog.ReadFrames(t.Context(), rec.LogPath, nil, func() bool { return false }, func(f crilog.Frame) error { streams[f.Stream] += string(f.Data); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if streams["stdout"] != "from snapshot\n" || streams["stderr"] != "literal $HOME; *\n" {
+	if streams["stdout"] != stdout || streams["stderr"] != stderr {
 		t.Fatalf("guest streams: %q", streams)
 	}
 	if _, err := os.Stat(filepath.Join(r.nativeRoot(), id)); !os.IsNotExist(err) {
@@ -111,4 +169,32 @@ func TestSubmitTart(t *testing.T) {
 		t.Fatalf("Lima still paused after teardown: %v", err)
 	}
 	linux.Resume()
+}
+
+// Leave a stopped clone behind as a process interrupted between stop and
+// deletion would. Startup must preserve the base and reap the run.
+func TestTartStartup(t *testing.T) {
+	tart, state := os.Getenv("ALLMYRAM_TEST_TART"), os.Getenv("ALLMYRAM_TEST_STATE")
+	if tart == "" && state == "" {
+		t.Skip("requires disposable Tart test state")
+	}
+	if !filepath.IsAbs(tart) || !filepath.IsAbs(state) {
+		t.Fatal("use absolute test paths")
+	}
+	if err := tartvm.CheckBase(t.Context(), tart, state); err != nil {
+		t.Fatal(err)
+	}
+	id := job.NewRunID()
+	home := filepath.Join(state, "tart")
+	clone := exec.CommandContext(t.Context(), tart, "clone", "base", id)
+	clone.Env = append(os.Environ(), "TART_HOME="+home, "TART_NO_AUTO_PRUNE=1")
+	if out, err := clone.CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v: %s", err, out)
+	}
+	if _, err := tartvm.New(t.Context(), tart, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(home, "vms", id)); !os.IsNotExist(err) {
+		t.Fatalf("orphan remains: %v", err)
+	}
 }
