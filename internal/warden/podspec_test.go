@@ -744,3 +744,89 @@ func TestPodSpecRefusesNativeJob(t *testing.T) {
 		t.Fatalf("native job rejection: %v", err)
 	}
 }
+
+// artifactsDir makes <root>/<testRun>.artifacts and returns its path.
+func artifactsDir(t *testing.T, root string) string {
+	t.Helper()
+	d := filepath.Join(root, testRun+job.ArtifactsStagingSuffix)
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// The run's artifacts directory is mounted read-write, and named by
+// ALLMYRAM_ARTIFACTS, in the job's own container only: a service gets
+// neither.
+func TestArtifactsMountOnlyInJobContainer(t *testing.T) {
+	root, _ := workspaceDirs(t)
+	dir := artifactsDir(t, root)
+	j := testJob()
+	j.Services = j.Services[:1]
+	spec, err := BuildPodSpec(testRun, j, "cg", root, "/logs", "", testUID, testGID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found []*runtimeapi.Mount
+	for _, m := range spec.Main.Mounts {
+		if m.ContainerPath == job.ArtifactsMount {
+			found = append(found, m)
+		}
+	}
+	if len(found) != 1 || found[0].HostPath != dir || found[0].Readonly {
+		t.Errorf("job's artifacts mounts = %v, want one read-write of %s", found, dir)
+	}
+	if got := envMap(spec.Main)[job.ArtifactsEnv]; got != job.ArtifactsMount {
+		t.Errorf("job's %s = %q, want %q", job.ArtifactsEnv, got, job.ArtifactsMount)
+	}
+	if got := envMap(spec.Main)["FOO"]; got != "bar" {
+		t.Errorf("job's own env lost: FOO = %q", got)
+	}
+	for _, s := range spec.Services {
+		for _, m := range s.Mounts {
+			if m.ContainerPath == job.ArtifactsMount || m.HostPath == dir {
+				t.Errorf("service %s mounts the artifacts directory: %v", s.Metadata.Name, m)
+			}
+		}
+		if v, ok := envMap(s)[job.ArtifactsEnv]; ok {
+			t.Errorf("service %s has %s=%q", s.Metadata.Name, job.ArtifactsEnv, v)
+		}
+	}
+}
+
+// A run with no artifacts directory (the egress self-check's probe) gets no
+// mount and no variable.
+func TestNoArtifactsDirNoMount(t *testing.T) {
+	spec, _, _ := build(t, testJob())
+	for _, c := range allContainers(spec) {
+		for _, m := range c.Mounts {
+			if m.ContainerPath == job.ArtifactsMount {
+				t.Errorf("%s mounts %s with no artifacts directory", c.Metadata.Name, job.ArtifactsMount)
+			}
+		}
+		if _, ok := envMap(c)[job.ArtifactsEnv]; ok {
+			t.Errorf("%s has %s with no artifacts directory", c.Metadata.Name, job.ArtifactsEnv)
+		}
+	}
+}
+
+// Anything but a real directory at the artifacts entry is refused: the
+// runner stages it, and could leave a symlink there to a directory of the
+// warden's.
+func TestArtifactsDirSymlinkRefused(t *testing.T) {
+	for name, place := range map[string]func(string) error{
+		"symlink": func(p string) error { return os.Symlink("/", p) },
+		"file":    func(p string) error { return os.WriteFile(p, nil, 0o644) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, _ := workspaceDirs(t)
+			if err := place(filepath.Join(root, testRun+job.ArtifactsStagingSuffix)); err != nil {
+				t.Fatal(err)
+			}
+			_, err := BuildPodSpec(testRun, testJob(), "cg", root, "/logs", "", testUID, testGID)
+			if err == nil || !strings.Contains(err.Error(), "artifacts directory") || !strings.Contains(err.Error(), "is not a real directory") {
+				t.Errorf("err = %v, want the artifacts directory refused as not a real directory", err)
+			}
+		})
+	}
+}

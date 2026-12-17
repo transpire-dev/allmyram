@@ -127,6 +127,22 @@ const (
 	PadEntrySeparator = ".pad-"
 )
 
+const (
+	// ArtifactsStagingSuffix names a run's artifacts directory:
+	// <stagingRoot>/<runID>.artifacts, and <workspaceRoot>/<runID>.artifacts
+	// while its sandbox exists.
+	ArtifactsStagingSuffix = ".artifacts"
+	// ArtifactsArchiveSuffix names the encrypted archive the warden leaves
+	// for the runner: <stagingRoot>/<runID>.artifacts.age.
+	ArtifactsArchiveSuffix = ".artifacts.age"
+	// ArtifactsEnv names the variable that tells the job where to write its
+	// artifacts. The runner sets it in the job's own container only.
+	ArtifactsEnv = "ALLMYRAM_ARTIFACTS"
+	// ArtifactsMount is where the job's container sees its artifacts
+	// directory.
+	ArtifactsMount = "/.allmyram-artifacts"
+)
+
 // Pad is a persistent cache a job asks to have cloned in at Path.
 type Pad struct {
 	Name         string   `json:"name"`
@@ -350,8 +366,9 @@ func describeContainer(name string) string {
 }
 
 // padReservedPaths cannot hold a pad, nor can anything beneath them.
-// /.allmyram-probe is where the warden mounts its probe, a file (warden.ProbeMount).
-var padReservedPaths = []string{"/workspace", "/proc", "/sys", "/dev", "/.allmyram-probe"}
+// /.allmyram-probe is where the warden mounts its probe, a file (warden.ProbeMount),
+// and ArtifactsMount the run's artifacts directory.
+var padReservedPaths = []string{"/workspace", "/proc", "/sys", "/dev", "/.allmyram-probe", ArtifactsMount}
 
 // underOrEqual reports whether p is dir or lies beneath it.
 func underOrEqual(p, dir string) bool {
@@ -429,8 +446,8 @@ func ValidBranch(branch string) error {
 	return nil
 }
 
-// checkEnv rejects malformed keys and the proxy variables, which the warden
-// sets itself.
+// checkEnv rejects malformed keys and the variables the runner and warden
+// set themselves.
 func checkEnv(owner string, env map[string]string) error {
 	for k := range env {
 		if err := CheckEnvKey(k); err != nil {
@@ -441,8 +458,8 @@ func checkEnv(owner string, env map[string]string) error {
 }
 
 // CheckEnvKey reports why a job or service can't set the environment
-// variable k: a malformed key, or a proxy variable, which the warden sets
-// itself.
+// variable k: a malformed key, a proxy variable, which the warden sets
+// itself, or ArtifactsEnv, which the runner sets.
 func CheckEnvKey(k string) error {
 	if k == "" || strings.Contains(k, "=") {
 		return fmt.Errorf("key %q is empty or contains '='", k)
@@ -450,6 +467,8 @@ func CheckEnvKey(k string) error {
 	switch strings.ToUpper(k) {
 	case "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY":
 		return fmt.Errorf("%q is set by the warden and cannot be overridden", k)
+	case ArtifactsEnv:
+		return fmt.Errorf("%q is set by the runner and cannot be overridden", k)
 	}
 	return nil
 }

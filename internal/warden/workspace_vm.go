@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"allmyram.org/job"
 )
 
 // In a Mac runner's VM the staging root is on the share, where every entry
@@ -258,8 +260,9 @@ func parseBootTime(stat []byte) (time.Time, error) {
 
 // sweepWorkspaces removes every entry in the workspace root that no pod
 // labelled with its run ID exists for: a run's workspace is named by its run
-// ID, and its hosts, passwd and group files by the run ID and hostsSuffix,
-// passwdSuffix or groupSuffix. It runs at start in
+// ID, and its hosts, passwd and group files and artifacts directory by the
+// run ID and hostsSuffix, passwdSuffix, groupSuffix or
+// job.ArtifactsStagingSuffix. It runs at start in
 // the runner's VM: a VM stopped under a run leaves its workspace there, and
 // nothing but this warden can remove it. If the pods can't be listed, it
 // removes no run's workspace.
@@ -274,7 +277,7 @@ func (s *server) sweepWorkspaces(ctx context.Context) {
 	for _, e := range entries {
 		name := e.Name()
 		runID := name
-		for _, suffix := range []string{hostsSuffix, passwdSuffix, groupSuffix} {
+		for _, suffix := range []string{hostsSuffix, passwdSuffix, groupSuffix, job.ArtifactsStagingSuffix} {
 			runID = strings.TrimSuffix(runID, suffix)
 		}
 		// Only a run ID can label a pod; anything else is removed.

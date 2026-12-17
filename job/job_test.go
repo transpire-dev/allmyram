@@ -620,3 +620,32 @@ func TestContainerJobHashStaysCompatible(t *testing.T) {
 		t.Fatal("accepted unknown target as Linux")
 	}
 }
+
+// The runner sets ALLMYRAM_ARTIFACTS in the job's container, so no job or
+// service may set it, in any case.
+func TestArtifactsEnvReserved(t *testing.T) {
+	ok := Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512}}
+	for _, key := range []string{"ALLMYRAM_ARTIFACTS", "allmyram_artifacts", "Allmyram_Artifacts"} {
+		j := ok
+		j.Env = map[string]string{key: "/tmp"}
+		err := j.Validate()
+		if err == nil || !strings.Contains(err.Error(), `"`+key+`" is set by the runner and cannot be overridden`) {
+			t.Errorf("job env %s: err = %v, want it refused by name", key, err)
+		}
+		s := ok
+		s.Services = []Service{{Name: "db", Image: "x", Env: map[string]string{key: "/tmp"}}}
+		if err := s.Validate(); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("service env %s: err = %v, want it refused by name", key, err)
+		}
+	}
+}
+
+// No pad can be mounted at or under the artifacts directory's mount.
+func TestPadPathArtifactsReserved(t *testing.T) {
+	for _, p := range []string{"/.allmyram-artifacts", "/.allmyram-artifacts/x"} {
+		if err := CheckPadPath(p); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("CheckPadPath(%q) = %v, want it reserved", p, err)
+		}
+	}
+}

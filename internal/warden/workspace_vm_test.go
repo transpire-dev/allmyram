@@ -605,3 +605,98 @@ func TestReadBootTime(t *testing.T) {
 		t.Errorf("parseBootTime = %v, %v; want %v", got, err, time.Unix(1700000000, 0))
 	}
 }
+
+// In the runner's VM, Create makes the run's artifacts directory on the
+// VM's own disk, owned by the job's uid and closed to everyone else, and
+// mounts it; a Create that fails removes it.
+func TestVMCreateMakesArtifactsDir(t *testing.T) {
+	cfg, _ := vmConfig(t)
+	uid, gid := copyOwner(t)
+	cfg.RunnerUID, cfg.RunnerGID = int64(uid), int64(gid)
+	fake := newFakeCRI(false)
+	fake.podID = "pod-1"
+	client := startFakeServer(t, cfg, fake, nil)
+	run := stageRun(t, cfg)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob(), Artifacts: true}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	dir := filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		t.Fatalf("no artifacts directory: %v", err)
+	}
+	st := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || fi.Mode().Perm() != 0o700 || int(st.Uid) != uid || int(st.Gid) != gid {
+		t.Errorf("artifacts directory is %v owned by %d:%d, want a 0700 directory owned by %d:%d", fi.Mode(), st.Uid, st.Gid, uid, gid)
+	}
+	if !hasArtifactsMount(startedMain(t, fake), dir) {
+		t.Errorf("job's container does not mount %s read-write at %s", dir, job.ArtifactsMount)
+	}
+
+	cfg, _ = vmConfig(t)
+	client = startFakeServer(t, cfg, newFakeCRI(false), nil) // RunPod fails
+	run = stageRun(t, cfg)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob(), Artifacts: true}); err == nil {
+		t.Fatal("Create succeeded against a fake CRI that cannot run pods")
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("failed Create left its artifacts directory (lstat err %v)", err)
+	}
+}
+
+// In the runner's VM, Stop leaves the artifacts directory for the Artifacts
+// operation, though it removes the workspace.
+func TestVMStopLeavesArtifactsDir(t *testing.T) {
+	cfg, _ := vmConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	mustMkdir(t, filepath.Join(cfg.WorkspaceRoot, run), 0o700)
+	dir := filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)
+	mustMkdir(t, dir, 0o700)
+	mustWrite(t, filepath.Join(dir, "out.txt"), "x", 0o644)
+	if _, err := client.Stop(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "out.txt")); err != nil {
+		t.Errorf("Stop removed the artifacts directory: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("workspace still there after Stop: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.StagingRoot, run+job.ArtifactsStagingSuffix)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("Stop moved the artifacts directory to staging (lstat err %v)", err)
+	}
+}
+
+// The start-up sweep keeps the artifacts directory of a run that has a pod.
+func TestSweepKeepsLiveArtifactsDir(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	live := job.NewRunID()
+	dir := filepath.Join(cfg.WorkspaceRoot, live+job.ArtifactsStagingSuffix)
+	mustMkdir(t, dir, 0o700)
+	fake := newFakeCRI(false)
+	fake.sandboxes = []cri.Pod{runPod("pod-live", live, time.Now(), true)}
+	startFakeServer(t, cfg, fake, nil)
+	// The sweep runs before the socket is served, so it is done by now.
+	if _, err := os.Lstat(dir); err != nil {
+		t.Errorf("a live run's artifacts directory was swept: %v", err)
+	}
+	if strings.Contains(logs.String(), "removed a workspace with no pod") {
+		t.Errorf("the sweep removed something:\n%s", logs)
+	}
+}
+
+// The start-up sweep removes the artifacts directory of a run with no pod,
+// a directory the job closed included.
+func TestSweepRemovesDeadArtifactsDir(t *testing.T) {
+	cfg, logs := vmConfig(t)
+	dead := job.NewRunID()
+	dir := filepath.Join(cfg.WorkspaceRoot, dead+job.ArtifactsStagingSuffix)
+	mustMkdir(t, dir, 0o700)
+	mustMkdir(t, filepath.Join(dir, "closed"), 0o000)
+	startFakeServer(t, cfg, newFakeCRI(false), nil)
+	waitForLog(t, logs, `msg="removed a workspace with no pod" run_id=`+dead+job.ArtifactsStagingSuffix)
+	if _, err := os.Lstat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a dead run's artifacts directory survived the sweep (lstat err %v)", err)
+	}
+}

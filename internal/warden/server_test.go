@@ -2259,3 +2259,129 @@ func TestWardenRefusesNativeJob(t *testing.T) {
 		}
 	}
 }
+
+// stageArtifacts makes run's staged artifacts directory, as the runner
+// does, holding one file, and returns its path.
+func stageArtifacts(t *testing.T, cfg ServerConfig, run string) string {
+	t.Helper()
+	dir := filepath.Join(cfg.StagingRoot, run+job.ArtifactsStagingSuffix)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "marker"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// startedMain is the job's container as the fake CRI was asked to start it.
+func startedMain(t *testing.T, fake *fakeCRI) *runtimeapi.ContainerConfig {
+	t.Helper()
+	fake.sandboxMu.Lock()
+	defer fake.sandboxMu.Unlock()
+	for _, c := range fake.started {
+		if c.GetMetadata().GetName() == mainName {
+			return c
+		}
+	}
+	t.Fatal("the job's container was not started")
+	return nil
+}
+
+// hasArtifactsMount reports whether c mounts hostPath at job.ArtifactsMount.
+func hasArtifactsMount(c *runtimeapi.ContainerConfig, hostPath string) bool {
+	for _, m := range c.Mounts {
+		if m.ContainerPath == job.ArtifactsMount && m.HostPath == hostPath && !m.Readonly {
+			return true
+		}
+	}
+	return false
+}
+
+// On a Linux host, Create moves the staged artifacts directory into the
+// workspace root, as it moves the workspace, and mounts it in the job's
+// container.
+func TestCreatePlacesArtifactsDir(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	run := stageRun(t, cfg)
+	staged := stageArtifacts(t, cfg, run)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob(), Artifacts: true}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	placed := filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)
+	if _, err := os.Stat(filepath.Join(placed, "marker")); err != nil {
+		t.Errorf("artifacts directory not in the workspace root: %v", err)
+	}
+	if _, err := os.Lstat(staged); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("artifacts directory still in staging (lstat err %v)", err)
+	}
+	if !hasArtifactsMount(startedMain(t, fake), placed) {
+		t.Errorf("job's container does not mount %s read-write at %s", placed, job.ArtifactsMount)
+	}
+}
+
+// A Create that does not ask for artifacts (the egress self-check's probe)
+// places no directory and mounts none, even if one is staged.
+func TestCreateWithoutArtifactsPlacesNone(t *testing.T) {
+	client, cfg, fake := liveServer(t)
+	run := stageRun(t, cfg)
+	staged := stageArtifacts(t, cfg, run)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob()}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("an artifacts directory was placed (lstat err %v)", err)
+	}
+	if _, err := os.Stat(staged); err != nil {
+		t.Errorf("staged artifacts directory moved: %v", err)
+	}
+	for _, m := range startedMain(t, fake).Mounts {
+		if m.ContainerPath == job.ArtifactsMount {
+			t.Errorf("job's container mounts %s: %v", job.ArtifactsMount, m)
+		}
+	}
+}
+
+// A failed Create puts the artifacts directory back in staging.
+func TestCreateUndoReturnsArtifactsDir(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil) // RunPod fails
+	run := stageRun(t, cfg)
+	staged := stageArtifacts(t, cfg, run)
+	if _, err := client.Create(context.Background(), CreateRequest{RunID: run, Job: simpleJob(), Artifacts: true}); err == nil {
+		t.Fatal("Create succeeded against a fake CRI that cannot run pods")
+	}
+	if _, err := os.Stat(filepath.Join(staged, "marker")); err != nil {
+		t.Errorf("artifacts directory not back in staging: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("artifacts directory left in the workspace root (lstat err %v)", err)
+	}
+}
+
+// On a Linux host, Stop moves the artifacts directory back to staging, where
+// the Artifacts operation reads it, and a second Stop finds nothing to do.
+func TestStopMovesArtifactsDirBack(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	placed := filepath.Join(cfg.WorkspaceRoot, run+job.ArtifactsStagingSuffix)
+	if err := os.Mkdir(placed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(placed, "out.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Stop(context.Background(), run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.StagingRoot, run+job.ArtifactsStagingSuffix, "out.txt")); err != nil {
+		t.Errorf("artifacts directory not back in staging: %v", err)
+	}
+	if _, err := os.Lstat(placed); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("artifacts directory left in the workspace root (lstat err %v)", err)
+	}
+	if _, err := client.Stop(context.Background(), run); err != nil {
+		t.Errorf("second Stop: %v", err)
+	}
+}

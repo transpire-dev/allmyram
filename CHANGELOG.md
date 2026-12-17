@@ -93,6 +93,10 @@ number means anything else.
   buffers.
   [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
   the details.
+- **`ALLMYRAM_ARTIFACTS` is reserved**: a job or service that sets it, in
+  any case, is refused, as one that sets a proxy variable is, and no pad
+  can be mounted at or under `/.allmyram-artifacts`. The runner sets it in
+  the job's own container, naming the directory for the job's artifacts.
 
 ### The sink
 

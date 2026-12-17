@@ -432,7 +432,7 @@ one atomically, and mounts that file read-only at `/.allmyram-probe` in
 the job's own container (never in a service's). A warden built without
 it, or whose probe came from another commit, mounts nothing and says so in
 its journal; runs then report no figures for what a job left behind and the
-job's uid gets no passwd or group entry (below), and nothing else changes. `/.allmyram-probe` is not available as a pad path.
+job's uid gets no passwd or group entry (below), and nothing else changes. `/.allmyram-probe` is not available as a pad path, nor is `/.allmyram-artifacts`, where the job's own container sees its artifacts directory.
 
 What a job can see of it: a read-only file `/.allmyram-probe`, and, while a
 measurement runs, a process of that name in its process list for a

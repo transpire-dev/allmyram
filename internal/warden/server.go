@@ -561,6 +561,12 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 	if s.testHookPadsPlaced != nil {
 		s.testHookPadsPlaced()
 	}
+	if r.Artifacts {
+		if err := s.placeArtifactsDir(r.RunID); err != nil {
+			return "", err
+		}
+		undo = append(undo, func(context.Context) error { return s.unplaceArtifactsDir(r.RunID) })
+	}
 	if err := writeHostsFile(s.cfg.WorkspaceRoot, r.RunID, r.Job); err != nil {
 		return "", err
 	}
@@ -610,6 +616,45 @@ func (s *server) doCreate(ctx context.Context, r CreateRequest) (ip string, err 
 		}
 	}
 	return s.cri.PodIP(ctx, podID)
+}
+
+// placeArtifactsDir puts the run's artifacts directory in the workspace
+// root, at <WorkspaceRoot>/<runID>.artifacts. On a Linux host the runner
+// staged it and it moves in, as the workspace does; in the runner's VM the
+// warden makes it on the VM's own disk, owned by the job's uid, for the
+// reason it copies the workspace there (see workspace_vm.go).
+func (s *server) placeArtifactsDir(runID string) error {
+	name := runID + job.ArtifactsStagingSuffix
+	if !s.cfg.InRunnerVM {
+		if err := renameNoReplace(filepath.Join(s.cfg.StagingRoot, name), filepath.Join(s.cfg.WorkspaceRoot, name)); err != nil {
+			return fmt.Errorf("warden: move artifacts directory into place: %w", err)
+		}
+		return nil
+	}
+	root, err := os.OpenRoot(s.cfg.WorkspaceRoot)
+	if err != nil {
+		return fmt.Errorf("warden: make artifacts directory: %w", err)
+	}
+	defer root.Close()
+	if err := root.Mkdir(name, 0o700); err != nil {
+		return fmt.Errorf("warden: make artifacts directory: %w", err)
+	}
+	if err := root.Chown(name, int(s.cfg.RunnerUID), int(s.cfg.RunnerGID)); err != nil {
+		if rerr := root.Remove(name); rerr != nil {
+			err = fmt.Errorf("%w (and removing it: %v)", err, rerr)
+		}
+		return fmt.Errorf("warden: give the job its artifacts directory: %w", err)
+	}
+	return nil
+}
+
+// unplaceArtifactsDir undoes placeArtifactsDir for a Create that failed.
+func (s *server) unplaceArtifactsDir(runID string) error {
+	name := runID + job.ArtifactsStagingSuffix
+	if s.cfg.InRunnerVM {
+		return removeWorkspace(s.cfg.WorkspaceRoot, name)
+	}
+	return renameNoReplace(filepath.Join(s.cfg.WorkspaceRoot, name), filepath.Join(s.cfg.StagingRoot, name))
 }
 
 // podSpec builds the run's pod spec from the validated job, the run's job
@@ -1043,17 +1088,25 @@ func (s *server) stopRest(ctx context.Context, runID string) (Usage, error) {
 		return usage, err
 	}
 	if s.cfg.InRunnerVM {
-		// Nothing reads a workspace after Stop, so the VM's copy goes.
+		// Nothing reads a workspace after Stop, so the VM's copy goes. The
+		// artifacts directory stays for the Artifacts operation.
 		if err := removeWorkspace(s.cfg.WorkspaceRoot, runID); err != nil {
 			return usage, fmt.Errorf("warden: remove workspace: %w", err)
 		}
 		return usage, errors.Join(removeHostsFile(s.cfg.WorkspaceRoot, runID), removeAccountFiles(s.cfg.WorkspaceRoot, runID))
 	}
-	// The workspace, the hosts and account files and each pad go
-	// independently: one already gone must not strand the others.
+	// The workspace, the artifacts directory, the hosts and account files
+	// and each pad go independently: one already gone must not strand the
+	// others. The artifacts directory goes back to staging for the
+	// Artifacts operation.
 	workspace := filepath.Join(s.cfg.WorkspaceRoot, runID)
 	staging := filepath.Join(s.cfg.StagingRoot, runID)
-	errs := []error{moveBackIfPresent(workspace, staging, "workspace"), removeHostsFile(s.cfg.WorkspaceRoot, runID), removeAccountFiles(s.cfg.WorkspaceRoot, runID)}
+	artifacts := runID + job.ArtifactsStagingSuffix
+	errs := []error{
+		moveBackIfPresent(workspace, staging, "workspace"),
+		moveBackIfPresent(filepath.Join(s.cfg.WorkspaceRoot, artifacts), filepath.Join(s.cfg.StagingRoot, artifacts), "artifacts directory"),
+		removeHostsFile(s.cfg.WorkspaceRoot, runID), removeAccountFiles(s.cfg.WorkspaceRoot, runID),
+	}
 	entries, err := os.ReadDir(s.cfg.WorkspaceRoot)
 	if err != nil {
 		return usage, errors.Join(append(errs, fmt.Errorf("warden: list workspace root: %w", err))...)
