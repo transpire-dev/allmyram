@@ -199,7 +199,7 @@ Per run: whether it had artifacts, the file count and the archive's size.
 - A native macOS guest (`--target macos`) has no warden: the Mac side
   drives the guest with `tart exec` and deletes it at Stop
   (`internal/tartvm/guest_darwin.go`, found by the
-  [Mac pads design](2026-12-17-mac-pads-design.md)). There the Mac side
+  Mac pads design (`2026-12-17-mac-pads-design.md`)). There the Mac side
   takes the warden's part before Stop: it runs `tar` in the guest over
   `tart exec` with symlinks and special files left out, reads the stream,
   and compresses and encrypts it in memory as it writes, so only
