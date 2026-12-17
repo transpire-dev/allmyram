@@ -71,7 +71,8 @@ pack "$linux" dist/linux-amd64/allmyram dist/linux-amd64/allmyram-warden
 pack "$darwin" dist/darwin-arm64/allmyram
 files=("$linux.tar.gz" "$darwin.tar.gz")
 if [[ -n $hoard ]]; then
-  cp "$hoard" "$outdir/Hoard-$version.zip"
+  # Packaging again from a zip already in OUTDIR keeps it as it is.
+  [[ $hoard -ef $outdir/Hoard-$version.zip ]] || cp "$hoard" "$outdir/Hoard-$version.zip"
   files+=("Hoard-$version.zip")
 fi
 

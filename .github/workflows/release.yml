@@ -66,12 +66,17 @@ jobs:
             # that when the checkout was modified. Which base version Go
             # picks is its business; this requires the version to end in
             # the checked-out commit's time and hash, so +dirty or another
-            # commit fails. The linux and mod checks below then compare
-            # against this same version.
+            # commit fails. On a commit already released, such as main
+            # right after `just release`, Go stamps the tag instead, which
+            # is accepted when that tag points at the checked-out commit.
+            # The linux and mod checks below then compare against this
+            # same version.
             want=${mod##*$'\t'}
             stamp=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S "$GITHUB_SHA")
-            if [[ $want != v*[.-]"$stamp-${GITHUB_SHA:0:12}" ]]; then
-              echo "::error::go version -m dist/darwin-arm64/allmyram has version '$want', want a pseudo-version ending in $stamp-${GITHUB_SHA:0:12} with no + suffix"
+            if [[ $want =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && git tag --points-at "$GITHUB_SHA" | grep -qxF "$want"; then
+              echo "the checked-out commit is tagged $want"
+            elif [[ $want != v*[.-]"$stamp-${GITHUB_SHA:0:12}" ]]; then
+              echo "::error::go version -m dist/darwin-arm64/allmyram has version '$want', want a pseudo-version ending in $stamp-${GITHUB_SHA:0:12} with no + suffix, or a tag on $GITHUB_SHA"
               exit 1
             fi
           fi
@@ -223,12 +228,14 @@ jobs:
             signed/submission-id
           if-no-files-found: error
           overwrite: true
-      # keychain-delete needs the keychain's directory, so it runs before the files go.
-      - name: Delete the keychain and keys
+      # keychain-delete needs the keychain's directory, so it runs before
+      # the key files go, and in its own step, so the files go even when it fails.
+      - name: Delete the keychain
         if: always()
-        run: |
-          deploy/release/macsign.sh keychain-delete --keychain "$RUNNER_TEMP/release-signing.keychain-db"
-          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
+        run: deploy/release/macsign.sh keychain-delete --keychain "$RUNNER_TEMP/release-signing.keychain-db"
+      - name: Delete the keys
+        if: always()
+        run: rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/notary-key.p8"
 
   # Reads nothing from earlier jobs but the `signed` artifact, so a re-run
   # waits for the same submission.
