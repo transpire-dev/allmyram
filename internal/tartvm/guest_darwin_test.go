@@ -298,6 +298,25 @@ func TestGuestArchiveFails(t *testing.T) {
 			}
 			return archiveCommand(t, dest)
 		}, k.recipient, "is a link", nil},
+		"link to a name ending in a newline": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			// Command substitution strips the newline, so comparing paths
+			// would take this sibling for the artifacts directory.
+			other := filepath.Join(dest, "artifacts\n")
+			if err := os.Mkdir(other, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(other, "secret"), []byte("s"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dest, "artifacts")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("artifacts\n", filepath.Join(dest, "artifacts")); err != nil {
+				t.Fatal(err)
+			}
+			return archiveCommand(t, dest)
+		}, k.recipient, "is a link", nil},
 		"data past the end": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
 			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {

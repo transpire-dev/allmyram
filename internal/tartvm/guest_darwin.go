@@ -45,8 +45,9 @@ printf '%d' "$status" > "$dir/status"
 
 // archiveScript streams the guest's artifacts directory as a tar. A link
 // in the directory's place is refused, as the Linux warden refuses one:
-// the check is of where cd landed, so a link swapped in after it changes
-// nothing tar reads.
+// the directory cd landed in must be the very entry, by device and inode
+// (stat without -L does not follow a link), so a link swapped in after the
+// check changes nothing tar reads, and no path text is compared.
 // The guest's own tar (bsdtar) does not follow symlinks when creating
 // unless asked (-H/-L), and --no-mac-metadata keeps it from adding
 // AppleDouble "._" files for extended attributes, which would read as the
@@ -56,7 +57,7 @@ printf '%d' "$status" > "$dir/status"
 // cannot read, and still ends its stream properly.
 const archiveScript = `
 cd "$1/artifacts"
-[ "$(pwd -P)" = "$(cd -P "$1" && pwd -P)/artifacts" ] || { echo "the artifacts directory is a link" >&2; exit 1; }
+[ "$(/usr/bin/stat -f %d:%i .)" = "$(/usr/bin/stat -f %d:%i "$1/artifacts")" ] || { echo "the artifacts directory is a link" >&2; exit 1; }
 /usr/bin/tar --no-mac-metadata -cf - . || exit 70
 `
 
