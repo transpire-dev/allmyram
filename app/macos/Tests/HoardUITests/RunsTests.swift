@@ -1,9 +1,11 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
+import AppKit
 import Foundation
 import HoardFixtures
 import HoardKit
+import SwiftUI
 import Testing
 @testable import HoardUI
 
@@ -540,5 +542,54 @@ import Testing
         let m2 = RunDetailModel(runID: "k-check", actions: { unreachable })
         await m2.cancel(run(Fixtures.runRunningCheck))
         #expect(m2.cancelControls(for: run(Fixtures.runRunningCheck)).notice?.text == "Could not cancel: serve could not be reached: connection refused")
+    }
+
+    @Test func selectingARunKeepsTableRowsVisible() {
+        _ = NSApplication.shared
+        let manyRuns = (0..<80).map { i in
+            Fixtures.runPassed.replacingOccurrences(of: #""key":"k-pass""#, with: #""key":"k-pass-\#(i)""#)
+        }
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell + manyRuns)
+        let app = AppModel(store: s, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"),
+                           actions: { FixedActions(pages: [Fixtures.longOutput(bytes: 120_000)]) })
+        app.link = FixedLink.ready
+        let controller = NSHostingController(rootView: HoardWindow(model: app))
+        controller.sizingOptions = [.minSize, .intrinsicContentSize]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 760),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.toolbarStyle = .unified
+        window.contentViewController = controller
+        window.setContentSize(NSSize(width: 1280, height: 760))
+        func pump() {
+            for _ in 0..<5 {
+                window.contentView?.superview?.layoutSubtreeIfNeeded()
+                RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+        func findTable(_ v: NSView) -> NSTableView? {
+            if let t = v as? NSTableView { return t }
+            for sub in v.subviews { if let found = findTable(sub) { return found } }
+            return nil
+        }
+        func findSplit(_ v: NSView) -> NSSplitView? {
+            if let sp = v as? NSSplitView { return sp }
+            for sub in v.subviews { if let found = findSplit(sub) { return found } }
+            return nil
+        }
+        pump()
+        let before = findTable(controller.view)
+        let beforeRows = before?.numberOfRows ?? -1
+        app.runs.select("k-fail")
+        app.runs.detail?.take(Fixtures.longOutput(bytes: 120_000))
+        pump()
+        let after = findTable(controller.view)
+        let afterRows = after?.numberOfRows ?? -1
+        let splitHeight = findSplit(controller.view)?.frame.height ?? 0
+        window.close()
+        #expect(beforeRows == 88)
+        #expect(afterRows == 88)
+        #expect(splitHeight > 0 && splitHeight <= 800, "splitHeight=\(splitHeight)")
     }
 }

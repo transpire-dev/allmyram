@@ -58,8 +58,10 @@ public enum Symbols {
     public static let save = "square.and.arrow.down"
     public static let openWindow = "macwindow"
     public static let find = "magnifyingglass"
+    public static let inspector = "sidebar.trailing"
 
     public static let all = [allWell, attention, wrong, stale, waiting, notFound, runnerUp, runnerQuiet,
                              runnerLost, runnerUnheard, running, unknown, started, noReply, passed, failed,
-                             cancelled, ended, sink, noSink, certificate, json, copy, save, openWindow, find]
+                             cancelled, ended, sink, noSink, certificate, json, copy, save, openWindow, find,
+                             inspector]
 }

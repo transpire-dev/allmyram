@@ -12,20 +12,23 @@ public struct RunsView: View {
     let notice: NoticeLine?
     let live: Bool
     let fixedClock: ViewClock?
+    @Binding var inspectorShown: Bool
 
     /// `clock` nil draws for the moment each change of the runs redraws
     /// this view; previews give a fixed one.
-    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?) {
+    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?,
+                inspectorShown: Binding<Bool>) {
         self.runs = runs
         self.warnings = warnings
         self.notice = notice
         self.live = live
         self.fixedClock = clock
+        self._inspectorShown = inspectorShown
     }
 
     public var body: some View {
         let clock = fixedClock ?? ViewClock()
-        return HSplitView {
+        return GeometryReader { pane in
             VStack(spacing: 0) {
                 filters
                 if let notice {
@@ -42,16 +45,22 @@ public struct RunsView: View {
                         .padding(.bottom, 6)
                 }
                 RunsTable(rows: runs.rows(clock, live: live), selection: Binding(get: { runs.selection }, set: { runs.select($0) }))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .overlay {
                         if let empty = runs.emptyText {
                             Text(empty).foregroundStyle(.secondary)
                         }
                     }
             }
-            .frame(minWidth: 800, maxWidth: .infinity)
-
-            RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                .frame(minWidth: 360, idealWidth: 420, maxWidth: 700, maxHeight: .infinity)
+            .frame(width: pane.size.width, height: pane.size.height)
+        }
+        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+        .inspector(isPresented: $inspectorShown) {
+            GeometryReader { pane in
+                RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
+                    .frame(width: pane.size.width, height: pane.size.height)
+            }
+            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
         }
     }
 
@@ -150,8 +159,6 @@ public struct RunDetailView: View {
     let detail: RunDetailModel?
     let clock: ViewClock
     @State private var confirmingCancel = false
-    /// The height the details need, as last laid out.
-    @State private var fieldsHeight: CGFloat = 0
 
     public init(run: Run?, detail: RunDetailModel?, clock: ViewClock) {
         self.run = run
@@ -179,24 +186,18 @@ public struct RunDetailView: View {
             header(run, detail, d, cancel)
                 .padding(16)
             Divider()
-            GeometryReader { pane in
-                VStack(spacing: 0) {
-                    // The details take the height they need, up to half
-                    // of what is below the header, and scroll beyond it.
-                    ScrollView {
-                        fields(d)
-                            .padding(16)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
-                    }
-                    .frame(height: min(fieldsHeight, pane.size.height / 2))
-                    Divider()
-                    OutputSection(run: run, detail: detail, inWindow: false)
-                        .padding(16)
-                        .frame(maxHeight: .infinity, alignment: .top)
-                }
+            ScrollView {
+                fields(d)
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(maxHeight: 260)
+            Divider()
+            OutputSection(run: run, detail: detail, inWindow: false)
+                .padding(16)
+                .frame(maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog(detail.cancelQuestion(for: run), isPresented: $confirmingCancel) {
             Button("Cancel Run", role: .destructive) { Task { await detail.cancel(run) } }
             Button("Keep Running", role: .cancel) {}

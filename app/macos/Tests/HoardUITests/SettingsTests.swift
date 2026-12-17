@@ -116,9 +116,11 @@ import Testing
     @Test func showingARunFromTheMenuOpensItInRuns() {
         let m = model(link: FixedLink.ready)
         m.tab = .hoard
+        m.inspectorShown = false
         m.runs.outcome = .failed
         m.show(run: "k-check")
         #expect(m.tab == .runs)
+        #expect(m.inspectorShown)
         #expect(m.runs.outcome == nil)
         #expect(m.runs.selectedRun?.key == "k-check")
     }

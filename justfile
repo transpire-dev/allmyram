@@ -317,9 +317,16 @@ app:
     #!/usr/bin/env bash
     set -euo pipefail
     # The build's output is shown only when it fails, or for its warnings.
+    # Pass -isysroot to clang when linking: swiftc passes --sysroot, which
+    # causes clang to fall back to the deployment target as the SDK version
+    # and puts the app in legacy pre-macOS 26 compatibility mode.
+    sdk=$(xcrun --sdk macosx --show-sdk-path)
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
-    if ! swift build -c release --package-path app/macos --product Hoard >"$log" 2>&1; then cat "$log" >&2; exit 1; fi
+    if ! swift build -c release --package-path app/macos --product Hoard \
+        -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$sdk" >"$log" 2>&1; then
+        cat "$log" >&2; exit 1
+    fi
     grep -E 'warning:' "$log" || true
     bin=$(swift build -c release --package-path app/macos --show-bin-path)/Hoard
     [[ -x $bin ]] || { echo "app: no binary at $bin" >&2; exit 1; }
@@ -356,11 +363,37 @@ app-previews:
     #!/usr/bin/env bash
     set -euo pipefail
     rm -rf build/app-previews
+    sdk=$(xcrun --sdk macosx --show-sdk-path)
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
-    if ! swift build --package-path app/macos --product HoardPreviews >"$log" 2>&1; then cat "$log" >&2; exit 1; fi
+    if ! swift build --package-path app/macos --product HoardPreviews \
+        -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$sdk" >"$log" 2>&1; then
+        cat "$log" >&2; exit 1
+    fi
     grep -E 'warning:' "$log" || true
     "$(swift build --package-path app/macos --show-bin-path)/HoardPreviews" build/app-previews
+
+# Generates a disposable app/macos/Hoard.xcodeproj with xcodegen and runs HoardE2ETests (XCUITest) against fakeserve.
+[group('app')]
+[doc("Run XCUITest end-to-end tests against Hoard.app and fakeserve (requires xcodegen).")]
+app-e2e *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p build/e2e
+    (cd app/macos/fakeserve && go build -o ../../../build/fakeserve .)
+    bash app/macos/UITests/generate-scenario.sh build/e2e/scenario.json
+    cat > build/e2e/allmyram <<EOF
+    #!/usr/bin/env bash
+    exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
+    EOF
+    chmod +x build/e2e/allmyram
+    xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null
+    TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram" xcodebuild test \
+        -project app/macos/Hoard.xcodeproj \
+        -scheme Hoard \
+        -destination 'platform=macOS' \
+        -derivedDataPath build/e2e-derived \
+        "$@"
 
 # Run PKG's integration tests on this Mac against a real Lima VM. Use for limavm changes.
 test-mac PKG:

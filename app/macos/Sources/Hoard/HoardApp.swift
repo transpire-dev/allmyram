@@ -26,6 +26,7 @@ struct HoardApp: App {
             HoardWindow(model: delegate.model)
         }
         .defaultSize(width: 1280, height: 760)
+        .windowToolbarStyle(.unified)
         // Edit › Find, for the output here and in a run's window.
         .commands { OutputFindCommands() }
 
@@ -38,6 +39,7 @@ struct HoardApp: App {
             }
         }
         .defaultSize(width: 900, height: 640)
+        .windowToolbarStyle(.unified)
         // No File › New Window: a run's window opens from its run.
         .commandsRemoved()
 

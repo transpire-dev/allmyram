@@ -18,6 +18,7 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .library(name: "HoardKit", targets: ["HoardKit"]),
+        .library(name: "HoardUI", targets: ["HoardUI"]),
         .executable(name: "Hoard", targets: ["Hoard"]),
         .executable(name: "HoardPreviews", targets: ["HoardPreviews"]),
     ],

@@ -133,21 +133,37 @@ public struct HoardWindow: View {
 
     public var body: some View {
         let clock = fixedClock ?? ViewClock()
-        return VStack(spacing: 0) {
-            Picker("Show", selection: $model.tab) {
-                ForEach(AppModel.WindowTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .padding(.vertical, 8)
-            Divider()
+        return Group {
             switch model.tab {
-            case .runs: RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
-                                    live: model.runsLive, clock: fixedClock)
-            case .hoard: HoardView(model.overview(clock))
+            case .runs:
+                RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
+                         live: model.runsLive, clock: fixedClock, inspectorShown: $model.inspectorShown)
+            case .hoard:
+                HoardView(model.overview(clock))
             }
         }
-        .frame(minWidth: 1120, minHeight: 600)
+        .toolbar(removing: .title)
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Picker("Show", selection: $model.tab) {
+                    ForEach(AppModel.WindowTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+            }
+            if model.tab == .runs {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.inspectorShown.toggle()
+                    } label: {
+                        Label(model.inspectorShown ? "Hide Inspector" : "Show Inspector",
+                              systemImage: Symbols.inspector)
+                    }
+                    .help(model.inspectorShown ? "Hide Run Details" : "Show Run Details")
+                }
+            }
+        }
+        .frame(minWidth: 760, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
     }
 }

@@ -222,31 +222,49 @@ struct Previews {
         // AppKit controls inside SwiftUI, such as the tab view's segments,
         // follow the application's appearance, not only the window's.
         NSApplication.shared.appearance = appearance
-        let root = scene.view
-            .environment(\.colorScheme, dark ? .dark : .light)
-            .background(Color(nsColor: .windowBackgroundColor))
-        let hosting = NSHostingView(rootView: root)
+        let isWindow = scene.size != nil
+        let root: AnyView
+        if isWindow {
+            root = AnyView(scene.view.environment(\.colorScheme, dark ? .dark : .light))
+        } else {
+            root = AnyView(scene.view
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .background(Color(nsColor: .windowBackgroundColor)))
+        }
+        let controller = NSHostingController(rootView: root)
+        let hosting = controller.view
         hosting.appearance = appearance
         let size = scene.size ?? hosting.fittingSize
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
+        let styleMask: NSWindow.StyleMask = isWindow
+            ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            : [.borderless]
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: styleMask,
                               backing: .buffered, defer: false)
         window.appearance = appearance
-        window.contentView = hosting
-        hosting.frame = CGRect(origin: .zero, size: size)
-        // Let SwiftUI and the table lay out and fill in.
+        if isWindow {
+            window.title = "Hoard"
+            window.toolbarStyle = .unified
+        }
+        window.contentViewController = controller
+        window.setContentSize(size)
+        // Let SwiftUI, the toolbar and the table lay out and fill in.
         for _ in 0..<5 {
+            window.contentView?.superview?.layoutSubtreeIfNeeded()
             hosting.layoutSubtreeIfNeeded()
             RunLoop.current.run(until: Date().addingTimeInterval(0.1))
         }
+        let capture = (isWindow ? window.contentView?.superview : nil) ?? hosting
+        let captureSize = capture.bounds.size
         // Twice the points, as on a Retina screen.
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(captureSize.width * 2),
+                                         pixelsHigh: Int(captureSize.height * 2),
                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                          colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
-            throw RenderError("no bitmap for \(size)")
+            throw RenderError("no bitmap for \(captureSize)")
         }
-        rep.size = size
+        rep.size = captureSize
         appearance.performAsCurrentDrawingAppearance {
-            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            capture.cacheDisplay(in: capture.bounds, to: rep)
         }
         guard let png = rep.representation(using: .png, properties: [:]) else { throw RenderError("no PNG") }
         try png.write(to: url)

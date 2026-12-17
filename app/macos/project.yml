@@ -1,0 +1,72 @@
+# XcodeGen spec for running XCUITest (HoardE2ETests) against Hoard.app.
+# Generated into build/Hoard.xcodeproj by `just app-e2e`; never checked in.
+name: Hoard
+options:
+  bundleIdPrefix: local.allmyram
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+
+packages:
+  HoardPkg:
+    path: .
+
+targets:
+  HoardApp:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/Hoard
+    dependencies:
+      - package: HoardPkg
+        product: HoardKit
+      - package: HoardPkg
+        product: HoardUI
+    info:
+      path: ../../build/Hoard-Info.plist
+      properties:
+        CFBundleIdentifier: local.allmyram.hoard
+        CFBundleExecutable: Hoard
+        CFBundleName: Hoard
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSMinimumSystemVersion: "15.0"
+        LSUIElement: true
+    settings:
+      base:
+        PRODUCT_NAME: Hoard
+        PRODUCT_BUNDLE_IDENTIFIER: local.allmyram.hoard
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: YES
+        ENABLE_HARDENED_RUNTIME: NO
+
+  HoardE2ETests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: HoardApp
+    info:
+      path: ../../build/HoardE2ETests-Info.plist
+      properties:
+        CFBundleIdentifier: local.allmyram.hoard.e2etests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.allmyram.hoard.e2etests
+        TEST_TARGET_NAME: HoardApp
+        SWIFT_VERSION: "6.0"
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_ALLOWED: YES
+        ENABLE_APP_SANDBOX: NO
+
+schemes:
+  Hoard:
+    build:
+      targets:
+        HoardApp: all
+        HoardE2ETests: [test]
+    test:
+      targets:
+        - HoardE2ETests

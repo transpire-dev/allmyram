@@ -30,6 +30,8 @@ public final class AppModel {
     public let settings: SettingsModel
     /// Which tab the window shows.
     public var tab: WindowTab = .runs
+    /// Whether the Runs tab's detail inspector is shown.
+    public var inspectorShown = true
 
     public enum WindowTab: String, Sendable, Hashable, CaseIterable {
         case runs = "Runs"
@@ -96,6 +98,7 @@ public final class AppModel {
     /// A click on a run in the menu: the window opens on it.
     public func show(run id: String) {
         tab = .runs
+        inspectorShown = true
         runs.clearFilters()
         runs.select(id)
     }

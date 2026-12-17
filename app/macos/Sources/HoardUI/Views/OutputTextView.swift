@@ -15,10 +15,26 @@ struct OutputTextView: NSViewRepresentable {
 
     func makeCoordinator() -> OutputTextController { OutputTextController() }
 
-    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scrollView }
+    func makeNSView(context: Context) -> NSView {
+        // Wrap the scroll view in a plain NSView so SwiftUI's .inspector
+        // does not pick up NSScrollView/NSTextView document height via
+        // AppKit layout or scroll-edge tracking.
+        let container = NSView()
+        let scroll = context.coordinator.scrollView
+        scroll.frame = container.bounds
+        scroll.autoresizingMask = [.width, .height]
+        container.addSubview(scroll)
+        return container
+    }
 
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.show(blocks, from: source)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        let w = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 200
+        let h = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? 120
+        return CGSize(width: w, height: h)
     }
 }
 
