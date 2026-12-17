@@ -4,12 +4,14 @@
 package tartvm
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"filippo.io/age"
 	"golang.org/x/crypto/ssh"
@@ -258,10 +261,53 @@ func TestGuestArchiveFails(t *testing.T) {
 				t.Fatal(err)
 			}
 			// The directory and the whole file, then the guest goes: a tar
-			// reader sees a clean end, so only the exit status tells.
+			// reader sees a clean end, but the marker never came.
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
 				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; exit 1`, "archive", dest)
+		}, k.recipient, "end-of-archive marker", nil},
+		"cut short after a warning": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// The script's own exit for a tar that warned, but the stream
+			// has no end-of-archive marker: never a whole archive.
+			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
+				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; exit 70`, "archive", dest)
+		}, k.recipient, "end-of-archive marker", nil},
+		"whole stream, exit 1": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Only the script's 70 means tar warned; tart and the guest
+			// going away exit otherwise.
+			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
+				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - .; exit 1`, "archive", dest)
 		}, k.recipient, "exit status 1", nil},
+		"link at the top": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			if err := os.WriteFile(filepath.Join(dest, "work", "secret"), []byte("s"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dest, "artifacts")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("work", filepath.Join(dest, "artifacts")); err != nil {
+				t.Fatal(err)
+			}
+			return archiveCommand(t, dest)
+		}, k.recipient, "is a link", nil},
+		"data past the end": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), []byte("a"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A whole archive, then no end. The background sleep holds
+			// stderr after the kill, as a tart child could.
+			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
+				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - .; (sleep 60 &); cat /dev/zero`, "archive", dest)
+		}, k.recipient, "past the end of its archive", nil},
 		"cut mid-file": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
 			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), bytes.Repeat([]byte("a"), 2048), 0600); err != nil {
@@ -276,13 +322,83 @@ func TestGuestArchiveFails(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "r.artifacts.age")
+			start := time.Now()
 			resp, err := collect(tt.cmd(t), tt.recipient, out)
+			if d := time.Since(start); d > 20*time.Second {
+				t.Errorf("collect took %v: a child holding the guest's pipes kept it waiting", d)
+			}
 			if err == nil || !strings.Contains(err.Error(), tt.says) || (tt.is != nil && !errors.Is(err, tt.is)) {
 				t.Fatalf("collect = %+v, %v; want an error saying %q", resp, err, tt.says)
 			}
 			assertNoFile(t, out)
 		})
 	}
+}
+
+// TestGuestArchiveWarned: a tar that warns (here, a file the job made
+// unreadable) still ends its stream properly; the rest is kept and the
+// warning counted as a skipped entry.
+func TestGuestArchiveWarned(t *testing.T) {
+	dest := unpackEmpty(t)
+	dir := filepath.Join(dest, "artifacts")
+	if err := os.WriteFile(filepath.Join(dir, "ok"), []byte("kept\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "closed"), []byte("hidden\n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	k := newLaptopKey(t)
+	out := filepath.Join(t.TempDir(), "r.artifacts.age")
+	resp, err := collect(archiveCommand(t, dest), k.recipient, out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Files != 1 || resp.Skipped < 1 || resp.NotKept != "" {
+		t.Fatalf("collect = %+v; want the readable file kept and the warning skipped", resp)
+	}
+	f, err := os.Open(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got := filepath.Join(t.TempDir(), "got")
+	if _, err := artifacts.Unpack(f, k.identity, got); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(got, "ok")); err != nil || string(data) != "kept\n" {
+		t.Fatalf("ok = %q, %v", data, err)
+	}
+}
+
+// TestGuestStreamCapped: a guest that sends directory headers without end,
+// which carry no file content for the plaintext limit to count, is cut
+// off at the stream cap as too large, and nothing is kept.
+func TestGuestStreamCapped(t *testing.T) {
+	old := maxGuestStream
+	maxGuestStream = 1 << 20
+	t.Cleanup(func() { maxGuestStream = old })
+
+	var headers bytes.Buffer
+	tw := tar.NewWriter(&headers)
+	for i := range 128 {
+		if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: fmt.Sprintf("d%d/", i), Mode: 0o755}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Flush(); err != nil { // no Close: no end-of-archive marker
+		t.Fatal(err)
+	}
+	chunk := filepath.Join(t.TempDir(), "headers.tar")
+	if err := os.WriteFile(chunk, headers.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "r.artifacts.age")
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", `while :; do cat "$1"; done`, "endless", chunk)
+	resp, err := collect(cmd, newLaptopKey(t).recipient, out)
+	if err != nil || resp != (warden.ArtifactsResponse{NotKept: artifacts.NotKeptTooLarge}) {
+		t.Fatalf("collect = %+v, %v; want not kept as too large", resp, err)
+	}
+	assertNoFile(t, out)
 }
 
 // TestGuestStderrBounded: a guest's diagnostics are kept for the error up

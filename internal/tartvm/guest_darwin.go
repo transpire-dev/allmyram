@@ -43,15 +43,38 @@ status=0
 printf '%d' "$status" > "$dir/status"
 `
 
-// archiveScript streams the guest's artifacts directory as a tar. The
-// guest's own tar (bsdtar) does not follow symlinks when creating unless
-// asked (-H/-L), and --no-mac-metadata keeps it from adding AppleDouble
-// "._" files for extended attributes, which would read as the job's own;
-// artifacts.ArchiveTar drops what is not a directory or a regular file.
+// archiveScript streams the guest's artifacts directory as a tar. A link
+// in the directory's place is refused, as the Linux warden refuses one.
+// The guest's own tar (bsdtar) does not follow symlinks when creating
+// unless asked (-H/-L), and --no-mac-metadata keeps it from adding
+// AppleDouble "._" files for extended attributes, which would read as the
+// job's own; artifacts.ArchiveTar drops what is not a directory or a
+// regular file. tar's own failure exits tarWarned, apart from every exit
+// of tart and of the guest going away: tar exits 1 when it skips a file it
+// cannot read, and still ends its stream properly.
 const archiveScript = `
+if [ -L "$1/artifacts" ]; then echo "the artifacts directory is a link" >&2; exit 1; fi
 cd "$1/artifacts"
-exec /usr/bin/tar --no-mac-metadata -cf - .
+/usr/bin/tar --no-mac-metadata -cf - . || exit 70
 `
+
+// tarWarned is archiveScript's exit status when the guest's tar failed.
+const tarWarned = 70
+
+// maxGuestStream bounds the tar stream read from a guest. The plaintext
+// limit counts only file content, so a hostile guest could otherwise send
+// headers without end and fill the Mac's disk with their ciphertext. It
+// matches the cap artifacts.Unpack puts on the stream it reads: anything
+// larger the laptop would refuse anyway.
+var maxGuestStream = 2*artifacts.MaxPlaintextBytes + 1<<20
+
+// maxGuestTrailer bounds what a guest may send after its end-of-archive
+// marker: tar pads its last 10 KiB record, and more is not tar's.
+const maxGuestTrailer = 64 << 10
+
+// guestWaitDelay bounds how long Wait waits for a guest command's pipes
+// once it has exited or been killed: a tart child can hold them open.
+const guestWaitDelay = 5 * time.Second
 
 // newGuestDir names a fresh directory for a run on the guest disk.
 func newGuestDir() string {
@@ -105,8 +128,9 @@ func collect(cmd *exec.Cmd, recipient, out string) (warden.ArtifactsResponse, er
 }
 
 // archiveStream archives cmd's tar stream into dst. On an error what dst
-// holds must be thrown away. A stream cut short at an entry's end reads as
-// a whole one, so the guest's exit status decides.
+// holds must be thrown away. The stream must reach its end-of-archive
+// marker, and the command must exit 0, or tarWarned for a tar that skipped
+// what it could not read, which counts as one entry skipped.
 func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Summary, error) {
 	w, err := artifacts.NewWriter(dst, recipient)
 	if err != nil {
@@ -114,6 +138,7 @@ func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Su
 	}
 	var stderr guestStderr
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = guestWaitDelay
 	stdout, err := cmd.StdoutPipe()
 	if err == nil {
 		err = cmd.Start()
@@ -122,7 +147,12 @@ func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Su
 		_, _ = w.Close() // releases the compressor; the output is discarded
 		return artifacts.Summary{}, err
 	}
-	if err := artifacts.ArchiveTar(stdout, w); err != nil {
+	stream := &guestStream{r: stdout, left: maxGuestStream}
+	err = artifacts.ArchiveTar(stream, w)
+	if err == nil {
+		err = stream.finish()
+	}
+	if err != nil {
 		// Over the limit or a bad stream: nothing more of it is wanted.
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -132,13 +162,58 @@ func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Su
 		}
 		return artifacts.Summary{}, stderr.wrap(err)
 	}
-	// tar pads its last record past the end-of-archive blocks.
-	_, err = io.Copy(io.Discard, stdout)
-	if err = errors.Join(err, cmd.Wait()); err != nil {
+	err = cmd.Wait()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == tarWarned {
+		w.Skip()
+		err = nil
+	}
+	if err != nil {
 		_, _ = w.Close()
 		return artifacts.Summary{}, stderr.wrap(err)
 	}
 	return w.Close()
+}
+
+// guestStream reads a guest's tar stream, failing with ErrTooLarge past
+// maxGuestStream and noting whether the stream itself ended. The tar
+// reader reads exactly the blocks it needs, so a stream that ended while
+// it read had no end-of-archive marker: a cut at an entry's end reads as a
+// clean end otherwise.
+type guestStream struct {
+	r     io.Reader
+	left  int64
+	ended bool
+}
+
+func (s *guestStream) Read(p []byte) (int, error) {
+	if s.left <= 0 {
+		return 0, artifacts.ErrTooLarge
+	}
+	if int64(len(p)) > s.left {
+		p = p[:s.left]
+	}
+	n, err := s.r.Read(p)
+	s.left -= int64(n)
+	if err == io.EOF {
+		s.ended = true
+	}
+	return n, err
+}
+
+// finish checks the stream reached its marker and reads tar's padding
+// after it, at most maxGuestTrailer bytes.
+func (s *guestStream) finish() error {
+	if s.ended {
+		return errors.New("the guest's tar stream ended without its end-of-archive marker")
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(s, maxGuestTrailer+1))
+	if err != nil {
+		return err
+	}
+	if n > maxGuestTrailer {
+		return errors.New("the guest sent data past the end of its archive")
+	}
+	return nil
 }
 
 // maxGuestStderr bounds what of a guest's diagnostics an error carries.

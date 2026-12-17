@@ -237,9 +237,13 @@ there is archived when the run ends, before the guest is deleted: the
 guest's `tar` streams the directory to the Mac, which keeps directories
 and regular files, leaves out links and special files, and encrypts the
 stream as it arrives, so only ciphertext reaches the Mac's disk, in
-`macos-staging/<run>.artifacts.age`. A job cancelled or stopped at its
-time limit is archived as its files stand then. Over 1 GiB of file
-content, nothing is kept.
+`macos-staging/<run>.artifacts.age`. A file the guest's `tar` cannot
+read, such as one the job made mode 000, is left out and the rest kept;
+however many there are, the run counts one entry skipped for them. If
+the directory has been replaced by a link, nothing is archived. A job
+cancelled or stopped at its time limit is archived as its files stand
+then. Over 1 GiB of file content, or a stream past 2 GiB, nothing is
+kept.
 
 Only the command and optional `--time-limit` describe the native workload.
 The time limit starts after VM preparation. The base must contain all
