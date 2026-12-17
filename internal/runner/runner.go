@@ -99,6 +99,8 @@ type Config struct {
 	//
 	// Limactl (limactl) is the absolute path of limactl. Required.
 	Limactl string
+	// Tart (tart) opts in to native macOS jobs with this absolute executable path.
+	Tart string
 	// VMCPUs (vm_cpus) is the VM's CPU count. Default 4.
 	VMCPUs int
 	// VMMemory (vm_memory) is the VM's memory, a Lima size. Default "8GiB".
@@ -221,6 +223,7 @@ type configFile struct {
 	DataFreeFloorBytes  int64  `json:"data_free_floor_bytes,omitempty"`
 	Backend             string `json:"backend,omitempty"`
 	Limactl             string `json:"limactl,omitempty"`
+	Tart                string `json:"tart,omitempty"`
 	// VMBinDir is read only to refuse it: the binary carries the VM's contents.
 	VMBinDir   string `json:"vm_bin_dir,omitempty"`
 	VMCPUs     int    `json:"vm_cpus,omitempty"`
@@ -344,7 +347,7 @@ func WriteConfig(path string, c Config) error {
 		ProxyListen: c.ProxyListen, TrustFile: c.TrustFile, HostKey: c.HostKey, NTPServer: c.NTPServer,
 		PadsRoot: c.PadsRoot, PadsFreeFloorBytes: c.PadsFreeFloorBytes, DataFreeFloorBytes: c.DataFreeFloorBytes,
 		MaxPushBytes: c.MaxPushBytes, MaxWorkspaceBytes: c.MaxWorkspaceBytes, MaxWorkspaceEntries: c.MaxWorkspaceEntries,
-		Limactl: c.Limactl, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
+		Limactl: c.Limactl, Tart: c.Tart, VMCPUs: c.VMCPUs, VMMemory: c.VMMemory,
 	}
 	if c.DefaultTimeLimit != 0 {
 		f.DefaultTimeLimit = c.DefaultTimeLimit.String()
@@ -391,7 +394,7 @@ func refuseLimaFields(f configFile) error {
 		name string
 		set  bool
 	}{
-		{"limactl", f.Limactl != ""}, {"vm_cpus", f.VMCPUs != 0},
+		{"tart", f.Tart != ""}, {"limactl", f.Limactl != ""}, {"vm_cpus", f.VMCPUs != 0},
 		{"vm_memory", f.VMMemory != ""}, {"vm_idle_stop", f.VMIdleStop != ""},
 	} {
 		if set.set {
@@ -440,6 +443,10 @@ func (c *Config) applyLima(f configFile) error {
 		}
 	}
 	c.Limactl, c.VMMemory = f.Limactl, f.VMMemory
+	if f.Tart != "" && !filepath.IsAbs(f.Tart) {
+		return errors.New("tart must be an absolute path")
+	}
+	c.Tart = f.Tart
 	if f.VMCPUs < 0 {
 		return fmt.Errorf("vm_cpus %d must be positive", f.VMCPUs)
 	}

@@ -54,6 +54,7 @@ type Backend struct {
 	mu sync.Mutex
 	// checked says the VM has passed the check since its last start. Guarded by mu.
 	checked bool
+	paused  bool // a native macOS job holds the machine; guarded by mu
 
 	// runsMu guards runs, idle and idleGen. It is never held while waiting on
 	// the VM.
@@ -100,6 +101,9 @@ func (b *Backend) Create(ctx context.Context, r warden.CreateRequest) (warden.Cr
 func (b *Backend) Warm(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.paused {
+		return errPaused
+	}
 	b.disarmIdle()
 	err := b.ready(ctx)
 	b.armIdleIfUnused()
@@ -114,6 +118,9 @@ var errCheckFailed = errors.New("limavm: the VM failed its egress self-check aft
 func (b *Backend) admit(ctx context.Context, runID string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.paused {
+		return errPaused
+	}
 	b.disarmIdle()
 	if err := b.ready(ctx); err != nil {
 		b.armIdleIfUnused()
@@ -389,4 +396,37 @@ func (b *Backend) stopIdle(gen uint64) {
 		slog.Error("limavm: stop the idle VM; trying again after the idle time", "err", err)
 		b.armIdleIfUnused()
 	}
+}
+
+var errPaused = errors.New("a native macOS job is using this Mac")
+
+// Pause releases idle VM memory and excludes Warm and Create until Resume.
+// Counted runs include jobs still starting or awaiting a successful Stop.
+func (b *Backend) Pause(ctx context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.paused {
+		return errPaused
+	}
+	b.runsMu.Lock()
+	busy := len(b.runs) > 0
+	b.runsMu.Unlock()
+	if busy {
+		return errors.New("Linux jobs are using this Mac")
+	}
+	b.disarmIdle()
+	b.checked = false
+	if err := b.m.Stop(ctx); err != nil {
+		b.armIdleIfUnused()
+		return err
+	}
+	b.paused = true
+	return nil
+}
+
+// Resume permits the next Linux job to start the VM on demand.
+func (b *Backend) Resume() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.paused = false
 }
