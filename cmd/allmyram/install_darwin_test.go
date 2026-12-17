@@ -742,3 +742,89 @@ func TestPrintLogSummary(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", out.String(), want)
 	}
 }
+
+func TestInstallTart(t *testing.T) {
+	e := newInstallEnv(t)
+	base := e.path("tart", "vms", "base")
+	if err := os.MkdirAll(base, 0700); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	installJoined(t, e, newJoinOwner(t), "--tart", exe)
+	check := func(want string) {
+		t.Helper()
+		if got := loadWrittenConfig(t, e.path("runner.json")).Tart; got != want {
+			t.Fatalf("Tart = %q, want %q", got, want)
+		}
+	}
+	check(exe)
+	if code, _, errs := e.install(t); code != 0 || errs != "" {
+		t.Fatalf("rerun: %d %s", code, errs)
+	}
+	check(exe)
+	if err := os.Rename(base, base+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := e.install(t); code != 1 || !strings.Contains(errs, base) {
+		t.Fatalf("missing base: %d %s", code, errs)
+	}
+	check(exe)
+	if code, _, errs := e.install(t, "--tart="); code != 0 || errs != "" {
+		t.Fatalf("disable: %d %s", code, errs)
+	}
+	if code, _, errs := e.install(t); code != 0 || errs != "" {
+		t.Fatalf("disabled rerun: %d %s", code, errs)
+	}
+	check("")
+	if !exists(base + ".away") {
+		t.Fatal("disable changed VM store")
+	}
+}
+
+func TestInstallRejectsBadTartBeforeChanges(t *testing.T) {
+	e := newInstallEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reject := func(value, want string) {
+		t.Helper()
+		code, _, errs := e.install(t, "--limactl", e.limactl, "--tart", value)
+		if code != 1 || !strings.Contains(errs, want) {
+			t.Fatalf("install --tart %q: %d %s", value, code, errs)
+		}
+		if exists(e.path("limactl")) || exists(e.path("tart-path")) || exists(e.plist()) {
+			t.Fatal("bad Tart input changed runner")
+		}
+	}
+	reject("tart", "absolute")
+	reject(e.home, "executable")
+	plain := filepath.Join(e.home, "not-executable")
+	if err := os.WriteFile(plain, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	reject(plain, "executable")
+	reject(e.path("missing"), "executable")
+	home := e.path("tart")
+	reject(exe, home)
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(home, 0755); err != nil {
+		t.Fatal(err)
+	}
+	reject(exe, "private")
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(e.home, filepath.Join(home, "vms")); err != nil {
+		t.Fatal(err)
+	}
+	reject(exe, filepath.Join(home, "vms"))
+	if code, _, errs := e.install(t, "--role", "sink", "--tart", exe); code != 1 || !strings.Contains(errs, "runner's flag") {
+		t.Fatalf("sink: %d %s", code, errs)
+	}
+}

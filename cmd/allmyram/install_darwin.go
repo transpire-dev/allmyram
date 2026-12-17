@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
@@ -55,7 +56,7 @@ const (
 	imageLimit = downloadTimeout + 10*time.Minute
 )
 
-const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It first checks the tools the runner runs, as the agent will run them, and changes nothing if one would fail every job: git 2.40 or later on the agent's PATH (/usr/bin:/bin:/usr/sbin:/sbin, so /usr/bin/git, whatever this shell finds) and limactl at --limactl, Lima 2.3 or later. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check. On a Mac's first start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
+const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It first checks the tools the runner runs, as the agent will run them, and changes nothing if one would fail every job: git 2.40 or later on the agent's PATH (/usr/bin:/bin:/usr/sbin:/sbin, so /usr/bin/git, whatever this shell finds) and limactl at --limactl, Lima 2.3 or later. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --tart, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check. On a Mac's first start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
 
 With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
@@ -65,6 +66,7 @@ With --role sink it installs or upgrades the sink instead, which collects the ru
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
+	tart                               *string // nil keeps the stored setting, empty disables native jobs
 	limactl, name, hostKey, registries string
 	join                               bool
 }
@@ -110,6 +112,7 @@ func exists(path string) bool {
 // anything is changed. Each input file is read once, so what is checked is
 // what gets installed.
 type installPlan struct {
+	tart                string
 	limactl, name       string
 	hostKey, hostKeyPub []byte // nil: keep the stored key, or generate one
 	registries          []byte // nil: keep what is stored
@@ -127,6 +130,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlagSet("install", installWhen, stderr)
 	var in installInputs
 	fs.StringVar(&in.limactl, "limactl", "", "absolute `path` of limactl (Lima 2.3 or later); the runner never searches PATH or reads ~/.lima")
+	fs.Func("tart", "absolute Tart executable `path` for offline macOS jobs, requiring a stopped base VM under the private runner tart/vms/base directory. Omit to keep the setting or pass --tart= to disable", func(path string) error { in.tart = &path; return nil })
 	fs.StringVar(&in.name, "name", "", "runner `name`, the host certificate's principal (default: the short host name, lowercased)")
 	fs.BoolVar(&in.join, "join", false, "join the owner's hoard by invite from allmyram invite on the laptop, read from the terminal or one line of stdin; not stored: pass it on every join and rejoin")
 	fs.StringVar(&in.hostKey, "host-key", "", "use this host private key `file` (and its public half, FILE.pub) instead of the one install generates; a new key drops the stored host certificate, so the runner must join again")
@@ -305,6 +309,16 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 	if fi, err := os.Stat(p.limactl); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
 		return p, fmt.Errorf("--limactl %s is not an executable file", p.limactl)
 	}
+	if in.tart != nil {
+		p.tart = *in.tart
+	} else if p.tart, err = readStored(l.file("tart-path")); err != nil {
+		return p, err
+	}
+	if p.tart != "" {
+		if err := checkTartInstall(l.file("tart"), p.tart); err != nil {
+			return p, err
+		}
+	}
 	// The runner's tools as the agent will run them: git from the agent's
 	// PATH, in the agent's environment, and limactl at the path given.
 	problems := preflight.Check(context.Background(), launchAgentEnv(os.Getenv), p.limactl)
@@ -410,6 +424,11 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	if err := write("limactl", []byte(p.limactl+"\n"), 0o600); err != nil {
 		return err
 	}
+	if p.tart != "" || exists(l.file("tart-path")) {
+		if err := write("tart-path", []byte(p.tart+"\n"), 0o600); err != nil {
+			return err
+		}
+	}
 	if err := write("runner-name", []byte(p.name+"\n"), 0o600); err != nil {
 		return err
 	}
@@ -488,7 +507,7 @@ func finishInstall(l installLayout, p installPlan) (bool, error) {
 	}
 	err := runner.WriteConfig(l.config(), runner.Config{
 		Backend: runner.BackendLima, Name: p.name, StateDir: l.state, RepoDir: l.file("repos"),
-		Limactl: p.limactl, TrustFile: l.trust(), HostKey: l.hostKey(),
+		Limactl: p.limactl, Tart: p.tart, TrustFile: l.trust(), HostKey: l.hostKey(),
 	})
 	if err != nil {
 		return false, fmt.Errorf("write the runner's config: %w", err)
@@ -797,4 +816,27 @@ func readLogFrom(path string, start int64) []byte {
 // lines of the runner's start.
 func printLogSummary(path string, start int64, stdout io.Writer) {
 	selfcheck.WriteSummary(stdout, readLogFrom(path, start))
+}
+
+// Check the private store without starting Tart or reconciling any live VMs.
+func checkTartInstall(home, path string) error {
+	if !filepath.IsAbs(path) || strings.TrimSpace(path) != path {
+		return fmt.Errorf("--tart %q must be an absolute path without surrounding whitespace", path)
+	}
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || unix.Access(path, unix.X_OK) != nil {
+		return fmt.Errorf("--tart %s is not an executable file", path)
+	}
+	for _, dir := range []string{home, filepath.Join(home, "vms"), filepath.Join(home, "vms", "base")} {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("--tart requires a prepared base VM: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("--tart requires a directory at %s, without symlinks", dir)
+		}
+		if dir == home && info.Mode().Perm() != 0700 {
+			return fmt.Errorf("--tart requires a private directory at %s (mode 0700)", home)
+		}
+	}
+	return nil
 }

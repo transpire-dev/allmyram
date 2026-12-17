@@ -81,7 +81,7 @@ func runSinkInstall(flags *flag.FlagSet, in installInputs, noLaunchd bool, stdin
 	}
 	var runnerFlag string
 	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "limactl" || f.Name == "registries" || f.Name == "host-key" {
+		if f.Name == "tart" || f.Name == "limactl" || f.Name == "registries" || f.Name == "host-key" {
 			runnerFlag = f.Name
 		}
 	})
