@@ -132,6 +132,9 @@ type wardenServer struct {
 	m      *machine
 	mu     sync.Mutex
 	status map[string]warden.StatusResponse
+	// artifactsGate, if set, holds each Artifacts call until it is
+	// closed; artifactsEntered is closed when one arrives.
+	artifactsGate, artifactsEntered chan struct{}
 }
 
 func startWardenServer(t *testing.T, ev *events, m *machine) *wardenServer {
@@ -211,6 +214,13 @@ func (s *wardenServer) serve(conn net.Conn) {
 		resp = testProbe
 	case req.Artifacts != nil:
 		s.ev.add(fmt.Sprintf("warden.Artifacts %s discard=%v (VM %s)", req.Artifacts.RunID, req.Artifacts.Discard, s.m.state()))
+		s.mu.Lock()
+		gate, entered := s.artifactsGate, s.artifactsEntered
+		s.mu.Unlock()
+		if gate != nil {
+			close(entered)
+			<-gate
+		}
 		resp = testArtifacts
 		if req.Artifacts.Discard {
 			resp = testArtifactsRefusal
@@ -897,4 +907,40 @@ func TestArtifactsNeedsRunningVM(t *testing.T) {
 			t.Errorf("VM %s after Artifacts, want it left %s", s, st)
 		}
 	}
+}
+
+// An archive comes after the run's Stop, which stops counting the run: the
+// VM stays in use while it runs, so neither the idle stop nor a native
+// job's Pause takes the run's files from under it.
+func TestArtifactsHoldsTheVM(t *testing.T) {
+	f := newFixture(t, Stopped, 50*time.Millisecond)
+	f.create(t, run1)
+	f.stop(t, run1)
+	gate, entered := make(chan struct{}), make(chan struct{})
+	f.h.mu.Lock()
+	f.h.artifactsGate, f.h.artifactsEntered = gate, entered
+	f.h.mu.Unlock()
+	type result struct {
+		resp warden.ArtifactsResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := f.b.Artifacts(context.Background(), warden.ArtifactsRequest{RunID: run1, Recipient: "ssh-ed25519 AAAA"})
+		done <- result{resp, err}
+	}()
+	<-entered
+	time.Sleep(200 * time.Millisecond) // four idle periods
+	if s := f.m.state(); s != Running {
+		t.Fatalf("VM %s during an archive, want running", s)
+	}
+	if err := f.b.Pause(context.Background()); err == nil {
+		t.Fatal("a native job paused the VM during an archive")
+	}
+	close(gate)
+	if res := <-done; res.err != nil || res.resp != testArtifacts {
+		t.Fatalf("Artifacts = %+v, %v", res.resp, res.err)
+	}
+	// Once it settles the VM is idle again and stops.
+	waitForState(t, f.m, Stopped, time.Second)
 }

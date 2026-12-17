@@ -246,12 +246,36 @@ func (b *Backend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.Prob
 // directory. A VM that isn't running holds no run's files, so there is
 // nothing to archive. A transport error is returned as it is, never
 // retried: a second call finds the first one's archive and answers
-// "already archived".
+// "already archived". It comes after the run's Stop, which stopped
+// counting the run, so the call counts as a run of its own while it runs:
+// neither the idle stop nor a native job's Pause takes the VM, and the
+// run's files, from under it.
 func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	defer b.hold("artifacts " + r.RunID)()
 	if err := b.needRunning(ctx, r.RunID); err != nil {
 		return warden.ArtifactsResponse{}, err
 	}
 	return b.h.Artifacts(ctx, r)
+}
+
+// hold counts key as a run until the function it returns is called, which
+// arms the idle timer if nothing else is counted. It takes the transition
+// mutex, so an idle stop or a Pause already under way finishes first, and
+// one that comes after finds the VM in use. key must not be a run ID: a
+// run's own count belongs to its Create and Stop.
+func (b *Backend) hold(key string) (release func()) {
+	b.mu.Lock()
+	b.disarmIdle()
+	b.runsMu.Lock()
+	b.runs[key] = struct{}{}
+	b.runsMu.Unlock()
+	b.mu.Unlock()
+	return func() {
+		b.runsMu.Lock()
+		delete(b.runs, key)
+		b.runsMu.Unlock()
+		b.armIdleIfUnused()
+	}
 }
 
 // needRunning refuses a call that needs the run's sandbox while the VM is not
