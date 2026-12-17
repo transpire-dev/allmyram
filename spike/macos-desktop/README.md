@@ -97,3 +97,14 @@ or public egress. Route lookups do not establish resistance to a hostile
 guest. Owner resource admission, preemption, crash recovery, automatic
 clone disposal and the allmyram job protocol remain untested. The base
 image, host and guest agent are trusted for this experiment.
+
+### Host sleep and loss of the observer
+
+The mini slept during another repeat and the remote terminal connection
+dropped. On reconnection the clone was still running. The guest reached
+the build step before we explicitly stopped it. The transport error and
+494 unchanged host focus samples came with no completed test result.
+Count this attempt as interrupted. The exit trap also tried to stop the
+already stopped VM. A runner must reconcile the actual VM state after
+losing contact and tolerate a repeated stop. We verified that all seven
+disposable clones were gone and the base was stopped after cleanup.
