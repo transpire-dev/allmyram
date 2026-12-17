@@ -421,3 +421,63 @@ func TestShadowReachedTwiceIsAskedOnce(t *testing.T) {
 		t.Fatalf("shadowed_by %+v, version calls %v", s.ShadowedBy, calls)
 	}
 }
+
+// On a case-insensitive volume, a Dir spelt in another case still names
+// the running binary's directory, and the binary is left alone.
+func TestLinkWhenDirDiffersOnlyInCase(t *testing.T) {
+	o, root := setup(t)
+	path := filepath.Join(o.Dir, Name)
+	writeExe(t, path, "v0.1.3")
+	o.Self = path
+	o.Dir = filepath.Join(root, "BIN")
+	if _, err := os.Stat(o.Dir); err != nil {
+		t.Skipf("the temp volume is case-sensitive: %v", err)
+	}
+	s, err := Link(o, true)
+	if err != nil || s.Changed || !s.LinksHere {
+		t.Fatalf("Link = %+v, %v", s, err)
+	}
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("binary is now %v, %v", fi, err)
+	}
+}
+
+// Relative PATH entries are read from the working directory, as the shell
+// that printed them would.
+func TestInspectRelativePATHEntries(t *testing.T) {
+	o, root := setup(t)
+	writeExe(t, filepath.Join(root, "a", Name), "v0.1.2")
+	mkdir(t, o.Dir)
+	t.Chdir(root)
+	o.Dir = "bin"
+	o.PATH = "a:bin"
+	s, err := Inspect(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.OnPath == nil || !*s.OnPath || len(s.ShadowedBy) != 1 {
+		t.Fatalf("state = %+v", s)
+	}
+}
+
+// Two directories whose commands are links to one launcher are asked
+// separately: a launcher can answer by the directory it was run from.
+func TestShadowsInTwoDirectoriesAreAskedEach(t *testing.T) {
+	o, root := setup(t)
+	launcher := filepath.Join(root, "launcher")
+	writeExe(t, launcher, "v0.1.2")
+	dirA, dirB := filepath.Join(root, "a"), filepath.Join(root, "b")
+	for _, d := range []string{dirA, dirB} {
+		mkdir(t, d)
+		if err := os.Symlink(launcher, filepath.Join(d, Name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir(t, o.Dir)
+	o.PATH = strings.Join([]string{dirA, dirB, o.Dir}, ":")
+	calls := countVersions(&o)
+	s, _ := Inspect(o)
+	if len(s.ShadowedBy) != 2 || calls[filepath.Join(dirA, Name)] != 1 || calls[filepath.Join(dirB, Name)] != 1 {
+		t.Fatalf("shadowed_by %+v, version calls %v", s.ShadowedBy, calls)
+	}
+}

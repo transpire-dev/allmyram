@@ -190,14 +190,18 @@ func scanPATH(o Options) (*bool, []Shadow) {
 	dir := filepath.Clean(o.Dir)
 	shadows := []Shadow{}
 	seen := map[string]bool{}
-	// Two entries can reach one command, through a symlinked directory;
-	// it is asked its version once.
+	// Two entries can be one directory, one through a symlink; its command
+	// is asked its version once.
 	versions := map[string]string{}
 	for _, e := range filepath.SplitList(o.PATH) {
 		if e == "" {
 			continue
 		}
-		e = filepath.Clean(e)
+		// A relative entry is relative to the working directory, which the
+		// login shell that printed it shared.
+		if a, err := filepath.Abs(e); err == nil {
+			e = a
+		}
 		if e == dir {
 			t := true
 			return &t, shadows
@@ -211,11 +215,13 @@ func scanPATH(o Options) (*bool, []Shadow) {
 		if err != nil || !fi.Mode().IsRegular() || fi.Mode()&0o111 == 0 || sameFile(p, o.Self) {
 			continue
 		}
-		real := resolved(p)
-		v, ok := versions[real]
+		// Keyed by directory, not by the command's target: commands in two
+		// directories that link to one launcher may answer differently.
+		key := filepath.Join(resolved(e), Name)
+		v, ok := versions[key]
 		if !ok {
 			v = o.Version(p)
-			versions[real] = v
+			versions[key] = v
 		}
 		shadows = append(shadows, Shadow{Path: p, Version: v})
 	}
@@ -237,15 +243,17 @@ func resolved(p string) string {
 	return filepath.Join(resolved(parent), filepath.Base(p))
 }
 
-// sameFile reports whether a and b resolve to the same path.
+// sameFile reports whether a and b are the same file, by device and inode,
+// so paths that differ only in case on a case-insensitive volume, or that
+// reach the file through links, still match.
 func sameFile(a, b string) bool {
-	ra, err := filepath.EvalSymlinks(a)
+	fa, err := os.Stat(a)
 	if err != nil {
 		return false
 	}
-	rb, err := filepath.EvalSymlinks(b)
+	fb, err := os.Stat(b)
 	if err != nil {
 		return false
 	}
-	return ra == rb
+	return os.SameFile(fa, fb)
 }
