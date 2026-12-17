@@ -11,6 +11,10 @@ number means anything else.
 
 ### The client
 
+- **`allmyram link-cli` makes `~/.local/bin/allmyram` a link to the running
+  binary** and reports whether the login shell's PATH finds it and whether
+  another `allmyram` comes first. `--check` only reports; `--json` is
+  described in [link-cli](docs/reference/link-cli.md).
 - **`allmyram runs` lists the jobs this laptop submitted**, from a ledger
   the client now keeps in its config directory.
 - **`run` and `attach` now keep a record of every job on the laptop**, in

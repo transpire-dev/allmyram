@@ -46,6 +46,7 @@ commands:
   git-ssh            git's ssh during run (not for direct use)
   fetch              download a file over HTTPS without privileges (the installer runs it)
   version            print this binary's version
+  link-cli           make ~/.local/bin/allmyram a link to this binary
 
 Run "allmyram <command> -h" for details.
 `
@@ -119,6 +120,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runProxy(args[1:], stdout, stderr)
 	case "install":
 		return runInstall(args[1:], stdin, stdout, stderr)
+	case "link-cli":
+		return runLinkCLI(args[1:], stdout, stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	default:
