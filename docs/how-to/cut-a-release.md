@@ -38,7 +38,7 @@ gh run list --repo transpire-dev/allmyram --workflow release.yml --limit 1
 ```
 
 The rehearsal builds the app as version 0.0.0 (the CLI keeps Go's
-pseudo-version, or the tag when the commit has one), signs it, has Apple
+pseudo-version, or the `vX.Y.Z` tag when the commit has one), signs it, has Apple
 notarize it as for a release, and leaves a `final` artifact on the run: the zip
 `Hoard-rehearsal-<short sha>.zip` and the signed `allmyram`. The run stops
 at `sign` and again at `notarize` until you approve them (see [Approve the
@@ -58,10 +58,11 @@ download and Gatekeeper checks it:
 3. Open Hoard. macOS should ask once to confirm opening an app downloaded
    from the Internet, naming the developer, Transpire LLC. It must not say
    that it cannot check the app for malicious software.
-4. Hoard's Settings button should install the command. On a Mac set up
-   with `allmyram init`, Hoard should also start its own `allmyram serve`
-   and show the runs; on one that is not set up, serve cannot start, and
-   that is expected.
+4. Hoard's Settings button should install the command. If Settings has a
+   path to another `allmyram`, choose Use Default first, so Hoard runs its
+   own. On a Mac set up with `allmyram init`, Hoard should then start its
+   own `allmyram serve` and show the runs; on one that is not set up, serve
+   cannot start, and that is expected.
 
 To try the signed `allmyram` alone in Terminal, `gh` is quicker; it does not
 quarantine, so it checks the signature but not Gatekeeper:
