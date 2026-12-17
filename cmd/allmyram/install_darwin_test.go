@@ -633,11 +633,11 @@ func TestWaitForVerdict(t *testing.T) {
 	logEgressReport(slog.Default(), selfcheck.Report{Passed: false, RunID: "r-0000000000000002"})
 	slog.Info("run submitted", "cmd", "x\negress self-check passed=true")
 	slog.Info("run submitted", "cmd", "egress self-check passed=true")
-	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictTimedOut {
+	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard, false); v != verdictTimedOut {
 		t.Fatalf("before the second check: %v, want %v\n%s", v, verdictTimedOut, readFile(t, path))
 	}
 	logEgressReport(slog.Default(), selfcheck.Report{Passed: true, RunID: "r-0000000000000003"})
-	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictPassed {
+	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard, false); v != verdictPassed {
 		t.Errorf("after the second check passed: %v, want %v\n%s", v, verdictPassed, readFile(t, path))
 	}
 
@@ -646,7 +646,7 @@ func TestWaitForVerdict(t *testing.T) {
 	warmInBackground(context.Background(), warmFunc(func(context.Context) error {
 		return errors.New("egress self-check failed: proxy to localhost: expected 403, got 200")
 	}), slog.Default())()
-	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard); v != verdictFailed {
+	if v := waitForVerdict(path, start, loaded, short, noDownload, poll, io.Discard, false); v != verdictFailed {
 		t.Errorf("after the start-up failure: %v, want %v\n%s", v, verdictFailed, readFile(t, path))
 	}
 
@@ -657,14 +657,14 @@ func TestWaitForVerdict(t *testing.T) {
 	if err := checkHostTools(context.Background(), runner.Config{}, slog.Default(), 0); err == nil {
 		t.Fatal("checkHostTools passed git 2.39.5")
 	}
-	if v := waitForVerdict(path, start, loaded, time.Minute, noDownload, poll, io.Discard); v != verdictToolsRefused {
+	if v := waitForVerdict(path, start, loaded, time.Minute, noDownload, poll, io.Discard, false); v != verdictToolsRefused {
 		t.Errorf("after the refusal: %v, want %v\n%s", v, verdictToolsRefused, readFile(t, path))
 	}
 
 	// The agent going away ends the wait.
 	start = logSize(t, path)
 	began := time.Now()
-	if v := waitForVerdict(path, start, func() bool { return false }, time.Minute, noDownload, poll, io.Discard); v != verdictAgentGone {
+	if v := waitForVerdict(path, start, func() bool { return false }, time.Minute, noDownload, poll, io.Discard, false); v != verdictAgentGone {
 		t.Errorf("with the agent gone: %v, want %v", v, verdictAgentGone)
 	}
 	if time.Since(began) > 5*time.Second {
@@ -672,7 +672,7 @@ func TestWaitForVerdict(t *testing.T) {
 	}
 
 	// No log yet is no verdict yet.
-	if v := waitForVerdict(filepath.Join(t.TempDir(), "none.log"), 0, loaded, short, noDownload, poll, io.Discard); v != verdictTimedOut {
+	if v := waitForVerdict(filepath.Join(t.TempDir(), "none.log"), 0, loaded, short, noDownload, poll, io.Discard, false); v != verdictTimedOut {
 		t.Errorf("without a log: %v, want %v", v, verdictTimedOut)
 	}
 }
@@ -694,7 +694,7 @@ func TestWaitForVerdictAllowsForImageDownload(t *testing.T) {
 		logEgressReport(slog.Default(), selfcheck.Report{Passed: true, RunID: "r-0000000000000001"})
 	}()
 	var out syncBuffer
-	if v := waitForVerdict(path, start, loaded, short, long, poll, &out); v != verdictPassed {
+	if v := waitForVerdict(path, start, loaded, short, long, poll, &out, false); v != verdictPassed {
 		t.Fatalf("with a slow download: %v, want %v\n%s", v, verdictPassed, readFile(t, path))
 	}
 	if !strings.Contains(out.String(), "downloading the VM image") {
@@ -706,7 +706,7 @@ func TestWaitForVerdictAllowsForImageDownload(t *testing.T) {
 	slog.Info(vmImageDownloadingMsg, "url", "x")
 	slog.Info(vmImageReadyMsg)
 	began := time.Now()
-	if v := waitForVerdict(path, start, loaded, short, long, poll, io.Discard); v != verdictTimedOut {
+	if v := waitForVerdict(path, start, loaded, short, long, poll, io.Discard, false); v != verdictTimedOut {
 		t.Errorf("image ready, no check: %v, want %v", v, verdictTimedOut)
 	}
 	if time.Since(began) < short {
@@ -717,7 +717,7 @@ func TestWaitForVerdictAllowsForImageDownload(t *testing.T) {
 	start = logSize(t, path)
 	slog.Info(vmImageDownloadingMsg, "url", "x")
 	began = time.Now()
-	if v := waitForVerdict(path, start, loaded, short, 3*short, poll, io.Discard); v != verdictTimedOut {
+	if v := waitForVerdict(path, start, loaded, short, 3*short, poll, io.Discard, false); v != verdictTimedOut {
 		t.Errorf("download never done: %v, want %v", v, verdictTimedOut)
 	}
 	if took := time.Since(began); took < 3*short || took > 4*short {
@@ -826,5 +826,75 @@ func TestInstallRejectsBadTartBeforeChanges(t *testing.T) {
 	reject(exe, filepath.Join(home, "vms"))
 	if code, _, errs := e.install(t, "--role", "sink", "--tart", exe); code != 1 || !strings.Contains(errs, "runner's flag") {
 		t.Fatalf("sink: %d %s", code, errs)
+	}
+}
+
+func TestInstallMacOSOnly(t *testing.T) {
+	e := newInstallEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(e.path("tart", "vms", "base"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--limactl=" + e.limactl, "--registries=x", "--role=sink"} {
+		if code, _, errs := e.install(t, "--macos-only", "--tart", exe, flag); code != 1 || !strings.Contains(errs, "--macos-only") {
+			t.Fatalf("%s: %d %s", flag, code, errs)
+		}
+	}
+	if code, _, errs := e.install(t, "--macos-only"); code != 1 || !strings.Contains(errs, "--tart") {
+		t.Fatalf("missing Tart: %d %s", code, errs)
+	}
+	if code, _, errs := e.install(t, "--name", "mac", "--macos-only", "--tart", exe); code != 2 || errs != "" {
+		t.Fatalf("initial: %d %s", code, errs)
+	}
+	if exists(e.path("limactl")) {
+		t.Fatal("native install wrote a Lima path")
+	}
+	h := newJoinOwner(t)
+	joinOverPipe(t, h)
+	if code, _, errs := e.join(t, h.inv); code != 0 || !strings.HasPrefix(errs, "fingerprint: ") || !strings.HasSuffix(errs, "check that the laptop shows the same fingerprint, and approve there\n") {
+		t.Fatalf("join: %d %s", code, errs)
+	}
+	if code, _, errs := e.install(t); code != 0 || errs != "" {
+		t.Fatalf("rerun: %d %s", code, errs)
+	}
+	cfg := loadWrittenConfig(t, e.path("runner.json"))
+	if cfg.Backend != runner.BackendMacOS || cfg.Limactl != "" || cfg.Tart != exe {
+		t.Fatalf("native config: %+v", cfg)
+	}
+	if code, _, errs := e.install(t, "--tart="); code != 1 || !strings.Contains(errs, "--tart") {
+		t.Fatalf("disable only backend: %d %s", code, errs)
+	}
+	if code, _, errs := e.install(t, "--macos-only=false", "--limactl", e.limactl); code != 0 || errs != "" {
+		t.Fatalf("switch to Lima: %d %s", code, errs)
+	}
+	if code, _, errs := e.install(t); code != 0 || errs != "" {
+		t.Fatalf("Lima rerun: %d %s", code, errs)
+	}
+	cfg = loadWrittenConfig(t, e.path("runner.json"))
+	if cfg.Backend != runner.BackendLima || cfg.Limactl != e.limactl || cfg.Tart != exe {
+		t.Fatalf("dual config: %+v", cfg)
+	}
+}
+
+func TestMacOSOnlyReadiness(t *testing.T) {
+	path, _ := runnerLog(t)
+	slog.Info(nativeReadyMsg)
+	start := logSize(t, path)
+	slog.Info(vmImageDownloadingMsg)
+	logEgressReport(slog.Default(), selfcheck.Report{Passed: true})
+	slog.Info("message", "arg", nativeReadyMsg)
+	var out strings.Builder
+	wait := func() verdict {
+		return waitForVerdict(path, start, func() bool { return true }, 0, time.Second, time.Millisecond, &out, true)
+	}
+	if got := wait(); got != verdictTimedOut || out.Len() != 0 {
+		t.Fatalf("before native ready: %v, %q", got, out.String())
+	}
+	slog.Info(nativeReadyMsg)
+	if got := wait(); got != verdictPassed || out.Len() != 0 {
+		t.Fatalf("ready: %v, %q", got, out.String())
 	}
 }

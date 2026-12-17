@@ -57,7 +57,7 @@ const (
 	imageLimit = downloadTimeout + 10*time.Minute
 )
 
-const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It first checks the tools the runner runs, as the agent will run them, and changes nothing if one would fail every job: git 2.40 or later on the agent's PATH (/usr/bin:/bin:/usr/sbin:/sbin, so /usr/bin/git, whatever this shell finds) and limactl at --limactl, Lima 2.3 or later. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --limactl, --tart, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for the runner's start-up egress self-check. On a Mac's first start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
+const installWhen = `on an Apple-silicon Mac, as its owner (never root or sudo), to install or upgrade it as an allmyram runner. It first checks the tools the runner runs, as the agent will run them, and changes nothing if one would fail every job: git 2.40 or later on the agent's PATH (/usr/bin:/bin:/usr/sbin:/sbin, so /usr/bin/git, whatever this shell finds) and, unless --macos-only, limactl at --limactl, Lima 2.3 or later. It copies this binary into ~/Library/Application Support/allmyram, which also keeps --macos-only, --limactl, --tart, --name, --host-key and --registries so a rerun can omit them, writes the runner's config and the LaunchAgent name.allmyram.runner, restarts the agent and waits up to 5 minutes for native readiness (--macos-only) or the Linux egress self-check. On the first Linux start the runner first downloads the VM image (about 270 MB); the wait for the self-check begins when the image is ready, and the download itself is waited for for up to 40 minutes.
 
 With --join it joins the owner's hoard by invite, as allmyram-warden install --join does on Linux: run allmyram invite on the laptop, paste the invite here when asked (or give it as one line of stdin), compare the fingerprint shown here with the laptop's, and approve on the laptop. The join keeps the host certificate, the revocations and trust.json (owner key, allowed client node keys) in that directory. Without a join (now or on an earlier run) it installs everything but the agent, says what to do next, and exits 2.
 
@@ -67,6 +67,7 @@ With --role sink it installs or upgrades the sink instead, which collects the ru
 
 // installInputs are the flags given to `allmyram install`.
 type installInputs struct {
+	macosOnly, modeGiven               bool
 	tart                               *string // nil keeps the stored setting, empty disables native jobs
 	limactl, name, hostKey, registries string
 	join                               bool
@@ -113,6 +114,7 @@ func exists(path string) bool {
 // anything is changed. Each input file is read once, so what is checked is
 // what gets installed.
 type installPlan struct {
+	backend             string
 	tart                string
 	limactl, name       string
 	hostKey, hostKeyPub []byte // nil: keep the stored key, or generate one
@@ -131,6 +133,7 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := newFlagSet("install", installWhen, stderr)
 	var in installInputs
 	fs.StringVar(&in.limactl, "limactl", "", "absolute `path` of limactl (Lima 2.3 or later); the runner never searches PATH or reads ~/.lima")
+	fs.BoolVar(&in.macosOnly, "macos-only", false, "run only native macOS jobs with --tart, without Lima. Omit to keep the setting or use --macos-only=false to enable Linux jobs")
 	fs.Func("tart", "absolute Tart executable `path` for offline macOS jobs, requiring a stopped base VM under the private runner tart/vms/base directory. Omit to keep the setting or pass --tart= to disable", func(path string) error { in.tart = &path; return nil })
 	fs.StringVar(&in.name, "name", "", "runner `name`, the host certificate's principal (default: the short host name, lowercased)")
 	fs.BoolVar(&in.join, "join", false, "join the owner's hoard by invite from allmyram invite on the laptop, read from the terminal or one line of stdin; not stored: pass it on every join and rejoin")
@@ -152,6 +155,11 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram install: %v\n", err)
 		return 1
 	}
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "macos-only" {
+			in.modeGiven = true
+		}
+	})
 	switch role {
 	case "runner":
 	case "sink":
@@ -243,11 +251,20 @@ func runInstall(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err := agent.start(l.plist()); err != nil {
 		return fail(err)
 	}
-	fmt.Fprintln(stdout, "waiting up to 5 minutes for the runner's start-up egress self-check (the first VM build takes a minute or more; a first start downloads the VM image first, which is waited for separately)")
-	v := waitForVerdict(l.log(), logStart, agent.loaded, verdictLimit, imageLimit, time.Second, stdout)
-	time.Sleep(2 * time.Second) // the per-check lines follow the report line
-	printLogSummary(l.log(), logStart, stdout)
-	fmt.Fprintf(stdout, "\negress self-check: %v\n\nIts log: %s\n", v, l.log())
+	native := plan.backend == runner.BackendMacOS
+	if native {
+		fmt.Fprintln(stdout, "waiting up to 5 minutes for the native macOS runner to be ready")
+	} else {
+		fmt.Fprintln(stdout, "waiting up to 5 minutes for the runner's start-up egress self-check (the first VM build takes a minute or more; a first start downloads the VM image first, which is waited for separately)")
+	}
+	v := waitForVerdict(l.log(), logStart, agent.loaded, verdictLimit, imageLimit, time.Second, stdout, native)
+	if native {
+		fmt.Fprintf(stdout, "\nnative macOS readiness: %v\n\nIts log: %s\n", v, l.log())
+	} else {
+		time.Sleep(2 * time.Second) // the per-check lines follow the report line
+		printLogSummary(l.log(), logStart, stdout)
+		fmt.Fprintf(stdout, "\negress self-check: %v\n\nIts log: %s\n", v, l.log())
+	}
 	fmt.Fprintln(stdout, version.Line("allmyram"))
 	if v != verdictPassed {
 		return 1
@@ -299,29 +316,50 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 	if runtime.GOARCH != "arm64" {
 		return p, errors.New("this installs on an Apple-silicon Mac; for Linux use allmyram-warden install")
 	}
-	// The VM's sockets are under the runner's Lima home in the state
-	// directory, and must fit a unix socket path.
-	if err := limavm.CheckHome(runner.Config{StateDir: l.state}.LimaHome()); err != nil {
-		return p, fmt.Errorf("the state directory %s is too long: %w", l.state, err)
-	}
-
 	var err error
-	if p.limactl, err = inputOrStored(in.limactl, l.file("limactl")); err != nil {
-		return p, err
+	p.backend = runner.BackendLima
+	if !in.modeGiven {
+		stored, err := readStored(l.file("runner-backend"))
+		if err != nil {
+			return p, err
+		}
+		if stored != "" && stored != runner.BackendLima && stored != runner.BackendMacOS {
+			return p, fmt.Errorf("unknown stored runner backend %q", stored)
+		}
+		in.macosOnly = stored == runner.BackendMacOS
 	}
-	if p.limactl == "" {
-		return p, errors.New("--limactl PATH is required (the absolute path of limactl, e.g. /opt/homebrew/bin/limactl)")
-	}
-	if !filepath.IsAbs(p.limactl) {
-		return p, fmt.Errorf("--limactl %s must be an absolute path", p.limactl)
-	}
-	if fi, err := os.Stat(p.limactl); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
-		return p, fmt.Errorf("--limactl %s is not an executable file", p.limactl)
+	if in.macosOnly {
+		p.backend = runner.BackendMacOS
+		if in.limactl != "" || in.registries != "" {
+			return p, errors.New("--macos-only cannot be combined with --limactl or --registries")
+		}
+	} else {
+		// The VM's sockets are under the runner's Lima home in the state
+		// directory, and must fit a unix socket path.
+		if err := limavm.CheckHome(runner.Config{StateDir: l.state}.LimaHome()); err != nil {
+			return p, fmt.Errorf("the state directory %s is too long: %w", l.state, err)
+		}
+
+		if p.limactl, err = inputOrStored(in.limactl, l.file("limactl")); err != nil {
+			return p, err
+		}
+		if p.limactl == "" {
+			return p, errors.New("--limactl PATH is required (the absolute path of limactl, e.g. /opt/homebrew/bin/limactl)")
+		}
+		if !filepath.IsAbs(p.limactl) {
+			return p, fmt.Errorf("--limactl %s must be an absolute path", p.limactl)
+		}
+		if fi, err := os.Stat(p.limactl); err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o111 == 0 {
+			return p, fmt.Errorf("--limactl %s is not an executable file", p.limactl)
+		}
 	}
 	if in.tart != nil {
 		p.tart = *in.tart
 	} else if p.tart, err = readStored(l.file("tart-path")); err != nil {
 		return p, err
+	}
+	if in.macosOnly && p.tart == "" {
+		return p, errors.New("--macos-only requires --tart PATH")
 	}
 	if p.tart != "" {
 		if err := checkTartInstall(l.file("tart"), p.tart); err != nil {
@@ -352,21 +390,23 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 		return p, fmt.Errorf("runner name %q must be a DNS label (lowercase letters, digits, hyphens); pass --name", p.name)
 	}
 
-	if in.registries != "" {
-		if p.registries, err = os.ReadFile(in.registries); err != nil {
-			return p, fmt.Errorf("--registries: %w", err)
-		}
-		if err := checkRegistries(in.registries, p.registries); err != nil {
+	if !in.macosOnly {
+		if in.registries != "" {
+			if p.registries, err = os.ReadFile(in.registries); err != nil {
+				return p, fmt.Errorf("--registries: %w", err)
+			}
+			if err := checkRegistries(in.registries, p.registries); err != nil {
+				return p, err
+			}
+		} else if stored, err := os.ReadFile(l.file("registries")); err == nil {
+			if err := checkRegistries(l.file("registries"), stored); err != nil {
+				return p, err
+			}
+		} else if !errors.Is(err, fs.ErrNotExist) {
 			return p, err
 		}
-	} else if stored, err := os.ReadFile(l.file("registries")); err == nil {
-		if err := checkRegistries(l.file("registries"), stored); err != nil {
-			return p, err
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return p, err
-	}
 
+	}
 	if err := p.readHostKey(l, in.hostKey); err != nil {
 		return p, err
 	}
@@ -430,8 +470,15 @@ func applyInstall(l installLayout, p installPlan, stdout io.Writer) error {
 	write := func(name string, data []byte, mode os.FileMode) error {
 		return hosttrust.WriteFileAtomic(l.file(name), data, mode)
 	}
-	if err := write("limactl", []byte(p.limactl+"\n"), 0o600); err != nil {
-		return err
+	if p.backend == runner.BackendMacOS || exists(l.file("runner-backend")) {
+		if err := write("runner-backend", []byte(p.backend+"\n"), 0600); err != nil {
+			return err
+		}
+	}
+	if p.backend == runner.BackendLima {
+		if err := write("limactl", []byte(p.limactl+"\n"), 0o600); err != nil {
+			return err
+		}
 	}
 	if p.tart != "" || exists(l.file("tart-path")) {
 		if err := write("tart-path", []byte(p.tart+"\n"), 0o600); err != nil {
@@ -515,7 +562,7 @@ func finishInstall(l installLayout, p installPlan) (bool, error) {
 		return false, nil
 	}
 	err := runner.WriteConfig(l.config(), runner.Config{
-		Backend: runner.BackendLima, Name: p.name, StateDir: l.state, RepoDir: l.file("repos"),
+		Backend: p.backend, Name: p.name, StateDir: l.state, RepoDir: l.file("repos"),
 		Limactl: p.limactl, Tart: p.tart, TrustFile: l.trust(), HostKey: l.hostKey(),
 	})
 	if err != nil {
@@ -713,7 +760,7 @@ func (s launchAgentService) start(plist string) error {
 	return nil
 }
 
-// verdict is the runner's start-up egress self-check outcome, as its log
+// verdict is the runner startup outcome, as its log
 // tells it.
 type verdict int
 
@@ -745,6 +792,7 @@ func (v verdict) String() string {
 var (
 	imageDownloadingLine = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO ` + regexp.QuoteMeta(vmImageDownloadingMsg) + `( |$)`)
 	imageReadyLine       = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO ` + regexp.QuoteMeta(vmImageReadyMsg) + `$`)
+	nativeReadyLine      = regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO ` + regexp.QuoteMeta(nativeReadyMsg) + `$`)
 )
 
 // imageDownloading reports whether the last of the runner's VM image lines
@@ -772,23 +820,25 @@ func imageDownloading(text []byte) bool {
 // anything. While it does, the limit does not run, but the wait ends
 // downloadLimit after it began; limit then runs from the moment
 // the runner logs the image ready. Waits for the image are said on say.
-func waitForVerdict(path string, start int64, loaded func() bool, limit, downloadLimit time.Duration, poll time.Duration, say io.Writer) verdict {
+func waitForVerdict(path string, start int64, loaded func() bool, limit, downloadLimit time.Duration, poll time.Duration, say io.Writer, native bool) verdict {
 	began := time.Now()
 	deadline := began.Add(limit)
 	wasDownloading := false
 	for {
 		text := readLogFrom(path, start)
 		switch {
-		case selfcheck.PassedLine.Match(text):
+		case native && nativeReadyLine.Match(text):
 			return verdictPassed
-		case selfcheck.FailedLine.Match(text):
+		case !native && selfcheck.PassedLine.Match(text):
+			return verdictPassed
+		case !native && selfcheck.FailedLine.Match(text):
 			return verdictFailed
 		case selfcheck.HostToolsRefusedLine.Match(text):
 			return verdictToolsRefused
 		case !loaded():
 			return verdictAgentGone
 		}
-		if downloading := imageDownloading(text); downloading {
+		if downloading := !native && imageDownloading(text); downloading {
 			if !wasDownloading {
 				fmt.Fprintf(say, "the runner is downloading the VM image (about 270 MB); waiting for it, up to %d minutes\n", int(downloadLimit.Minutes()))
 			}
