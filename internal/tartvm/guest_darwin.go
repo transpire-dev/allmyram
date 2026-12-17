@@ -127,13 +127,16 @@ func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Su
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		_, _ = w.Close()
-		return artifacts.Summary{}, err
+		if errors.Is(err, artifacts.ErrTooLarge) {
+			return artifacts.Summary{}, err
+		}
+		return artifacts.Summary{}, stderr.wrap(err)
 	}
 	// tar pads its last record past the end-of-archive blocks.
 	_, err = io.Copy(io.Discard, stdout)
 	if err = errors.Join(err, cmd.Wait()); err != nil {
 		_, _ = w.Close()
-		return artifacts.Summary{}, fmt.Errorf("guest tar: %w: %s", err, bytes.TrimSpace(stderr.buf.Bytes()))
+		return artifacts.Summary{}, stderr.wrap(err)
 	}
 	return w.Close()
 }
@@ -155,6 +158,14 @@ func (e *guestStderr) Write(p []byte) (int, error) {
 }
 
 func (e *guestStderr) String() string { return e.buf.String() }
+
+// wrap adds what the guest said, if anything, to a failure of its tar.
+func (e *guestStderr) wrap(err error) error {
+	if said := bytes.TrimSpace(e.buf.Bytes()); len(said) > 0 {
+		return fmt.Errorf("guest tar: %w: %s", err, said)
+	}
+	return fmt.Errorf("guest tar: %w", err)
+}
 
 // Wait for both sides before launching the command. A guest tar that sees
 // a short archive at a file boundary can still report success.

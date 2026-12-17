@@ -258,8 +258,18 @@ func TestGuestArchiveFails(t *testing.T) {
 			// The directory and the whole file, then the guest goes: a tar
 			// reader sees a clean end, so only the exit status tells.
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 1536; exit 1`, "archive", dest)
+				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; exit 1`, "archive", dest)
 		}, k.recipient, "exit status 1"},
+		"cut mid-file": {func(t *testing.T) *exec.Cmd {
+			dest := unpackEmpty(t)
+			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), bytes.Repeat([]byte("a"), 2048), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// A file's header and part of its content, then the guest goes
+			// and says so.
+			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
+				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; echo guest gone >&2; exit 1`, "archive", dest)
+		}, k.recipient, "guest gone"},
 		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA", "recipient"},
 	} {
 		t.Run(name, func(t *testing.T) {
