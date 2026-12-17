@@ -325,3 +325,43 @@ workspaces and caches, so delete it and let the runner make a blank one.
     ```sh
     launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/name.allmyram.runner.plist
     ```
+
+## Enable offline macOS jobs on an existing runner
+
+Use an Apple silicon Mac with a working Linux runner. Finish any jobs
+before reinstalling. The following example uses Tart 2.43.0 and the
+Golden Gate Xcode 27.3 image tested on the Mac mini. The compressed
+download is about 70 GB. Allow space for the unpacked image and writes
+from a disposable clone. Use an image you trust with a logged-in desktop
+and Tart guest agent. Never sign in to personal services in the base.
+
+1. Install Tart and prepare a dedicated home as the runner owner. Run
+   the clone command once. The subshell keeps your normal Tart home
+   separate.
+
+    ```sh
+    (
+      set -e
+      export TART_HOME="$HOME/Library/Application Support/allmyram/tart"
+      export TART_NO_AUTO_PRUNE=1
+      mkdir -m 700 "$TART_HOME"
+      tart clone ghcr.io/cirruslabs/macos-golden-gate-xcode@sha256:94b7a957fc748b3e0a8c70a13f51bd81500cd7114b08669525b50446275fc896 base
+      tart list
+    )
+    ```
+
+2. Check that the local VM named `base` is stopped. Run the installer
+   from the build containing native support. Supply the absolute path
+   of the Tart executable.
+
+    ```sh
+    dist/darwin-arm64/allmyram install --tart "$(command -v tart)"
+    ```
+
+3. From the laptop, [submit a native job](../reference/mac-runner.md#native-macos-jobs)
+   using this runner's name.
+
+Later installs keep the setting. To disable native jobs, wait for all
+guests to finish and run the installer with `--tart=`. The base stays
+on disk. If a crash left a job clone, restart with Tart enabled first
+so the runner can clean it up.

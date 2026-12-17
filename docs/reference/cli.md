@@ -133,14 +133,15 @@ it installs, since it copies `allmyram` into `/usr/local/bin`.
 allmyram run --runner NAME [flags] -- COMMAND [ARG...]
 ```
 
-The job comes from the repo's Compose files when it has them: the job
+By default the job comes from the repo’s Compose files when it has them: the job
 service (`job` unless `--service` names another) runs COMMAND, with every
 service it depends on beside it. [Compose files](compose.md) says how the
 files are found and what each field does.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--image` | the Compose job service's | container image to run COMMAND in; required without a Compose job service |
+| `--target macos` | Linux container | run an offline command in a fresh [macOS guest](mac-runner.md#native-macos-jobs) on an opted-in Mac, ignoring Compose. Accepts a time limit but no container flags |
+| `--image` | the Compose job service's | container image to run COMMAND in; required for Linux without a Compose job service |
 | `--runner` | required unless `--dry-run` | the runner, by its name in `client.json` |
 | `--cpus` | `4` | CPU limit in CPUs; fractions allowed |
 | `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024) |

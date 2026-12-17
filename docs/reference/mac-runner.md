@@ -207,3 +207,39 @@ New `sendto: no route to host` lines during a run are a reason to check
 macOS's Local Network privacy, which can stop the runner's sends to your
 network. See [The runner is slow to
 reach from the same network](../how-to/add-a-mac-runner.md#the-runner-is-slow-to-reach-from-the-same-network).
+
+## Native macOS jobs
+
+Experimental. One runner process and name handle both Linux and macOS.
+Linux remains the default. To select a native guest from the laptop, use
+a client and runner with native job support.
+
+```sh
+allmyram run --runner gavins-mac-mini --target macos -- /usr/bin/xcodebuild -version
+```
+
+A native job runs its argument vector at the root of the submitted snapshot
+in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM.
+The runner stops idle Lima first. Active Linux jobs prevent a native start.
+While the native VM is reserved, the runner refuses other starts. After
+teardown, the next Linux job can start Lima again. There is no wait queue.
+
+Only the command and optional `--time-limit` describe the native workload.
+The time limit starts after VM preparation. The base must contain all
+tools and dependencies. There is no network proxy, host mount, clipboard,
+shared cache, service container, custom environment or signing identity
+provided by the runner. The guest agent receives the workspace over a
+virtual socket. The host discards guest Ethernet frames.
+
+The runner stores the executable path in `tart-path`, VMs under `tart/`,
+staged snapshots under `macos-staging/` and output under `macos-logs/`
+inside its state directory. Native snapshots stay outside Lima's share.
+The runner deletes each disposable VM during teardown. At startup it
+stops and removes remaining local clones named like run IDs in its
+private Tart home. Reserve this directory exclusively for allmyram.
+
+Use a trusted host and base. A host owner can read the snapshot and alter
+results. The guest's logged-in account can read anything baked into the
+base. Do not include personal data or credentials. The fixed VM size
+does not guarantee spare memory for the owner. The experiment does not
+establish isolation against a malicious guest.

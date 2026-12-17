@@ -108,3 +108,26 @@ Count this attempt as interrupted. The exit trap also tried to stop the
 already stopped VM. A runner must reconcile the actual VM state after
 losing contact and tolerate a repeated stop. We verified that all seven
 disposable clones were gone and the base was stopped after cleanup.
+
+## Repeat through the Go runner
+
+Use a disposable runner state directory with a stopped
+`tart/vms/base` prepared as in the [Mac setup guide](../../docs/how-to/add-a-mac-runner.md#enable-offline-macos-jobs-on-an-existing-runner).
+Never use the installed runner's state. The startup test reaps guest clones
+in this directory. The tests also need Git and limactl on PATH.
+
+From the repository root, after setting `ALLMYRAM_TEST_STATE` to the
+absolute path of that directory, run the following on the test Mac.
+
+```sh
+spike/macos-desktop/pack
+export ALLMYRAM_TEST_TART="$(command -v tart)"
+export ALLMYRAM_TEST_DESKTOP="$PWD/spike/macos-desktop/build/desktop.tar.gz"
+go test -tags integration -count=1 -v ./internal/runner -run '^Test(SubmitTart.*|TartStartup)$'
+```
+
+The tests submit through the Go runner in process. They cover the
+snapshot, literal arguments, both output streams, a deliberate exit 1,
+the guest-only menu bar test, cancellation after the first log line,
+Lima exclusion, staged workspace removal and startup cleanup of a stopped
+orphan. They do not install a LaunchAgent or contact a deployed runner.
