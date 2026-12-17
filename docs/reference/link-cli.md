@@ -13,12 +13,12 @@ allmyram link-cli [--dir DIR] [--check] [--replace] [--json]
 |---|---|
 | `--dir DIR` | the directory for the link; `~/.local/bin` by default |
 | `--check` | only report; change nothing, not even by making the directory |
-| `--replace` | replace a regular file that is where the link goes. Without it a regular file is left alone and the command refuses; a link to anything else is replaced either way |
+| `--replace` | replace a regular file that is where the link goes. Without it a regular file is left alone and the command refuses; a link to anything else is replaced either way. A regular file that is the running binary itself is never replaced |
 | `--json` | print one JSON object, below, instead of plain lines |
 
 | Exit | Meaning |
 |---|---|
-| 0 | linked, already linked, or checked |
+| 0 | linked, already linked or installed here, or checked |
 | 1 | refused or failed; with `--json` the object's `error` says why |
 | 2 | usage error |
 

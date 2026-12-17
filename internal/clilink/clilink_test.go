@@ -373,3 +373,51 @@ func TestLinkRereadsPATHWhenItMakesDir(t *testing.T) {
 		t.Fatalf("second Link: err %v, rereads %d", err, rereads)
 	}
 }
+
+// A relative Dir that names the running binary's own directory is the
+// same case: nothing is changed.
+func TestLinkWhenRelativeDirHoldsSelf(t *testing.T) {
+	o, _ := setup(t)
+	path := filepath.Join(o.Dir, Name)
+	writeExe(t, path, "v0.1.3")
+	self, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Self = self
+	t.Chdir(o.Dir)
+	o.Dir = "."
+	s, err := Link(o, true)
+	if err != nil || s.Changed || !s.LinksHere {
+		t.Fatalf("Link = %+v, %v", s, err)
+	}
+	if fi, err := os.Lstat(self); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("binary is now %v, %v", fi, err)
+	}
+}
+
+// Two PATH entries that reach the same allmyram, one through a symlinked
+// directory, both shadow, and the command is asked its version once.
+func TestShadowReachedTwiceIsAskedOnce(t *testing.T) {
+	o, root := setup(t)
+	dirA, alias := filepath.Join(root, "a"), filepath.Join(root, "alias")
+	shadow := filepath.Join(dirA, Name)
+	writeExe(t, shadow, "v0.1.2")
+	if err := os.Symlink(dirA, alias); err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, o.Dir)
+	o.PATH = strings.Join([]string{alias, dirA, o.Dir}, ":")
+	calls := countVersions(&o)
+	s, err := Inspect(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, n := range calls {
+		total += n
+	}
+	if len(s.ShadowedBy) != 2 || total != 1 || s.ShadowedBy[0].Version != "v0.1.2" || s.ShadowedBy[1].Version != "v0.1.2" {
+		t.Fatalf("shadowed_by %+v, version calls %v", s.ShadowedBy, calls)
+	}
+}

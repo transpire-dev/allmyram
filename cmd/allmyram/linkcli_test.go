@@ -238,6 +238,10 @@ func TestLinkCLIRunFromTheLinkPath(t *testing.T) {
 	if err != nil || !fi.Mode().IsRegular() || fi.Mode()&0o111 == 0 {
 		t.Fatalf("binary is now %v, %v", fi, err)
 	}
+	code, out, _ = runCmd(t, "link-cli", "--replace")
+	if code != 0 || !strings.Contains(out, "it is this binary") || strings.Contains(out, "links to this binary") {
+		t.Fatalf("exit %d, out %q", code, out)
+	}
 }
 
 // A login shell that puts ~/.local/bin on PATH only when it exists: after

@@ -71,6 +71,7 @@ type State struct {
 
 // Inspect reports the state without changing anything.
 func Inspect(o Options) (State, error) {
+	o = absoluteDir(o)
 	s, err := readInstalled(o)
 	if err != nil {
 		return s, err
@@ -126,6 +127,7 @@ func scan(o Options, s *State) {
 // refusal the state still describes what is there. PATH is scanned once, so
 // each shadowing command is asked its version once.
 func Link(o Options, replace bool) (State, error) {
+	o = absoluteDir(o)
 	s, err := readInstalled(o)
 	if err != nil {
 		return s, err
@@ -172,12 +174,25 @@ func Link(o Options, replace bool) (State, error) {
 	return after, err
 }
 
+// absoluteDir makes Dir absolute, so the link path compares rightly with
+// Self, which is absolute: a relative Dir such as "." can name Self's own
+// directory.
+func absoluteDir(o Options) Options {
+	if d, err := filepath.Abs(o.Dir); err == nil {
+		o.Dir = d
+	}
+	return o
+}
+
 // scanPATH says whether Dir is on PATH and lists the other allmyram
 // commands in earlier entries.
 func scanPATH(o Options) (*bool, []Shadow) {
 	dir := filepath.Clean(o.Dir)
 	shadows := []Shadow{}
 	seen := map[string]bool{}
+	// Two entries can reach one command, through a symlinked directory;
+	// it is asked its version once.
+	versions := map[string]string{}
 	for _, e := range filepath.SplitList(o.PATH) {
 		if e == "" {
 			continue
@@ -196,7 +211,13 @@ func scanPATH(o Options) (*bool, []Shadow) {
 		if err != nil || !fi.Mode().IsRegular() || fi.Mode()&0o111 == 0 || sameFile(p, o.Self) {
 			continue
 		}
-		shadows = append(shadows, Shadow{Path: p, Version: o.Version(p)})
+		real := resolved(p)
+		v, ok := versions[real]
+		if !ok {
+			v = o.Version(p)
+			versions[real] = v
+		}
+		shadows = append(shadows, Shadow{Path: p, Version: v})
 	}
 	f := false
 	return &f, []Shadow{}

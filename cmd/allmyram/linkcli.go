@@ -100,9 +100,12 @@ func printLinkState(w io.Writer, s clilink.State) {
 	case "file":
 		fmt.Fprintf(w, "%s: a file that is not a link (%s)\n", s.Path, s.Installed.Version)
 	}
-	if s.Changed {
+	switch {
+	case s.Changed:
 		fmt.Fprintln(w, "linked it to this binary")
-	} else if s.LinksHere {
+	case s.LinksHere && s.Installed.Kind == "file":
+		fmt.Fprintln(w, "it is this binary, so it is installed already")
+	case s.LinksHere:
 		fmt.Fprintln(w, "it already links to this binary")
 	}
 	switch {
