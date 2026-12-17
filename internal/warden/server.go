@@ -345,6 +345,10 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		resp = s.healthcheck(ctx, *req.Healthcheck)
 	case req.Probe != nil:
 		resp = s.probe(ctx, *req.Probe)
+	case req.Artifacts != nil:
+		// Refused rather than left unanswered: an empty response would
+		// read as an archive of nothing.
+		resp = ArtifactsResponse{Error: "warden: the Artifacts operation is not supported by this warden"}
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	if err := json.NewEncoder(conn).Encode(resp); err != nil {
