@@ -119,7 +119,7 @@ func (w *Writer) File(name string, mode fs.FileMode, size int64, r io.Reader) er
 		w.Skip()
 		return nil
 	}
-	if size < 0 || w.summary.PlaintextBytes+size > w.limit {
+	if size < 0 || size > w.limit-w.summary.PlaintextBytes {
 		return ErrTooLarge
 	}
 	err := w.tw.WriteHeader(&tar.Header{

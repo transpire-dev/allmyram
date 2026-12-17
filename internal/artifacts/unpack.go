@@ -73,7 +73,10 @@ func unpackInto(src io.Reader, identity age.Identity, dir string, limit int64) (
 	}
 	defer root.Close()
 
-	tr := tar.NewReader(zr)
+	// Headers, directories and padding cost work but no content bytes, so
+	// the decompressed stream is capped too: twice the content limit plus
+	// 1 MiB, enough for any honest archive of that much content.
+	tr := tar.NewReader(&cappedReader{r: zr, left: 2*limit + 1<<20})
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -137,4 +140,22 @@ func writeFile(root *os.Root, name string, hdr *tar.Header, r io.Reader) error {
 		err = cerr
 	}
 	return err
+}
+
+// cappedReader fails with ErrTooLarge after left bytes.
+type cappedReader struct {
+	r    io.Reader
+	left int64
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, ErrTooLarge
+	}
+	if int64(len(p)) > c.left {
+		p = p[:c.left]
+	}
+	n, err := c.r.Read(p)
+	c.left -= int64(n)
+	return n, err
 }

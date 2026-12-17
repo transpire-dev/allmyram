@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -272,5 +273,24 @@ func TestParseIdentityRefusesNonEd25519(t *testing.T) {
 	}
 	if _, err := ParseIdentity(pemBytes(t, block)); err == nil {
 		t.Fatal("ParseIdentity accepted an ecdsa key")
+	}
+}
+
+// A size near MaxInt64 must not wrap the limit check and stream the rest
+// of the source into the archive.
+func TestWriterRefusesOverflowingSize(t *testing.T) {
+	k := newKey(t)
+	w, err := NewWriter(io.Discard, k.recipient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, w.File("one", 0o644, 1, strings.NewReader("x")))
+	src := strings.NewReader(strings.Repeat("y", 4096))
+	err = w.File("huge", 0o644, math.MaxInt64, src)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	if src.Len() != 4096 {
+		t.Fatalf("%d bytes of the source were read, want none", 4096-src.Len())
 	}
 }

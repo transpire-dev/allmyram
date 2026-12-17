@@ -138,3 +138,21 @@ func assertEmpty2(t *testing.T, dir, only string) {
 		t.Fatalf("%s holds %v, want only %s", dir, entries, only)
 	}
 }
+
+// Repeated directory headers carry no file content but cost CPU and
+// compress to almost nothing; the decompressed stream is bounded too.
+func TestUnpackBoundsHeaderOnlyArchives(t *testing.T) {
+	k := newKey(t)
+	data := rawArchive(t, k.recipient, func(tw *tar.Writer) {
+		for i := 0; i < 20000; i++ {
+			must(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeDir, Name: "a/", Mode: 0o755}))
+		}
+	})
+	parent := t.TempDir()
+	dst := filepath.Join(parent, "out")
+	_, err := unpack(bytes.NewReader(data), k.identity, dst, 10)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("err = %v, want ErrTooLarge", err)
+	}
+	assertEmpty(t, parent)
+}
