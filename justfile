@@ -356,10 +356,14 @@ app-previews:
 
 # Generates a disposable app/macos/Hoard.xcodeproj with xcodegen and runs HoardE2ETests (XCUITest) against fakeserve.
 [group('app')]
-[doc("Run XCUITest end-to-end tests against Hoard.app and fakeserve, (requires xcodegen).")]
+[doc("Run XCUITest end-to-end tests against Hoard.app and fakeserve, only in a VM: it refuses on a Mac that is not one (requires xcodegen).")]
 app-e2e *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
+    if [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null || echo 0) != 1 ]]; then
+        echo "app-e2e: XCUITest takes over the screen; run it only in a VM (GitHub's macOS runners, or a Tart VM). This Mac is not a VM." >&2
+        exit 1
+    fi
     mkdir -p build/e2e
     (cd app/macos/fakeserve && go build -o ../../../build/fakeserve .)
     bash app/macos/UITests/generate-scenario.sh build/e2e/scenario.json
