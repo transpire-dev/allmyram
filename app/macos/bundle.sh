@@ -9,7 +9,7 @@
 #
 #   app/macos/bundle.sh --binary PATH --id ID --version X.Y.Z --out DIR/Hoard.app
 #
-# An existing OUT is replaced. Usage errors exit 2.
+# An existing OUT is replaced, so it must end in .app. Usage errors exit 2.
 set -euo pipefail
 
 usage() {
@@ -18,7 +18,7 @@ usage: app/macos/bundle.sh --binary PATH --id ID --version X.Y.Z --out DIR/Hoard
   --binary   the built Hoard executable
   --id       CFBundleIdentifier, such as org.allmyram.hoard
   --version  CFBundleShortVersionString and CFBundleVersion
-  --out      the bundle to write; replaced if it exists
+  --out      the bundle to write, ending in .app; replaced if it exists
 USAGE
 }
 
@@ -40,6 +40,13 @@ while [[ $# -gt 0 ]]; do
 done
 if [[ -z $binary || -z $id || -z $version || -z $out ]]; then
   echo "bundle.sh: --binary, --id, --version and --out are all required" >&2
+  usage
+  exit 2
+fi
+# OUT is removed before it is written, so a mistyped one must not name a
+# directory that holds anything else.
+if [[ ${out%/} != *.app ]]; then
+  echo "bundle.sh: --out must end in .app, as it is replaced: $out" >&2
   usage
   exit 2
 fi
