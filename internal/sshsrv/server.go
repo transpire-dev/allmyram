@@ -39,6 +39,8 @@ type Session interface {
 	Stderr() io.Writer
 	// KeyID is the key ID of the client certificate that authenticated the session.
 	KeyID() string
+	// ClientKey is the client key the session's certificate certifies.
+	ClientKey() ssh.PublicKey
 	// Close closes the session's channel, so a Write blocked on a client
 	// that does not read returns an error once the client answers the close.
 	// The session ends; the exit status that follows is not delivered.
@@ -76,6 +78,10 @@ type Config struct {
 	// sink record a client delivers, once it is saved. It must not block.
 	// The built-in sink-record is offered only when it is set.
 	OnSinkRecord func(trust.SinkRecord)
+	// OnRevoked, if set, is called with the client keys each AddRevocations
+	// added, after the set is saved (or failed to save) and the server's
+	// lock is released. It must not call back into the server.
+	OnRevoked func(keys []ssh.PublicKey)
 	// Commands are the commands clients may run, besides the built-in
 	// trust-sync, renew-host-cert and sink-record.
 	Commands map[string]Handler
@@ -126,6 +132,7 @@ type Server struct {
 	hostCert        *ssh.Certificate
 	sinkRecord      *trust.SinkRecord
 	onSinkRecord    func(trust.SinkRecord)
+	onRevoked       func(keys []ssh.PublicKey)
 }
 
 // Built-in command names.
@@ -168,6 +175,7 @@ func NewServer(cfg Config) (*Server, error) {
 		hostCert:         cfg.HostCert,
 		sinkRecord:       cfg.SinkRecord,
 		onSinkRecord:     cfg.OnSinkRecord,
+		onRevoked:        cfg.OnRevoked,
 	}
 	for _, name := range cfg.OneAtATime {
 		s.oneAtATime[name] = true
@@ -352,11 +360,11 @@ func (s *Server) ServeConn(ctx context.Context, c net.Conn) {
 		if err != nil {
 			continue
 		}
-		go s.serveSession(ctx, ch, chReqs, lc, ext[keyIDExtension])
+		go s.serveSession(ctx, ch, chReqs, lc, ext[keyIDExtension], clientKey)
 	}
 }
 
-func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, lc *liveConn, keyID string) {
+func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *ssh.Request, lc *liveConn, keyID string, clientKey ssh.PublicKey) {
 	defer ch.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -387,13 +395,13 @@ func (s *Server) serveSession(ctx context.Context, ch ssh.Channel, reqs <-chan *
 				r.Reply(false, nil)
 			}
 		}()
-		status := s.runCommand(ctx, ch, payload.Command, lc, keyID)
+		status := s.runCommand(ctx, ch, payload.Command, lc, keyID, clientKey)
 		ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
 		return
 	}
 }
 
-func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine string, lc *liveConn, keyID string) uint32 {
+func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine string, lc *liveConn, keyID string, clientKey ssh.PublicKey) uint32 {
 	words, err := splitCommand(commandLine)
 	if err != nil {
 		fmt.Fprintf(ch.Stderr(), "bad command line: %v\n", err)
@@ -424,7 +432,7 @@ func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine str
 			return 1
 		}
 	}
-	sess := &session{args: words[1:], ch: ch, keyID: keyID}
+	sess := &session{args: words[1:], ch: ch, keyID: keyID, clientKey: clientKey}
 	if err := handler(ctx, sess); err != nil {
 		fmt.Fprintln(ch.Stderr(), err)
 		return 1
@@ -436,14 +444,17 @@ type session struct {
 	args  []string
 	ch    ssh.Channel
 	keyID string
+
+	clientKey ssh.PublicKey
 }
 
-func (s *session) Args() []string    { return s.args }
-func (s *session) Stdin() io.Reader  { return s.ch }
-func (s *session) Stdout() io.Writer { return s.ch }
-func (s *session) Stderr() io.Writer { return s.ch.Stderr() }
-func (s *session) KeyID() string     { return s.keyID }
-func (s *session) Close() error      { return s.ch.Close() }
+func (s *session) Args() []string           { return s.args }
+func (s *session) Stdin() io.Reader         { return s.ch }
+func (s *session) Stdout() io.Writer        { return s.ch }
+func (s *session) Stderr() io.Writer        { return s.ch.Stderr() }
+func (s *session) KeyID() string            { return s.keyID }
+func (s *session) ClientKey() ssh.PublicKey { return s.clientKey }
+func (s *session) Close() error             { return s.ch.Close() }
 
 // splitCommand splits a command line into words the way a POSIX shell would for
 // quoting only: single quotes are literal, double quotes honour \" and \\,

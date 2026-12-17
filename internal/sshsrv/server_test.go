@@ -195,6 +195,10 @@ func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Serv
 			_, err := fmt.Fprint(s.Stdout(), s.KeyID())
 			return err
 		},
+		"client-key": func(ctx context.Context, s Session) error {
+			_, err := fmt.Fprintf(s.Stdout(), "%s\n%s", ssh.FingerprintSHA256(s.ClientKey()), s.KeyID())
+			return err
+		},
 		"fail": func(ctx context.Context, s Session) error {
 			return fmt.Errorf("boom")
 		},
@@ -384,6 +388,18 @@ func TestClientCertAccepted(t *testing.T) {
 	out, _, _ = run(t, c, "who")
 	if want := ssh.FingerprintSHA256(key); out != want {
 		t.Errorf("KeyID = %q, want %q", out, want)
+	}
+}
+
+func TestHandlerSeesClientKey(t *testing.T) {
+	r := newRig(t)
+	auth, key := r.client()
+	c := r.mustConnect(auth)
+
+	out, _, status := run(t, c, "client-key")
+	want := ssh.FingerprintSHA256(key)
+	if status != 0 || out != want+"\n"+want {
+		t.Errorf("client-key: out=%q status=%d, want %q twice", out, status, want)
 	}
 }
 

@@ -130,14 +130,29 @@ func (s *Server) checkExpiry(every time.Duration, stop <-chan struct{}) {
 // the set if it grew, and closes open connections of the keys it adds. Either
 // every revocation verifies under the owner key or nothing changes.
 func (s *Server) AddRevocations(rs []trust.Revocation) (added int, err error) {
+	var fresh []trust.Revocation
+	added, fresh, err = s.addRevocationsLocked(rs)
+	if s.onRevoked != nil && len(fresh) > 0 {
+		keys := make([]ssh.PublicKey, len(fresh))
+		for i, rev := range fresh {
+			keys[i] = rev.Key
+		}
+		s.onRevoked(keys)
+	}
+	return added, err
+}
+
+// addRevocationsLocked merges rs under the server's lock and returns the
+// revocations that were new.
+func (s *Server) addRevocationsLocked(rs []trust.Revocation) (added int, fresh []trust.Revocation, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fresh, err := s.revoked.Merge(rs)
+	fresh, err = s.revoked.Merge(rs)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if len(fresh) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
 	// Close before saving: the revocation holds in memory even if the save
 	// fails.
@@ -151,9 +166,9 @@ func (s *Server) AddRevocations(rs []trust.Revocation) (added int, err error) {
 		}
 	}
 	if err := s.store.SaveRevocations(s.revoked); err != nil {
-		return len(fresh), fmt.Errorf("sshsrv: save revocations: %w", err)
+		return len(fresh), fresh, fmt.Errorf("sshsrv: save revocations: %w", err)
 	}
-	return len(fresh), nil
+	return len(fresh), fresh, nil
 }
 
 // RenewHostCert replaces the host certificate presented to new connections.
