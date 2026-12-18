@@ -852,3 +852,42 @@ func TestTreePathInATreeNamedWithATrailingSpace(t *testing.T) {
 		t.Errorf("TreePath = %q, %v; want arts", got, err)
 	}
 }
+
+// On a case-insensitive volume, a left-out path spelled in another case,
+// below the top level as well as in it, leaves out the tree's own
+// spelling.
+func TestTakeLeavesOutAPathSpelledInAnotherCase(t *testing.T) {
+	repo := newRepo(t)
+	other := filepath.Join(filepath.Dir(repo), strings.ToUpper(filepath.Base(repo)))
+	if _, err := os.Stat(other); err != nil {
+		t.Skipf("this volume is case-sensitive: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(repo, "arts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "arts/tracked.txt", "t\n")
+	runGit(t, repo, "add", "arts/tracked.txt")
+	runGit(t, repo, "commit", "-q", "-m", "arts")
+	writeFile(t, repo, "arts/untracked.txt", "u\n")
+	sha, err := Take(context.Background(), repo, "snap", filepath.Join(other, "ARTS"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"committed.txt", "modified.txt"}
+	if got := treeFiles(t, repo, sha); !reflect.DeepEqual(got, want) {
+		t.Errorf("snapshot holds %q, want %q", got, want)
+	}
+}
+
+// A ".." after a directory that does not exist cancels it, as the
+// filesystem would once it exists, and what that leads to is placed.
+func TestTreePathThroughADirectoryNotThere(t *testing.T) {
+	repo := newRepo(t)
+	if err := os.Mkdir(filepath.Join(repo, "arts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Dir(repo) + "/missing/../" + filepath.Base(repo) + "/arts"
+	if got, err := TreePath(context.Background(), repo, p); err != nil || got != "arts" {
+		t.Errorf("TreePath(%s) = %q, %v; want arts", p, got, err)
+	}
+}

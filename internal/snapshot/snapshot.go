@@ -130,9 +130,17 @@ func Take(ctx context.Context, repoDir, message string, leaveOut ...string) (str
 	// throwaway one, so nothing the user staged is lost. The pathspecs are
 	// literal, so a name like "a*" is that name alone,
 	// and from the top level, which repoDir may be below.
+	magic := "top,literal"
+	if len(leftOut) > 0 {
+		// On a case-insensitive volume, where git sets core.ignorecase, a
+		// path spelled in another case is the same path.
+		if out, _ := gitLine(ctx, repoDir, nil, "config", "--bool", "core.ignorecase"); out == "true" {
+			magic += ",icase"
+		}
+	}
 	add := []string{"add", "--all", "--"}
 	for _, rel := range leftOut {
-		add = append(add, ":(top,literal,exclude)"+rel)
+		add = append(add, ":("+magic+",exclude)"+rel)
 	}
 	if _, err := git(ctx, repoDir, env, nil, add...); err != nil {
 		return "", err
@@ -140,7 +148,7 @@ func Take(ctx context.Context, repoDir, message string, leaveOut ...string) (str
 	if len(leftOut) > 0 {
 		rm := []string{"rm", "--cached", "-r", "-q", "-f", "--sparse", "--ignore-unmatch", "--"}
 		for _, rel := range leftOut {
-			rm = append(rm, ":(top,literal)"+rel)
+			rm = append(rm, ":("+magic+")"+rel)
 		}
 		if _, err := git(ctx, repoDir, env, nil, rm...); err != nil {
 			return "", err
@@ -196,6 +204,13 @@ func TreePath(ctx context.Context, repoDir, path string) (string, error) {
 	real, rest, err := resolveExisting(path)
 	if err != nil {
 		return "", err
+	}
+	if rest != "" {
+		// A ".." in rest may have cancelled a directory that is not there,
+		// leading back to one that is: place the clean path again.
+		if real, rest, err = resolveExisting(filepath.Join(real, rest)); err != nil {
+			return "", err
+		}
 	}
 	// Inside the tree: the tree is real or one of its parents.
 	for dir := real; ; dir = filepath.Dir(dir) {
