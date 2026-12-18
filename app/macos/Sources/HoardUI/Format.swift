@@ -85,11 +85,13 @@ public enum Format {
         return base + "." + String(format: "%09d", t.nanoseconds) + " " + zone(clock.timeZone, at: whole)
     }
 
-    /// The zone's short name at that time: UTC, PST or PDT, GMT+1. UTC is
-    /// called UTC, though Foundation names it GMT.
+    /// The zone's short name at that time: PST or PDT, or where macOS has no
+    /// name for it, its offset: UTC, UTC+9. macOS writes those as GMT, GMT+9,
+    /// and, for some zones on some versions, GMT+0.
     static func zone(_ zone: TimeZone, at date: Date) -> String {
         let name = zone.abbreviation(for: date) ?? zone.identifier
-        return name == "GMT" ? "UTC" : name
+        if name == "GMT+0" { return "UTC" }
+        return name.hasPrefix("GMT") ? "UTC" + name.dropFirst(3) : name
     }
 
     /// A certificate's end: "29 days left, ends Jan 14 00:00", "ends in

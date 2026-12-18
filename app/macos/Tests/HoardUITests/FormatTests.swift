@@ -59,10 +59,14 @@ import Testing
         // Summer time where the time falls, not where now falls.
         #expect(Format.clock(at("2026-07-01T12:00:00Z"), la) == "Jul 1 05:00 PDT")
         let tokyo = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "Asia/Tokyo")!)
-        #expect(Format.clock(at("2026-12-15T14:02:00Z"), tokyo) == "23:02 GMT+9")
-        // A zone that is at UTC's offset but is not UTC keeps its own name.
-        let london = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "Europe/London")!)
-        #expect(Format.clock(at("2026-12-15T14:02:00Z"), london) == "14:02 GMT+0")
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), tokyo) == "23:02 UTC+9")
+        let delhi = ViewClock(now: clock.now, timeZone: TimeZone(identifier: "Asia/Kolkata")!)
+        #expect(Format.clock(at("2026-12-15T14:02:00Z"), delhi) == "19:32 UTC+5:30")
+        // macOS abbreviates these GMT, or London GMT+0 on some versions.
+        for name in ["UTC", "Etc/UTC", "Europe/London", "Atlantic/Reykjavik"] {
+            let there = ViewClock(now: clock.now, timeZone: TimeZone(identifier: name)!)
+            #expect(Format.clock(at("2026-12-15T14:02:00Z"), there) == "14:02 UTC")
+        }
     }
 
     @Test func fullTimesKeepEveryNanosecond() throws {

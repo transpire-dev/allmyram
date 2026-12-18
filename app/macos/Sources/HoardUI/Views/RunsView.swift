@@ -115,7 +115,7 @@ struct RunsTable: View {
             TableColumn("When") { r in
                 Text(r.when).monospacedDigit().help(r.when)
             }
-            // Wide enough at most for "2026-12-31 23:54 GMT+9".
+            // Wide enough at most for "2026-12-31 23:54 UTC+9".
             .width(118)
             TableColumn("Repo") { r in
                 Text(r.repo)
