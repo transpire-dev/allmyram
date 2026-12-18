@@ -155,5 +155,16 @@ fi
 prepare
 if [[ $mode == screenshots ]]; then mv "$stage/scenario.json" build/e2e/scenario.json; fi
 git add -f -- app/macos build
+touch "$stage/submitted"
 "$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos \
     --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" "$@"
+if [[ $mode == screenshots ]]; then
+    # A failed download is only a warning from allmyram run.
+    for shot in menu runs run-window hoard settings; do
+        for look in light dark; do
+            found=$(find "$fetched" -name "$shot-$look.png" -newer "$stage/submitted" 2>/dev/null)
+            [[ -n $found ]] || { echo "run-ui: $shot-$look.png did not come back" >&2; exit 1; }
+            echo "$found"
+        done
+    done
+fi
