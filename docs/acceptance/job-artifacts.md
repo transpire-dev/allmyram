@@ -189,8 +189,9 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
   config (`init` writes no `client.pub`; `ssh-keygen -y -f
   DIR/client` gives the authorized-key line `revoke` takes); a command from the
   owner's client to `alpha` lets the runner learn of it. The runner's
-  log should then say the run's artifacts were deleted, and the run's
-  record, read as root on the runner, say `gone: revoked`.
+  log should then say the run's artifacts were deleted; as root on the
+  runner, `RUN.age` should be in the store before the revocation and gone
+  after it, and the run's record should say `gone: revoked`.
 - **Expiry:** a job of about a second on `alpha` wrote one file, with
   `--artifacts-dir` read-only so the fetch failed; `run` said `fetch them
   until` an hour after the archive was stored (the one-hour least).
