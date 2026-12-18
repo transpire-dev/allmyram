@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/sshsrv"
 	"allmyram.org/internal/version"
@@ -31,6 +33,8 @@ const maxSubmitBytes = 1 << 20
 //	attach RUN [STDOUT_OFFSET STDERR_OFFSET]  output frames as JSON lines, then the final status
 //	status RUN                             the run's state as JSON
 //	cancel RUN                             stops the run
+//	artifacts RUN                          an ArtifactsHeader line, then, when available, exactly Bytes bytes of the encrypted archive
+//	artifacts-done RUN                     confirms a fetch: the archive is deleted
 //	git-receive-pack REPO                  receives a snapshot into the repo keyed REPO
 func (r *Runner) Commands() map[string]sshsrv.Handler {
 	return map[string]sshsrv.Handler{
@@ -38,6 +42,8 @@ func (r *Runner) Commands() map[string]sshsrv.Handler {
 		"attach":           r.cmdAttach,
 		"status":           r.cmdStatus,
 		"cancel":           r.cmdCancel,
+		"artifacts":        r.cmdArtifacts,
+		"artifacts-done":   r.cmdArtifactsDone,
 		"git-receive-pack": r.cmdReceivePack,
 	}
 }
@@ -84,6 +90,9 @@ type statusLine struct {
 	// one that has ended. It is absent for a run nothing was measured for, as
 	// one an older runner finished, or one this runner has not yet sampled.
 	Usage *RunUsage `json:"usage,omitempty"`
+	// Artifacts is what became of the run's artifacts, for the session of
+	// the laptop that submitted it alone.
+	Artifacts *ArtifactsResult `json:"artifacts,omitempty"`
 }
 
 func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
@@ -99,11 +108,29 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 		// A run still going has no record of its use yet: show the figures so far.
 		usage = r.usage.report(rec.RunID)
 	}
-	return json.NewEncoder(s.Stdout()).Encode(statusLine{
+	line := statusLine{
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
 		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: usage,
-	})
+	}
+	if ownsRun(rec, s) {
+		line.Artifacts = rec.Artifacts
+	}
+	return json.NewEncoder(s.Stdout()).Encode(line)
+}
+
+// ownsRun reports whether the session's client key submitted the run.
+func ownsRun(rec Record, s sshsrv.Session) bool {
+	k := s.ClientKey()
+	return rec.ClientKeyID != "" && k != nil && rec.ClientKeyID == ssh.FingerprintSHA256(k)
+}
+
+// artifactsToCome reports whether the run may yet record what became of its
+// artifacts: it holds a key to archive them to, it is going or its ending
+// is under way, and that has not settled them yet.
+func artifactsToCome(rec Record) bool {
+	return rec.ClientKey != "" && rec.Reason != "StartFailed" && rec.Artifacts == nil &&
+		(active(rec.State) || rec.TeardownPending)
 }
 
 func (r *Runner) cmdCancel(ctx context.Context, s sshsrv.Session) error {
@@ -114,6 +141,129 @@ func (r *Runner) cmdCancel(ctx context.Context, s sshsrv.Session) error {
 		return err
 	}
 	r.log.Info("cancelled", "client", s.KeyID(), "run_id", s.Args()[0])
+	return nil
+}
+
+// cmdArtifacts serves a run's artifacts archive to the laptop that submitted
+// the run: an ArtifactsHeader line, then, when it is available, exactly
+// Bytes bytes of ciphertext. Any other key gets the header of a run with
+// none, so the answer tells it nothing. Only an archive the record says is
+// available is served: a file in the store with no recorded success is
+// never read.
+func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
+	if len(s.Args()) != 1 {
+		return errors.New("usage: artifacts RUN")
+	}
+	rec, err := r.getRun(s.Args()[0])
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(s.Stdout())
+	if !ownsRun(rec, s) {
+		return enc.Encode(ArtifactsHeader{})
+	}
+	if !rec.Artifacts.Available() {
+		return enc.Encode(artifactsHeader(rec))
+	}
+	f, err := os.Open(r.artifactPath(rec.RunID))
+	if errors.Is(err, fs.ErrNotExist) {
+		return enc.Encode(artifactsHeader(r.artifactsMissing(rec.RunID)))
+	}
+	var fi os.FileInfo
+	if err == nil {
+		defer f.Close()
+		fi, err = f.Stat()
+	}
+	if err != nil {
+		r.log.Error("open the run's artifacts archive", "run_id", rec.RunID, "err", err)
+		return fmt.Errorf("could not read run %s's artifacts (details in the runner's log)", rec.RunID)
+	}
+	a := rec.Artifacts
+	h := ArtifactsHeader{Available: true, Bytes: fi.Size(), Files: a.Files, Skipped: a.Skipped, Expires: a.Expires}
+	if err := enc.Encode(h); err != nil {
+		return err
+	}
+	// A file removed meanwhile (on expiry, say) is still read whole
+	// through f.
+	if _, err := io.CopyN(s.Stdout(), f, h.Bytes); err != nil {
+		r.log.Error("send the run's artifacts", "client", s.KeyID(), "run_id", rec.RunID, "err", err)
+		return fmt.Errorf("could not send run %s's artifacts (details in the runner's log)", rec.RunID)
+	}
+	r.log.Info("artifacts sent", "client", s.KeyID(), "run_id", rec.RunID, "bytes", h.Bytes)
+	return nil
+}
+
+// artifactsHeader is the header of a fetch of a run whose archive is not
+// available: why, or that it is still to come.
+func artifactsHeader(rec Record) ArtifactsHeader {
+	if a := rec.Artifacts; a != nil {
+		if a.Gone != "" {
+			return ArtifactsHeader{Gone: a.Gone, GoneAt: a.GoneAt}
+		}
+		return ArtifactsHeader{NotKept: a.NotKept, Skipped: a.Skipped}
+	}
+	return ArtifactsHeader{Pending: artifactsToCome(rec)}
+}
+
+// artifactsMissing records that the run's archive, which its record says is
+// available, is not in the store, and returns the record as it then stands.
+func (r *Runner) artifactsMissing(runID string) Record {
+	var rec Record
+	_, err := r.update(runID, func(cur *Record) bool {
+		defer func() { rec = *cur }()
+		if !cur.Artifacts.Available() {
+			return false
+		}
+		a := *cur.Artifacts
+		a.Gone, a.GoneAt = GoneMissing, time.Now().UTC()
+		cur.Artifacts = &a
+		return true
+	})
+	r.log.Error("the run's artifacts archive missing from the store", "run_id", runID)
+	if err != nil {
+		r.log.Error("record the run's artifacts missing", "run_id", runID, "err", err)
+		rec.Artifacts = &ArtifactsResult{Gone: GoneMissing, GoneAt: time.Now().UTC()}
+	}
+	return rec
+}
+
+// cmdArtifactsDone confirms a fetch by the laptop that submitted the run:
+// the record says the archive was fetched, and then it is deleted. From
+// anyone else, or for a run with no archive available, it changes nothing,
+// and succeeds all the same.
+func (r *Runner) cmdArtifactsDone(ctx context.Context, s sshsrv.Session) error {
+	if len(s.Args()) != 1 {
+		return errors.New("usage: artifacts-done RUN")
+	}
+	rec, err := r.getRun(s.Args()[0])
+	if err != nil {
+		return err
+	}
+	if !ownsRun(rec, s) {
+		return nil
+	}
+	// The record is written first: a file it no longer calls available is
+	// never served, and one left behind is removed with the orphans.
+	fetched, err := r.update(rec.RunID, func(cur *Record) bool {
+		if !cur.Artifacts.Available() {
+			return false
+		}
+		a := *cur.Artifacts
+		a.Gone, a.GoneAt = GoneFetched, time.Now().UTC()
+		cur.Artifacts = &a
+		return true
+	})
+	if err != nil {
+		r.log.Error("record the run's artifacts fetched", "run_id", rec.RunID, "err", err)
+		return fmt.Errorf("could not record that run %s's artifacts were fetched (details in the runner's log)", rec.RunID)
+	}
+	if !fetched {
+		return nil
+	}
+	if err := os.Remove(r.artifactPath(rec.RunID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.log.Error("remove the run's fetched artifacts", "run_id", rec.RunID, "err", err)
+	}
+	r.log.Info("artifacts fetched", "client", s.KeyID(), "run_id", rec.RunID)
 	return nil
 }
 
@@ -135,6 +285,25 @@ type finalLine struct {
 	PadsPending bool        `json:"pads_pending,omitempty"`
 	// Usage is what the run used, as in statusLine.
 	Usage *RunUsage `json:"usage,omitempty"`
+	// Artifacts is what became of the run's artifacts, for the session of
+	// the laptop that submitted it alone. ArtifactsPending reports that
+	// they were not settled within artifactsWait, so Artifacts is missing.
+	Artifacts        *ArtifactsResult `json:"artifacts,omitempty"`
+	ArtifactsPending bool             `json:"artifacts_pending,omitempty"`
+}
+
+// ArtifactsHeader is the first line of `artifacts`. To anyone but the
+// submitter, and for a run with no artifacts, it is exactly {"available":false}.
+type ArtifactsHeader struct {
+	Available bool      `json:"available"`
+	Bytes     int64     `json:"bytes,omitempty"`
+	Files     int       `json:"files,omitempty"`
+	Skipped   int       `json:"skipped,omitempty"`
+	Expires   time.Time `json:"expires,omitzero"`
+	Pending   bool      `json:"pending,omitempty"` // the run's teardown, and so its archive, is not done yet
+	NotKept   string    `json:"not_kept,omitempty"`
+	Gone      string    `json:"gone,omitempty"`
+	GoneAt    time.Time `json:"gone_at,omitzero"`
 }
 
 // defaultPadResultWait is how long attach waits for a run's pads to be
@@ -156,17 +325,36 @@ func publishesPads(rec Record) bool {
 	return false
 }
 
-// waitForPadResults returns the run's record once its pads are published, or
-// as it stands after padResultWait.
-func (r *Runner) waitForPadResults(ctx context.Context, rec Record) (Record, error) {
-	if active(rec.State) || !rec.TeardownPending || !publishesPads(rec) {
+// waitForTeardownResults returns the run's record once what its teardown
+// settles for the session has been recorded: its pads' results, waited for
+// up to padResultWait, and, for the laptop that submitted it, its
+// artifacts, waited for up to artifactsWait. After the longer of the two
+// it returns the record as it stands. A run that is not native is archived
+// only once its Stop has worked, so once a Stop has failed its artifacts
+// are not waited for.
+func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner bool) (Record, error) {
+	awaitsArchive := func(rec Record) bool {
+		_, stopFailed := r.stopFailed.Load(rec.RunID)
+		return owner && artifactsToCome(rec) && !stopFailed
+	}
+	awaited := func(rec Record) bool {
+		return rec.TeardownPending && (publishesPads(rec) || awaitsArchive(rec))
+	}
+	if active(rec.State) || !awaited(rec) {
 		return rec, nil
 	}
-	deadline := time.NewTimer(r.padResultWait)
+	var wait time.Duration
+	if publishesPads(rec) {
+		wait = r.padResultWait
+	}
+	if awaitsArchive(rec) {
+		wait = max(wait, r.artifactsWait)
+	}
+	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
-	for rec.TeardownPending {
+	for awaited(rec) {
 		select {
 		case <-ctx.Done():
 			return rec, ctx.Err()
@@ -258,14 +446,19 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 	if rec, err = r.getRun(runID); err != nil {
 		return err
 	}
-	if rec, err = r.waitForPadResults(ctx, rec); err != nil {
+	owner := ownsRun(rec, s)
+	if rec, err = r.waitForTeardownResults(ctx, rec, owner); err != nil {
 		return err
 	}
-	return json.NewEncoder(s.Stdout()).Encode(finalLine{
+	line := finalLine{
 		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail,
 		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete,
 		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec), Usage: rec.Usage,
-	})
+	}
+	if owner {
+		line.Artifacts, line.ArtifactsPending = rec.Artifacts, artifactsToCome(rec)
+	}
+	return json.NewEncoder(s.Stdout()).Encode(line)
 }
 
 // outputMayGrow reports whether a run's log may still grow, so attach keeps
@@ -278,11 +471,18 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 // failing, attach reads on for outputWait after the outcome and then gives
 // up, saying the output may be incomplete.
 func (r *Runner) outputMayGrow(rec Record) (more, mayBeIncomplete bool) {
+	native, archiving := r.archiving.Load(rec.RunID)
 	switch {
 	case active(rec.State):
 		return true, false
 	case !rec.TeardownPending || ownExit(rec):
 		return false, false
+	case archiving:
+		// A run's artifacts are archived once its sandbox is stopped, so
+		// its output is all written; a native guest's, before its Stop,
+		// while its job is being stopped, so it reads on until the archive
+		// is done (within artifactsTimeout).
+		return native.(bool), false
 	case time.Since(rec.Finished) < r.outputWait:
 		return true, false
 	default:

@@ -78,6 +78,15 @@ type Runner struct {
 	logPathWait time.Duration
 	// artifactsTimeout bounds one Artifacts call.
 	artifactsTimeout time.Duration
+	// artifactsWait bounds how long attach waits, after a run's output,
+	// for what became of its artifacts.
+	artifactsWait time.Duration
+	// archiving holds the IDs of runs whose artifacts are being archived,
+	// each with whether the run is native (see keepArtifacts).
+	archiving sync.Map
+	// stopFailed holds the IDs of runs whose last Stop failed, so attach
+	// does not wait for an archive that comes only after a Stop that works.
+	stopFailed sync.Map
 
 	egressReady atomic.Bool
 
@@ -215,6 +224,7 @@ func New(cfg Config, b Backend) *Runner {
 		padResultWait:    defaultPadResultWait,
 		logPathWait:      defaultLogPathWait,
 		artifactsTimeout: defaultArtifactsTimeout,
+		artifactsWait:    defaultArtifactsWait,
 		pods:             map[netip.Addr]string{},
 		ctls:             map[string]*runCtl{},
 		ctx:              ctx,
@@ -1201,8 +1211,10 @@ func (r *Runner) endStep(e *ending) error {
 		use, err := r.stopSandbox(e)
 		r.usage.stopped(e.runID, use) // a failed Stop may still have read the usage
 		if err != nil {
+			r.stopFailed.Store(e.runID, struct{}{})
 			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
 		}
+		r.stopFailed.Delete(e.runID)
 		e.stopped = true
 	}
 	// Retried on every attempt until done: the staged directory it needs
@@ -1619,16 +1631,18 @@ func exitReason(st warden.StatusResponse) string {
 const StillStopping = "the runner keeps trying"
 
 // Cancel stops a run and waits (up to stopWait) for it to be stopped.
-// Cancelling a run that has already ended does nothing. If the sandbox cannot
-// be stopped yet, Cancel says so, with StillStopping, and the runner keeps
-// trying.
+// Cancelling a run that has already ended does nothing. A run whose job is
+// stopped and whose artifacts are being archived counts as stopped: the
+// archive, bounded by artifactsTimeout, is all that is left. If the sandbox
+// cannot be stopped yet, Cancel says so, with StillStopping, and the runner
+// keeps trying.
 func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	rec, err := r.getRun(runID)
 	if err != nil {
 		return err
 	}
 	if !active(rec.State) {
-		if rec.TeardownPending {
+		if rec.TeardownPending && !r.isArchiving(runID) {
 			return fmt.Errorf("run %s has ended (%s), but its sandbox is not stopped yet; %s (details in the runner's log)", runID, rec.Reason, StillStopping)
 		}
 		return nil
@@ -1665,10 +1679,16 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	if rec, err = r.getRun(runID); err != nil {
 		return err
 	}
-	if active(rec.State) || rec.TeardownPending {
+	if active(rec.State) || (rec.TeardownPending && !r.isArchiving(runID)) {
 		return fmt.Errorf("run %s is not stopped yet: the warden could not stop it, and %s (details in the runner's log)", runID, StillStopping)
 	}
 	return nil
+}
+
+// isArchiving reports whether the run's artifacts are being archived.
+func (r *Runner) isArchiving(runID string) bool {
+	_, ok := r.archiving.Load(runID)
+	return ok
 }
 
 // getRun returns a run's record, with errors fit for a client.

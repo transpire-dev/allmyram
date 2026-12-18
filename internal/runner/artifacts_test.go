@@ -1071,3 +1071,382 @@ func TestReconcileArchiveEndsWithItsContext(t *testing.T) {
 		t.Errorf("log does not say the ending was left for the next start:\n%s", logs)
 	}
 }
+
+// fetch runs `artifacts RUN` over client and returns its header line and
+// the bytes that follow it.
+func (s *sshRig) fetch(client *ssh.Client, runID string) (header string, body string) {
+	s.t.Helper()
+	out, stderr, status := s.runOn(client, "artifacts "+runID, "")
+	if status != 0 {
+		s.t.Fatalf("artifacts %s: status %d stderr %q", runID, status, stderr)
+	}
+	header, body, ok := strings.Cut(out, "\n")
+	if !ok {
+		s.t.Fatalf("artifacts %s: no header line in %q", runID, out)
+	}
+	return header, body
+}
+
+// fields decodes a JSON object into its fields, raw.
+func fields(t *testing.T, line string) map[string]json.RawMessage {
+	t.Helper()
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(line), &m); err != nil {
+		t.Fatalf("%q: %v", line, err)
+	}
+	return m
+}
+
+// lastLine is the last line of out: attach's final line.
+func lastLine(out string) string {
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	return lines[len(lines)-1]
+}
+
+// holdArtifacts makes the fake's archiving calls wait until the returned
+// release is called (or their context ends); entered gets a value as each
+// begins. Release is also called at the test's end.
+func holdArtifacts(t *testing.T, f *fakeBackend) (entered <-chan string, release func()) {
+	t.Helper()
+	in, hold := make(chan string, 8), make(chan struct{})
+	release = sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	f.mu.Lock()
+	f.onArtifacts = func(ctx context.Context, r warden.ArtifactsRequest) error {
+		if r.Discard {
+			return nil
+		}
+		in <- r.RunID
+		select {
+		case <-hold:
+		case <-ctx.Done():
+		}
+		return nil
+	}
+	f.mu.Unlock()
+	return in, release
+}
+
+// submitArtifactsRun submits a run with the client key pub whose job
+// writes files, and ends it, without waiting for its teardown.
+func (g *testRig) submitArtifactsRun(pub ssh.PublicKey, files map[string]string) string {
+	g.t.Helper()
+	repo, snap := g.seed(map[string]string{"a.txt": strconv.FormatInt(time.Now().UnixNano(), 10)})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	g.backend.setArtifacts(id, files)
+	g.backend.setStatus(id, exitedOK)
+	return id
+}
+
+func TestFetchServesSubmitter(t *testing.T) {
+	s := newSSHRig(t)
+	id, rec := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
+	want, err := os.ReadFile(s.r.artifactPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	header, body := s.fetch(s.client, id)
+	var h ArtifactsHeader
+	if err := json.Unmarshal([]byte(header), &h); err != nil {
+		t.Fatalf("header %q: %v", header, err)
+	}
+	if !h.Available || h.Bytes != int64(len(want)) || h.Files != 1 || !h.Expires.Equal(rec.Artifacts.Expires) || h.Pending || h.Gone != "" || h.NotKept != "" {
+		t.Errorf("header %+v, want available, %d bytes, 1 file, expiring %v", h, len(want), rec.Artifacts.Expires)
+	}
+	if body != string(want) {
+		t.Errorf("served %d bytes, want the archive's %d, equal", len(body), len(want))
+	}
+
+	before := time.Now().UTC()
+	if out, stderr, status := s.run("artifacts-done "+id, ""); status != 0 || out != "" {
+		t.Fatalf("artifacts-done: status %d stdout %q stderr %q", status, out, stderr)
+	}
+	if _, err := os.Stat(s.r.artifactPath(id)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("archive after artifacts-done: %v, want it gone", err)
+	}
+	a := s.record(id).Artifacts
+	if a == nil || a.Gone != GoneFetched || a.GoneAt.Before(before) || a.GoneAt.After(time.Now()) || a.GoneAt.Location() != time.UTC {
+		t.Errorf("artifacts after artifacts-done %+v, want gone %q at about now, UTC", a, GoneFetched)
+	}
+
+	header, body = s.fetch(s.client, id)
+	got := fields(t, header)
+	if len(got) != 3 || string(got["available"]) != "false" || string(got["gone"]) != `"fetched"` || got["gone_at"] == nil || body != "" {
+		t.Errorf("fetch after artifacts-done: %s then %d bytes, want exactly available false, gone fetched and gone_at", header, len(body))
+	}
+	var again ArtifactsHeader
+	if err := json.Unmarshal([]byte(header), &again); err != nil || !again.GoneAt.Equal(a.GoneAt) {
+		t.Errorf("gone_at in %s, want %v", header, a.GoneAt)
+	}
+	// A second confirmation changes nothing.
+	if _, stderr, status := s.run("artifacts-done "+id, ""); status != 0 {
+		t.Fatalf("second artifacts-done: status %d stderr %q", status, stderr)
+	}
+	if b := s.record(id).Artifacts; b == nil || *b != *a {
+		t.Errorf("artifacts after a second artifacts-done %+v, want %+v", b, a)
+	}
+}
+
+func TestOtherKeySeesNoArtifacts(t *testing.T) {
+	s := newSSHRig(t)
+	other, _ := s.dial()
+	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
+	none, _ := s.artifactsRun(s.clientKey, nil, exitedOK)
+
+	ownNone, _, _ := s.runOn(s.client, "artifacts "+none, "")
+	if ownNone != `{"available":false}`+"\n" {
+		t.Fatalf("the submitter's fetch of a run with no artifacts: %q", ownNone)
+	}
+	if got, stderr, status := s.runOn(other, "artifacts "+id, ""); got != ownNone || status != 0 {
+		t.Errorf("another key's fetch: %q (status %d, stderr %q), want exactly %q", got, status, stderr, ownNone)
+	}
+
+	for _, command := range []string{"attach " + id, "status " + id} {
+		out, stderr, status := s.runOn(other, command, "")
+		if status != 0 {
+			t.Fatalf("%s as another key: status %d stderr %q", command, status, stderr)
+		}
+		got := fields(t, lastLine(out))
+		if _, ok := got["artifacts"]; ok {
+			t.Errorf("%s as another key shows artifacts: %s", command, lastLine(out))
+		}
+		if _, ok := got["artifacts_pending"]; ok {
+			t.Errorf("%s as another key shows artifacts_pending: %s", command, lastLine(out))
+		}
+		// The submitter sees them.
+		out, _, _ = s.run(command, "")
+		var own struct {
+			Artifacts *ArtifactsResult `json:"artifacts"`
+		}
+		if err := json.Unmarshal([]byte(lastLine(out)), &own); err != nil || own.Artifacts == nil || own.Artifacts.Files != 1 {
+			t.Errorf("%s as the submitter: %s, want its artifacts", command, lastLine(out))
+		}
+	}
+
+	if _, stderr, status := s.runOn(other, "artifacts-done "+id, ""); status != 0 {
+		t.Fatalf("artifacts-done as another key: status %d stderr %q", status, stderr)
+	}
+	if _, err := os.Stat(s.r.artifactPath(id)); err != nil {
+		t.Errorf("archive after another key's artifacts-done: %v", err)
+	}
+	if a := s.record(id).Artifacts; !a.Available() {
+		t.Errorf("artifacts after another key's artifacts-done %+v, want still available", a)
+	}
+}
+
+func TestFetchPendingWhileTearingDown(t *testing.T) {
+	s := newSSHRig(t)
+	other, _ := s.dial()
+	entered, release := holdArtifacts(t, s.backend)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: s.clientKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// While the run is going, its artifacts are still to come.
+	if header, _ := s.fetch(s.client, id); header != `{"available":false,"pending":true}` {
+		t.Errorf("fetch of a running run: %s", header)
+	}
+	s.backend.setArtifacts(id, map[string]string{"out.txt": "hello\n"})
+	s.backend.setStatus(id, exitedOK)
+	<-entered
+	if header, _ := s.fetch(s.client, id); header != `{"available":false,"pending":true}` {
+		t.Errorf("fetch while the archive is made: %s", header)
+	}
+	if header, _ := s.fetch(other, id); header != `{"available":false}` {
+		t.Errorf("another key's fetch while the archive is made: %s", header)
+	}
+	release()
+	s.waitFor(id, tornDown)
+	var h ArtifactsHeader
+	if header, _ := s.fetch(s.client, id); json.Unmarshal([]byte(header), &h) != nil || !h.Available || h.Pending {
+		t.Errorf("fetch once the run is torn down: %s", header)
+	}
+}
+
+func TestAttachWaitsForArtifacts(t *testing.T) {
+	s := newSSHRig(t)
+	other, _ := s.dial()
+	entered, release := holdArtifacts(t, s.backend)
+	id := s.submitArtifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"})
+	<-entered
+
+	// Another key's attach doesn't wait for artifacts it can't have.
+	out, stderr, status := s.runOn(other, "attach "+id, "")
+	if status != 0 {
+		t.Fatalf("attach as another key: status %d stderr %q", status, stderr)
+	}
+	if got := fields(t, lastLine(out)); got["artifacts"] != nil || got["artifacts_pending"] != nil {
+		t.Errorf("another key's final line %s", lastLine(out))
+	}
+
+	type result struct {
+		out    string
+		status int
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, _, status := s.run("attach "+id, "")
+		done <- result{out, status}
+	}()
+	select {
+	case r := <-done:
+		t.Fatalf("the submitter's attach ended while the archive was being made: %q", r.out)
+	case <-time.After(200 * time.Millisecond):
+	}
+	release()
+	r := <-done
+	var final finalLine
+	if err := json.Unmarshal([]byte(lastLine(r.out)), &final); err != nil || r.status != 0 {
+		t.Fatalf("attach: status %d, %q: %v", r.status, r.out, err)
+	}
+	if final.Artifacts == nil || final.Artifacts.Files != 1 || final.ArtifactsPending || final.OutputMayBeIncomplete {
+		t.Errorf("final line %s, want 1 file, not pending, output complete", lastLine(r.out))
+	}
+
+	// One whose archive takes longer than artifactsWait says so.
+	s.r.artifactsWait = 100 * time.Millisecond
+	entered, release = holdArtifacts(t, s.backend)
+	id = s.submitArtifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"})
+	<-entered
+	out, stderr, status = s.run("attach "+id, "")
+	if status != 0 {
+		t.Fatalf("attach: status %d stderr %q", status, stderr)
+	}
+	got := fields(t, lastLine(out))
+	if string(got["artifacts_pending"]) != "true" || got["artifacts"] != nil {
+		t.Errorf("final line %s, want artifacts_pending and no artifacts", lastLine(out))
+	}
+	release()
+	s.waitFor(id, tornDown)
+}
+
+func TestFetchNotKept(t *testing.T) {
+	s := newSSHRig(t)
+	other, _ := s.dial()
+	s.backend.artifactsNotKept = artifacts.NotKeptTooLarge
+	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
+	want, err := json.Marshal(map[string]any{"available": false, "not_kept": artifacts.NotKeptTooLarge})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header, body := s.fetch(s.client, id); header != string(want) || body != "" {
+		t.Errorf("fetch: %s then %d bytes, want %s alone", header, len(body), want)
+	}
+	if header, _ := s.fetch(other, id); header != `{"available":false}` {
+		t.Errorf("another key's fetch: %s", header)
+	}
+}
+
+func TestFetchUnknownRun(t *testing.T) {
+	s := newSSHRig(t)
+	const unknown = "r-0000000000000009"
+	for _, command := range []string{"artifacts", "artifacts-done"} {
+		_, wantErr, wantStatus := s.run("status "+unknown, "")
+		out, stderr, status := s.run(command+" "+unknown, "")
+		if status != wantStatus || stderr != wantErr || out != "" || !strings.Contains(stderr, "no run "+unknown) {
+			t.Errorf("%s of an unknown run: status %d stdout %q stderr %q, want status's %d %q", command, status, out, stderr, wantStatus, wantErr)
+		}
+		if _, stderr, status := s.run(command+" ../x", ""); status != 1 || !strings.Contains(stderr, "is not a run ID") {
+			t.Errorf("%s ../x: status %d stderr %q", command, status, stderr)
+		}
+		if _, stderr, status := s.run(command, ""); status != 1 || !strings.Contains(stderr, "usage: "+command+" RUN") {
+			t.Errorf("%s with no run: status %d stderr %q", command, status, stderr)
+		}
+	}
+}
+
+func TestFetchMissingArchive(t *testing.T) {
+	s := newSSHRig(t)
+	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
+	if err := os.Remove(s.r.artifactPath(id)); err != nil {
+		t.Fatal(err)
+	}
+	header, body := s.fetch(s.client, id)
+	got := fields(t, header)
+	if string(got["available"]) != "false" || string(got["gone"]) != `"missing"` || got["gone_at"] == nil || body != "" {
+		t.Errorf("fetch of a missing archive: %s then %d bytes", header, len(body))
+	}
+	if a := s.record(id).Artifacts; a == nil || a.Gone != GoneMissing || a.GoneAt.IsZero() {
+		t.Errorf("artifacts %+v, want gone missing", a)
+	}
+	if !strings.Contains(s.logs.String(), "archive missing") || !strings.Contains(s.logs.String(), id) {
+		t.Errorf("no log of the missing archive in %q", s.logs.String())
+	}
+}
+
+func TestCancelWhileArchivingSucceeds(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.stopWait = 100 * time.Millisecond
+	s.r.outputWait = 100 * time.Millisecond
+	s.r.artifactsWait = 300 * time.Millisecond
+	entered, release := holdArtifacts(t, s.backend)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: s.clientKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.backend.setArtifacts(id, map[string]string{"out.txt": "hello\n"})
+	// The job is stopped and its artifacts are being archived when the
+	// cancel's wait runs out: the cancel has done its work.
+	if err := s.r.Cancel(context.Background(), id); err != nil {
+		t.Errorf("Cancel while the artifacts are archived: %v", err)
+	}
+	<-entered
+	if err := s.r.Cancel(context.Background(), id); err != nil {
+		t.Errorf("a second Cancel while the artifacts are archived: %v", err)
+	}
+	// Its output is complete once its sandbox is stopped, however long the
+	// archive takes.
+	time.Sleep(s.r.outputWait)
+	out, stderr, status := s.run("attach "+id, "")
+	if status != 0 {
+		t.Fatalf("attach: status %d stderr %q", status, stderr)
+	}
+	if got := fields(t, lastLine(out)); got["output_may_be_incomplete"] != nil || string(got["artifacts_pending"]) != "true" {
+		t.Errorf("final line %s, want the output complete and the artifacts pending", lastLine(out))
+	}
+	release()
+	s.waitFor(id, tornDown)
+}
+
+func TestDefaultArtifactsWaitCoversArchiving(t *testing.T) {
+	if defaultArtifactsWait < defaultArtifactsTimeout+defaultPadResultWait {
+		t.Errorf("defaultArtifactsWait %v is shorter than one Artifacts call (%v) and the pads after it (%v)", defaultArtifactsWait, defaultArtifactsTimeout, defaultPadResultWait)
+	}
+	if r := New(Config{ArtifactsRoot: t.TempDir()}, &fakeBackend{}); r.artifactsWait != defaultArtifactsWait {
+		t.Errorf("artifactsWait %v, want %v", r.artifactsWait, defaultArtifactsWait)
+	}
+}
+
+// A Stop that keeps failing holds back the archive of a run that is not
+// native, so attach gives up on its artifacts as it does on its output.
+func TestAttachDoesNotWaitForArtifactsBehindAFailingStop(t *testing.T) {
+	s := newSSHRig(t)
+	s.r.outputWait = 100 * time.Millisecond
+	s.backend.setStopErr(errors.New("warden: dial unix: connection refused"))
+	id := s.submitArtifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"})
+	s.waitFor(id, finished)
+	type result struct {
+		out    string
+		status int
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, _, status := s.run("attach "+id, "")
+		done <- result{out, status}
+	}()
+	select {
+	case r := <-done:
+		got := fields(t, lastLine(r.out))
+		if r.status != 0 || string(got["artifacts_pending"]) != "true" || got["artifacts"] != nil {
+			t.Errorf("attach: status %d final line %s, want artifacts pending", r.status, lastLine(r.out))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited for artifacts behind a Stop that keeps failing")
+	}
+}

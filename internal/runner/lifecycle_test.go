@@ -2402,7 +2402,7 @@ func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := g.r.waitForPadResults(ctx, rec)
+		_, err := g.r.waitForTeardownResults(ctx, rec, false)
 		done <- err
 	}()
 	time.Sleep(3 * g.r.poll)
@@ -2410,7 +2410,7 @@ func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
-			t.Errorf("waitForPadResults err %v, want context.Canceled", err)
+			t.Errorf("waitForTeardownResults err %v, want context.Canceled", err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the pad wait outlived the client")

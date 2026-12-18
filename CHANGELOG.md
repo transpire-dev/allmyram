@@ -112,6 +112,15 @@ number means anything else.
   least an hour and at most a week; or why none were kept: over 1 GiB,
   lost with the sandbox or a restart, or a failure whose details are only
   in the runner's log. No artifact failure changes the job's result.
+- **The runner serves a run's artifacts to the laptop that submitted it,
+  and to no other**, through two new SSH commands: `artifacts RUN` sends
+  the encrypted archive, and `artifacts-done RUN` confirms the fetch, after
+  which the runner deletes it. Any other laptop's request is answered as
+  for a run with none. `status` and `attach`'s final line show that laptop
+  what became of the artifacts, and `attach` waits for the archive to be
+  made, up to ten and a half minutes, before it says they are still to
+  come. A cancel no longer reports a run whose job is stopped and whose
+  artifacts are being archived as still stopping.
 
 ### The sink
 

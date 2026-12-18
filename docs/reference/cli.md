@@ -255,7 +255,8 @@ A runner whose disk is nearly full refuses a new run: `allmyram: runner "smaug":
 `git-ssh` exits with the remote command's status, or 255, as ssh does. The
 other commands exit 0 on success, 1 when the operation failed, and 2 on a
 usage error. `cancel` exits 1 when the run has ended but its sandbox isn't
-stopped yet.
+stopped yet; a run whose job is stopped and whose artifacts are being
+archived counts as stopped.
 
 ## `allmyram status` output
 
@@ -273,6 +274,7 @@ A JSON object:
 | `teardown_pending` | the run ended but its sandbox isn't stopped yet |
 | `pads` | what became of each scratch pad |
 | `usage` | what the run used; see below. Absent for a run nothing was measured for, as one an older runner finished |
+| `artifacts` | what became of the run's artifacts; see below. Shown only to the laptop that submitted the run, and absent until the runner has settled them, or when the run kept none |
 
 `usage`, in all once the run has ended, and for a run that is still going the figures so far (the memory peak and CPU time the runner last read, and the peaks of its probes; absent until the runner has read the first):
 
@@ -285,6 +287,18 @@ A JSON object:
 | `discarded.overlay_peak_bytes` | the most the job had written to its root filesystem, outside `/workspace` and pads: disk |
 | `discarded.largest` | up to 10 directories, biggest first, from the walk nearest each peak: `path`, `bytes`, and `memory` true for `/tmp`'s. Present only when a walk ran, which needs `tmp_peak_bytes` or `overlay_peak_bytes` over 256 MiB |
 | `discarded.largest_truncated` | a walk stopped at a cap or could not keep every directory, so `largest` is a lower bound |
+
+`artifacts`:
+
+| Field | Meaning |
+|---|---|
+| `files` | how many files the archive holds |
+| `bytes` | the encrypted archive's size |
+| `skipped` | entries left out: links, special files, and files the runner could not read |
+| `expires` | when the runner deletes the archive unfetched |
+| `not_kept` | why none were kept, such as `artifacts over 1 GiB, not kept` |
+| `gone` | why the archive is no longer on the runner: `fetched`, `expired`, `disk` (removed to free disk), `revoked` (its key was revoked) or `missing` |
+| `gone_at` | when it went |
 
 Both peaks are the largest of samples taken while the job ran, not of every
 moment. The [Linux runner reference](linux-runner.md#the-probe) says how

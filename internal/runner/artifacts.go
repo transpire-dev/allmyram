@@ -74,6 +74,13 @@ func notKeptOnlySkipped(n int) string {
 // a hostile guest can't hold a run's ending open.
 const defaultArtifactsTimeout = 10 * time.Minute
 
+// defaultArtifactsWait is how long attach waits, once a run's output is
+// read, for what became of its artifacts: one Artifacts call, which begins
+// once the run's job is stopped, and the publishing of pads that follows.
+// A client that gives up sooner would report artifacts still to come for
+// an archive on its way.
+const defaultArtifactsWait = defaultArtifactsTimeout + defaultPadResultWait
+
 // keepFor is how long a run's archive is kept: 24 × its duration,
 // clamped to [1 h, 168 h].
 func keepFor(created, finished time.Time) time.Duration {
@@ -179,6 +186,11 @@ func (r *Runner) keepArtifacts(e *ending) error {
 	// (Reconcile, at start-up), whichever goes first.
 	stopping := func() bool { return r.ctx.Err() != nil || (e.ctx != nil && e.ctx.Err() != nil) }
 	if !stopping() {
+		// While the call runs, the run's job is stopped (or, on a native
+		// guest, being stopped) and only its ending's bookkeeping is left:
+		// Cancel and attach tell that apart from a Stop that keeps failing.
+		r.archiving.Store(e.runID, e.native)
+		defer r.archiving.Delete(e.runID)
 		ctx, cancel := context.WithTimeout(r.ctx, r.artifactsTimeout)
 		unhook := func() bool { return false }
 		if e.ctx != nil {

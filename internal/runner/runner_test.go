@@ -1091,6 +1091,9 @@ type sshRig struct {
 	clientKey ssh.PublicKey // the key the client's certificate certifies
 	keyPath   string
 	certPath  string
+	// dial connects as a new laptop: a client key of its own, certified
+	// by the rig's day key.
+	dial func() (*ssh.Client, ssh.PublicKey)
 }
 
 func newSSHRig(t *testing.T) *sshRig {
@@ -1145,23 +1148,51 @@ func newSSHRig(t *testing.T) *sshRig {
 		}
 	}()
 
-	// The client key and certificate, also on disk for the git bridge.
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
+	// certify makes a client key and its certificate from the day key.
+	certify := func() (ed25519.PrivateKey, ssh.Signer, *ssh.Certificate) {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clientKey, err := ssh.NewSignerFromKey(priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approval, err := trust.SignApproval(owner.Signer(), clientKey.PublicKey())
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert, err := day.SignClient(clientKey.PublicKey(), approval, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return priv, clientKey, cert
 	}
-	clientKey, err := ssh.NewSignerFromKey(priv)
-	if err != nil {
-		t.Fatal(err)
+	connect := func(key ssh.Signer, cert *ssh.Certificate) *ssh.Client {
+		certSigner, err := ssh.NewCertSigner(cert, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
+			User:            trust.ClientPrincipal,
+			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Close() })
+		return client
 	}
-	approval, err := trust.SignApproval(owner.Signer(), clientKey.PublicKey())
-	if err != nil {
-		t.Fatal(err)
+	dial := func() (*ssh.Client, ssh.PublicKey) {
+		_, key, cert := certify()
+		return connect(key, cert), key.PublicKey()
 	}
-	cert, err := day.SignClient(clientKey.PublicKey(), approval, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+
+	// The first client's key and certificate are also on disk, for the git
+	// bridge.
+	priv, clientKey, cert := certify()
 	dir := t.TempDir()
 	block, err := ssh.MarshalPrivateKey(priv, "")
 	if err != nil {
@@ -1174,21 +1205,8 @@ func newSSHRig(t *testing.T) *sshRig {
 	if err := os.WriteFile(certPath, ssh.MarshalAuthorizedKey(cert), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	certSigner, err := ssh.NewCertSigner(cert, clientKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
-		User:            trust.ClientPrincipal,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { client.Close() })
-	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, clientKey: clientKey.PublicKey(), keyPath: keyPath, certPath: certPath}
+	client := connect(clientKey, cert)
+	return &sshRig{testRig: g, addr: ln.Addr().String(), client: client, clientKey: clientKey.PublicKey(), keyPath: keyPath, certPath: certPath, dial: dial}
 }
 
 func newSigner(t *testing.T) ssh.Signer {
@@ -1207,7 +1225,13 @@ func newSigner(t *testing.T) ssh.Signer {
 // run executes command over SSH with stdin and returns stdout, stderr and the exit status.
 func (s *sshRig) run(command, stdin string) (stdout, stderr string, status int) {
 	s.t.Helper()
-	sess, err := s.client.NewSession()
+	return s.runOn(s.client, command, stdin)
+}
+
+// runOn is run over client, another laptop's connection.
+func (s *sshRig) runOn(client *ssh.Client, command, stdin string) (stdout, stderr string, status int) {
+	s.t.Helper()
+	sess, err := client.NewSession()
 	if err != nil {
 		s.t.Fatal(err)
 	}
