@@ -26,7 +26,11 @@ prepare() {
     xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null
 }
 
+# Runs the tests with the xcodebuild action given first, test or
+# test-without-building.
 test_ui() {
+    local action=$1
+    shift
     cat > build/e2e/allmyram <<EOF
 #!/bin/bash
 exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
@@ -35,7 +39,7 @@ EOF
     export TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram"
     # Keep the complete log on failure. On success omit only Xcode's known
     # launch diagnostics for a test with no debugger attached.
-    xcodebuild test -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
+    xcodebuild "$action" -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
         -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived "$@" > build/xcode.log 2>&1 || {
         status=$?
         cat build/xcode.log >&2
@@ -74,7 +78,7 @@ take_screenshots() {
     }
     cp -R build/e2e-derived/Build/Products/Debug/Hoard.app /Applications/
     export TEST_RUNNER_HOARD_SCREENSHOTS=1
-    test_ui -only-testing:HoardE2ETests/HoardScreenshots
+    test_ui test-without-building -only-testing:HoardE2ETests/HoardScreenshots
     local out=build/screenshots test=0 shot file name
     xcrun xcresulttool export attachments --path build/e2e-derived/Logs/Test/*.xcresult --output-path "$out" >/dev/null
     while plutil -extract "$test" raw "$out/manifest.json" >/dev/null 2>&1; do
@@ -96,7 +100,7 @@ case $mode in
         [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
         shift
         trap 'hand_back_failure $?' EXIT
-        if [[ $mode == guest-screenshots ]]; then take_screenshots; else test_ui -skip-testing:HoardE2ETests/HoardScreenshots "$@"; fi
+        if [[ $mode == guest-screenshots ]]; then take_screenshots; else test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"; fi
         exit ;;
     local)
         shift
@@ -107,7 +111,7 @@ case $mode in
             exit 1
         fi
         prepare
-        test_ui -skip-testing:HoardE2ETests/HoardScreenshots "$@"
+        test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"
         exit ;;
     submit | screenshots) shift ;;
     --help) usage; exit 0 ;;
