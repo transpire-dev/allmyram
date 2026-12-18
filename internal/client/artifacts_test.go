@@ -22,6 +22,7 @@ import (
 	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/runner"
+	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/sshsrv"
 )
 
@@ -458,5 +459,113 @@ func TestLedgerArtifactsJSON(t *testing.T) {
 	}
 	if ledgerArtifacts(nil) != nil {
 		t.Error("no artifacts recorded as some")
+	}
+}
+
+// Artifacts fetched into a working tree stay out of the next run's
+// snapshot: they are another run's output, and may not be meant for the
+// runner the next run goes to.
+func TestFetchedArtifactsStayOutOfSnapshots(t *testing.T) {
+	g := newRig(t)
+	g.backend.setArtifacts(map[string]string{"out.txt": "hello\n"})
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	t.Chdir(dir)
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(3)
+	var stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, &stderr); code != 3 || !strings.Contains(stderr.String(), "are in") {
+		t.Fatalf("exit %d, stderr %q; want 3 and a fetch", code, stderr.String())
+	}
+	sha, err := snapshot.Take(context.Background(), dir, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := testGit(t, dir, "ls-tree", "-r", "--name-only", sha); files != "a.txt" {
+		t.Errorf("the next snapshot holds %q; want only a.txt", files)
+	}
+}
+
+// A run ID that is not one is refused before anything is asked of the
+// runner or made on the laptop.
+func TestFetchRefusesABadRunID(t *testing.T) {
+	g := newRig(t)
+	runID := runLeavingArtifacts(t, g)
+	dir := t.TempDir()
+	c := g.client(runnerName)
+	c.SetArtifactsDir(dir)
+	for _, bad := range []string{runID + " ", "../" + runID, "", "r-xyz"} {
+		if _, err := c.FetchArtifacts(context.Background(), bad); err == nil || !strings.Contains(err.Error(), "is not a run ID") {
+			t.Errorf("%q: err %v; want it refused", bad, err)
+		}
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("%s holds %v; want nothing", dir, entries)
+	}
+	if _, err := os.Stat(g.archivePath(runID)); err != nil {
+		t.Errorf("the runner's archive: %v; want it kept", err)
+	}
+}
+
+// An archive that fails to unpack on the laptop ends the transfer at once,
+// rather than reading the rest of it.
+func TestFetchStopsAtABadArchive(t *testing.T) {
+	g := newRig(t)
+	runID := runLeavingArtifacts(t, g)
+	g.wrapRunnerCommands(func(cmds map[string]sshsrv.Handler) {
+		serve := cmds["artifacts"]
+		cmds["artifacts"] = func(ctx context.Context, s sshsrv.Session) error {
+			var out bytes.Buffer
+			if err := serve(ctx, capturedSession{s, &out}); err != nil {
+				return err
+			}
+			b := out.Bytes()
+			b[len(b)-1] ^= 1 // the header line's newline stays; the archive's last byte does not
+			if _, err := s.Stdout().Write(b); err != nil {
+				return err
+			}
+			<-ctx.Done() // a runner still sending
+			return ctx.Err()
+		}
+	})
+	dir := t.TempDir()
+	c := g.client(runnerName)
+	c.SetArtifactsDir(dir)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.FetchArtifacts(context.Background(), runID)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "artifacts") {
+			t.Errorf("err %v; want the archive's failure", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the fetch went on reading after the archive failed")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("%s holds %v; want nothing", dir, entries)
+	}
+}
+
+// When the archive is gone by the time of the fetch, the client says what
+// became of it, and does not offer a fetch that can't work.
+func TestGoneAtFetchHasNoHint(t *testing.T) {
+	g := newRig(t)
+	runID := runLeavingArtifacts(t, g)
+	c := g.client(runnerName)
+	c.SetArtifactsDir(t.TempDir())
+	if _, err := c.FetchArtifacts(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	c.SetArtifactsDir(t.TempDir())
+	var stderr bytes.Buffer
+	f := &follower{c: c, runID: runID, stderr: &stderr}
+	a := &runner.ArtifactsResult{Files: 1, Bytes: 100, Expires: time.Now().Add(time.Hour)}
+	if code := f.conclude(context.Background(), finalLine{State: runner.Exited, ExitCode: 3, Reason: "Error", Artifacts: a}); code != 3 {
+		t.Errorf("exit %d, want 3", code)
+	}
+	if want := "allmyram: could not fetch run " + runID + "'s artifacts: fetched already at "; !strings.Contains(stderr.String(), want) || strings.Contains(stderr.String(), "fetch them until") {
+		t.Errorf("stderr %q; want %q and no fetch hint", stderr.String(), want)
 	}
 }

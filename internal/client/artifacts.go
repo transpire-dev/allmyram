@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"filippo.io/age"
@@ -76,7 +77,7 @@ const maxArtifactsHeaderBytes = 4 << 10
 // before the confirmation; a failed confirmation is reported but the files
 // stay: it returns the Fetched with the error.
 func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, error) {
-	if runID == "" || runID != filepath.Base(runID) || !filepath.IsLocal(runID) {
+	if !runIDPattern.MatchString(runID) {
 		return Fetched{}, fmt.Errorf("%q is not a run ID", runID)
 	}
 	dir := c.artifactsDir
@@ -99,11 +100,26 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 	if err != nil {
 		return Fetched{}, fmt.Errorf("%s: %w", c.keyPath, err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := makeArtifactsDir(dir); err != nil {
 		return Fetched{}, err
 	}
-	sum, err := c.fetchInto(ctx, runID, identity, dst)
+	// The artifacts are unpacked and checked in a directory of this fetch's
+	// own, and only then put at dst, so a failure never touches dst.
+	stage, err := os.MkdirTemp(dir, "."+runID+".fetching-")
 	if err != nil {
+		return Fetched{}, err
+	}
+	defer os.RemoveAll(stage)
+	sum, err := c.fetchInto(ctx, runID, identity, filepath.Join(stage, runID))
+	if err != nil {
+		return Fetched{}, err
+	}
+	// Checked again because fetching took time; Rename would otherwise
+	// replace an empty directory that appeared meanwhile.
+	if _, err := os.Lstat(dst); err == nil {
+		return Fetched{}, fmt.Errorf("%s already exists; move it away, or fetch into another directory", dst)
+	}
+	if err := os.Rename(filepath.Join(stage, runID), dst); err != nil {
 		return Fetched{}, err
 	}
 	got := Fetched{Path: dst, Files: sum.Files, Bytes: sum.PlaintextBytes}
@@ -113,11 +129,27 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 	return got, nil
 }
 
-// fetchInto runs `artifacts RUN` and unpacks the archive it sends into dst.
-// The archive streams straight into the unpacking, which age
-// authenticates. That exactly the announced bytes arrived, and that the
-// command succeeded, can only be known once it has unpacked; a mismatch
-// then removes what was unpacked, so nothing is left at dst.
+// runIDPattern is the form of a run ID, which names a directory here.
+var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
+
+// makeArtifactsDir makes dir, if it is not there, with a .gitignore that
+// ignores everything in it: fetched artifacts are often put in a working
+// tree, and must stay out of the snapshots of the runs that follow.
+func makeArtifactsDir(dir string) error {
+	if _, err := os.Lstat(dir); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("# Written by allmyram: fetched artifacts stay out of git.\n*\n"), 0o644)
+}
+
+// fetchInto runs `artifacts RUN` and unpacks the archive it sends into dst,
+// which the caller removes on failure. The archive streams straight into
+// the unpacking, which age authenticates; that exactly the announced bytes
+// arrived, and that the command succeeded, can only be known once it has
+// unpacked.
 func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Identity, dst string) (artifacts.Summary, error) {
 	client, err := c.connect(ctx, nil)
 	if err != nil {
@@ -146,8 +178,7 @@ func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Ident
 		io.Copy(io.Discard, out)
 		if err := sess.Wait(); err != nil {
 			err = sessionError(c.member(), err, stderr.String())
-			var r refusalError
-			if errors.As(err, &r) && r.status == unknownCommandStatus {
+			if r, ok := errors.AsType[refusalError](err); ok && r.status == unknownCommandStatus {
 				return fmt.Errorf("runner %q is older than this client and keeps no artifacts", c.name)
 			}
 			return err
@@ -181,32 +212,32 @@ func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Ident
 			return artifacts.Summary{}, ErrNoArtifacts
 		}
 	}
-	body := &countingReader{r: io.LimitReader(br, h.Bytes)}
+	stream := &countingReader{r: br}
+	body := io.LimitReader(stream, h.Bytes)
 	sum, err := artifacts.Unpack(body, identity, dst)
 	if err != nil {
-		// The runner's own failure, if it had one, says why the archive
-		// was cut short.
-		if werr := wait(); werr != nil {
-			return artifacts.Summary{}, werr
+		if stream.err != nil {
+			// The stream ended short: the runner's own failure, if it had
+			// one, says why.
+			if werr := wait(); werr != nil {
+				return artifacts.Summary{}, werr
+			}
 		}
+		// Otherwise the archive failed here (a bad archive, a full
+		// disk), and the rest of it is not worth reading: returning
+		// closes the session.
 		return artifacts.Summary{}, err
 	}
-	io.Copy(io.Discard, body) // counted in body.n
+	io.Copy(io.Discard, body) // counted in stream.n
+	got := stream.n
 	extra, _ := io.Copy(io.Discard, br)
-	werr := wait()
-	switch {
+	switch werr := wait(); {
 	case werr != nil:
-		err = werr
-	case body.n != h.Bytes:
-		err = fmt.Errorf("runner %q sent %d bytes of artifacts, not the %d it announced", c.name, body.n, h.Bytes)
+		return artifacts.Summary{}, werr
+	case got != h.Bytes:
+		return artifacts.Summary{}, fmt.Errorf("runner %q sent %d bytes of artifacts, not the %d it announced", c.name, got, h.Bytes)
 	case extra > 0:
-		err = fmt.Errorf("runner %q sent more than the %d bytes of artifacts it announced", c.name, h.Bytes)
-	}
-	if err != nil {
-		if rerr := os.RemoveAll(dst); rerr != nil {
-			return artifacts.Summary{}, fmt.Errorf("%w; and could not remove what was unpacked at %s: %v", err, dst, rerr)
-		}
-		return artifacts.Summary{}, err
+		return artifacts.Summary{}, fmt.Errorf("runner %q sent more than the %d bytes of artifacts it announced", c.name, h.Bytes)
 	}
 	return sum, nil
 }
@@ -215,15 +246,20 @@ func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Ident
 // have (sshsrv's runCommand), as an older runner answers `artifacts`.
 const unknownCommandStatus = 127
 
-// countingReader counts what is read through it.
+// countingReader counts what is read through it, and keeps the error that
+// ended it.
 type countingReader struct {
-	r io.Reader
-	n int64
+	r   io.Reader
+	n   int64
+	err error
 }
 
 func (c *countingReader) Read(p []byte) (int, error) {
 	n, err := c.r.Read(p)
 	c.n += int64(n)
+	if err != nil {
+		c.err = err
+	}
 	return n, err
 }
 
@@ -253,6 +289,11 @@ func (f *follower) reportArtifacts(ctx context.Context, final finalLine) {
 			if err != nil {
 				fmt.Fprintf(f.stderr, "allmyram: warning: %v\n", err)
 			}
+			return
+		}
+		if _, gone := errors.AsType[*GoneError](err); gone {
+			// There is nothing left to fetch later.
+			fmt.Fprintf(f.stderr, "allmyram: could not fetch run %s's artifacts: %v\n", f.runID, err)
 			return
 		}
 		fmt.Fprintf(f.stderr, "allmyram: could not fetch run %s's artifacts: %v; fetch them until %s with: %s\n", f.runID, err, localTime(a.Expires), later())

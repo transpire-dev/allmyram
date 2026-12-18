@@ -283,3 +283,31 @@ func TestMergeEndsKeepsClientArtifacts(t *testing.T) {
 		t.Errorf("merged artifacts %+v, want the client's %+v", got, client.End.Artifacts)
 	}
 }
+
+// A run whose artifacts were still being archived when this laptop first
+// saw it end takes them from a later ending this laptop saw (an attach
+// after the archive was done), with or without the sink's ending.
+func TestRunsTakesArtifactsFromALaterClientEnd(t *testing.T) {
+	first := endedLine("", "r1", 5, 3)
+	later := endedLine("", "r1", 9, 3)
+	later.End.Artifacts = &Artifacts{Files: 2, Bytes: 300, Expires: at(60)}
+	for name, extra := range map[string][]Line{
+		"client alone": nil,
+		"with sink":    {sinkEndedLine("r1", 6, End{Reason: "Error", ExitCode: 3, Sink: &SinkEnd{}})},
+	} {
+		lines := append([]Line{startedLine("k1", "r1", 1), first, later}, extra...)
+		runs := Runs(lines)
+		if len(runs) != 1 || runs[0].End == nil {
+			t.Fatalf("%s: runs = %+v", name, runs)
+		}
+		if got := runs[0].End.Artifacts; got == nil || !reflect.DeepEqual(*got, *later.End.Artifacts) {
+			t.Errorf("%s: artifacts %+v, want the later ending's %+v", name, got, later.End.Artifacts)
+		}
+		if extra == nil && !runs[0].Ended.Equal(at(5)) {
+			t.Errorf("%s: ended %v; want the first ending's time", name, runs[0].Ended)
+		}
+		if first.End.Artifacts != nil {
+			t.Errorf("%s: the first line was changed", name)
+		}
+	}
+}
