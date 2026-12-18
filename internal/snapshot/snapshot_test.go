@@ -891,3 +891,32 @@ func TestTreePathThroughADirectoryNotThere(t *testing.T) {
 		t.Errorf("TreePath(%s) = %q, %v; want arts", p, got, err)
 	}
 }
+
+// A path the volume takes as another spelling of a directory in the tree
+// is placed under the tree's own spelling, which git matches exactly;
+// one that does not exist yet keeps the spelling given.
+func TestTreePathGivesTheTreesSpelling(t *testing.T) {
+	repo := newRepo(t)
+	if err := os.Mkdir(filepath.Join(repo, "results"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if got, err := TreePath(ctx, repo, filepath.Join(repo, "results", "New")); err != nil || got != "results/New" {
+		t.Errorf("results/New: %q, %v; want results/New", got, err)
+	}
+	for _, alias := range []string{"RESULTS", "re\u017fults"} { // ſ, which a volume may fold to s
+		p := filepath.Join(repo, alias)
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Logf("%s: no alias on this volume (%v)", alias, err)
+			continue
+		}
+		want, _ := os.Stat(filepath.Join(repo, "results"))
+		if !os.SameFile(fi, want) {
+			continue
+		}
+		if got, err := TreePath(ctx, repo, filepath.Join(p, "New")); err != nil || got != "results/New" {
+			t.Errorf("%s/New: %q, %v; want results/New", alias, got, err)
+		}
+	}
+}

@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -128,19 +130,12 @@ func Take(ctx context.Context, repoDir, message string, leaveOut ...string) (str
 	// with -f, even a file staged and then changed again, and with
 	// --sparse, even outside a sparse checkout's cone. This index is the
 	// throwaway one, so nothing the user staged is lost. The pathspecs are
-	// literal, so a name like "a*" is that name alone,
-	// and from the top level, which repoDir may be below.
-	magic := "top,literal"
-	if len(leftOut) > 0 {
-		// On a case-insensitive volume, where git sets core.ignorecase, a
-		// path spelled in another case is the same path.
-		if out, _ := gitLine(ctx, repoDir, nil, "config", "--bool", "core.ignorecase"); out == "true" {
-			magic += ",icase"
-		}
-	}
+	// literal, so a name like "a*" is that name alone, in the tree's own
+	// spelling (TreePath gives it), and from the top level, which repoDir
+	// may be below.
 	add := []string{"add", "--all", "--"}
 	for _, rel := range leftOut {
-		add = append(add, ":("+magic+",exclude)"+rel)
+		add = append(add, ":(top,literal,exclude)"+rel)
 	}
 	if _, err := git(ctx, repoDir, env, nil, add...); err != nil {
 		return "", err
@@ -148,7 +143,7 @@ func Take(ctx context.Context, repoDir, message string, leaveOut ...string) (str
 	if len(leftOut) > 0 {
 		rm := []string{"rm", "--cached", "-r", "-q", "-f", "--sparse", "--ignore-unmatch", "--"}
 		for _, rel := range leftOut {
-			rm = append(rm, ":("+magic+")"+rel)
+			rm = append(rm, ":(top,literal)"+rel)
 		}
 		if _, err := git(ctx, repoDir, env, nil, rm...); err != nil {
 			return "", err
@@ -222,7 +217,7 @@ func TreePath(ctx context.Context, repoDir, path string) (string, error) {
 			case rel == ".":
 				return "", ErrHoldsTree
 			}
-			return filepath.ToSlash(rel), nil
+			return treeSpelling(top, rel), nil
 		}
 		if filepath.Dir(dir) == dir {
 			break
@@ -245,6 +240,32 @@ func TreePath(ctx context.Context, repoDir, path string) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// treeSpelling is rel, a path below top, in the spelling of the tree's own
+// directory entries, slash-separated: a volume that folds case (or more)
+// takes "ARTS" for the tree's "arts", and git, which matches the name
+// exactly, must be given "arts". A part that does not exist keeps the
+// spelling given.
+func treeSpelling(top, rel string) string {
+	parts := strings.Split(rel, string(filepath.Separator))
+	dir := top
+	for i, part := range parts {
+		given, err := os.Lstat(filepath.Join(dir, part))
+		if err != nil {
+			break
+		}
+		if entries, err := os.ReadDir(dir); err == nil && !slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == part }) {
+			for _, e := range entries {
+				if fi, err := os.Lstat(filepath.Join(dir, e.Name())); err == nil && os.SameFile(fi, given) {
+					parts[i] = e.Name()
+					break
+				}
+			}
+		}
+		dir = filepath.Join(dir, parts[i])
+	}
+	return strings.Join(parts, "/")
 }
 
 // resolveExisting splits the absolute path p into real, its longest part
