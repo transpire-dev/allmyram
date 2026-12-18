@@ -7,10 +7,17 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
-## Unreleased
+## v0.1.3 (2026-12-18)
+
+No message between machines changed in a way an older node cannot read.
+Upgrade runners and the sink first, then the laptop. A laptop on this
+version works with an older runner or sink, and says so when one is too old
+for what you asked.
 
 ### Before you upgrade
 
+- **Let running jobs finish first.** Installing the new binary restarts
+  the runner, which ends its jobs as `RunnerRestarted`.
 - **The darwin `allmyram` is now signed**, as `org.allmyram.allmyram` with
   Transpire LLC's Developer ID. macOS ties the Local Network allowance to
   the signing identity, so a Mac runner or sink may need it granted again
@@ -20,73 +27,14 @@ number means anything else.
   [Experiment 39](docs/experiments/39-mac-runner-local-network.md) has the
   evidence; [Upgrade a Mac runner](docs/how-to/add-a-mac-runner.md#upgrade-a-mac-runner)
   says what to check.
+- **On a Mac runner with native macOS jobs, use Tart 2.42.0.** Tart 2.43.0
+  drops the connection while a workspace of more than a few hundred files
+  is copied into the guest
+  ([tart#1492](https://github.com/cirruslabs/tart/issues/1492)), and the
+  run ends `Stopped (Error)`.
 
-### The client
+### Hoard, the Mac app
 
-- **`allmyram link-cli` makes `~/.local/bin/allmyram` a link to the running
-  binary** and reports whether the login shell's PATH finds it and whether
-  another `allmyram` comes first. `--check` only reports; `--json` is
-  described in [link-cli](docs/reference/link-cli.md).
-- **`allmyram runs` lists the jobs this laptop submitted**, from a ledger
-  the client now keeps in its config directory.
-- **`run` and `attach` now keep a record of every job on the laptop**, in
-  `ledger/` in the config directory, which only you can read: `run` keeps
-  each job's command line, repo path and origin, and `run` and `attach`
-  keep how the runs they saw ended. The job's and its services' environment
-  maps are not kept, but a value Compose put into a kept field, such as an
-  image name, is. Nothing prunes the ledger; delete old weeks yourself if
-  you want them gone.
-- **`runs` asks the sink about each run**: it shows how long each took and
-  its peak memory, whether it is still running (or `unknown since` a time,
-  when its runner went quiet), and the runs sent from another machine that
-  are running now or were when their runner went quiet. It writes the
-  sink's endings to the ledger, and does not ask again about a run whose
-  ending it holds from the sink. When the sink cannot answer, `runs` lists
-  the ledger alone and says why; `--no-sink` makes no connection.
-- **`runs --json` is now one object, not one line per run.** The runs are
-  in its `runs` list, beside what of the ledger and the sink could not be
-  used; [Runs and hoard JSON](docs/reference/hoard-json.md) has every field.
-  Every time in it, and in `hoard --json`, is UTC with nanoseconds, such
-  as `2026-12-15T14:07:00.250000000Z`. A run's `peak_memory_bytes` is an ended
-  run's peak; a running run's memory is in `live`. A sink that was not
-  asked says why in `sink.skipped`, and `sink.error` is only for one that
-  was asked and failed.
-- **`allmyram hoard`** shows each runner as `up`, `quiet` (asleep or off)
-  or `lost` (quiet with a run in flight), with its last heartbeat, the
-  memory it could lend and its runs in flight, and the sink's and the
-  laptop's certificates. `--json` prints it as one object.
-- **`hoard` gives a verdict**: its first line says whether the hoard is
-  `ok`, needs `attention` (a host certificate ends within 7 days, or the
-  sink did not answer, or could not be asked because the day key was busy;
-  a laptop with no sink is not asked) or is `wrong` (a runner lost, a host certificate
-  ended), then each problem, worst first. `hoard --json` and `watch`'s
-  snapshots carry the same as `verdict` and `problems`, each problem a
-  `level` and a sentence; [Runs and hoard
-  JSON](docs/reference/hoard-json.md#verdict) has the rules.
-- **`allmyram sink-query`** runs one of the sink's named queries and prints
-  its rows, for checking the sink by hand.
-- **`allmyram watch`** prints the hoard as it changes, one JSON event a
-  line: each runner's state, and each run as it starts, runs and ends, so a
-  viewer keeps its picture current without asking again. It reads this
-  laptop's own ledger as it grows, so the laptop's runs show with any sink,
-  and takes the sink's half (the runners' heartbeats and the runs of other
-  laptops) from a sink upgraded to this version. It never prompts for Touch
-  ID, keeps trying while the sink cannot be reached, and keeps running until
-  you interrupt it. When it loses the sink, its `disconnected` event
-  carries the sink's status in the shape of `runs --json`'s `sink`, so a
-  viewer can tell a busy day key, no sink and a sink too old to follow
-  from other failures without reading words. That status, in `runs --json`
-  and `hoard --json` too, has `too_old` true for a sink too old for what
-  was asked of it. [Runs and hoard
-  JSON](docs/reference/hoard-json.md) has the events.
-- **`allmyram serve`** answers the hoard's questions over HTTP on loopback,
-  for the Mac app: the health, the runs, one run by key or run ID, its
-  output in pages, cancel, and `watch`'s events over a WebSocket, each
-  viewer on its own and one watch inside `serve` feeding them all. Each start prints a new token that every request must
-  carry; it refuses an address that is not loopback, a request naming
-  another `Host`, and any request from a browser page. It exits when its
-  standard input closes, so it stops with the viewer that started it.
-  [The hoard over HTTP](docs/reference/serve-api.md) is its contract.
 - **A Mac app, Hoard**, in `app/macos`: a menu bar item that shows the
   hoard's state and what is running, and a window with the runs, each
   run's details and output, and the runners. It can cancel a run, copy a
@@ -102,35 +50,23 @@ number means anything else.
   runs `allmyram link-cli`, and reports an older `allmyram` earlier on the
   PATH with the command to remove it. [How to install
   Hoard](docs/how-to/install-hoard.md) has the steps.
-- **The release workflow signs and notarizes**, each of the two jobs waiting
-  for the owner's approval, and a run started by hand rehearses it without
-  publishing. [How to cut a release](docs/how-to/cut-a-release.md) has the
-  steps.
-- `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
-  expired day key stops them asking the sink, `runs` and `hoard` leave the
-  sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
-- After a runner or the sink restarts, the tunnel no longer keeps a
-  connection a command has closed: once it sees the close, it releases the
-  connection when the other end has sent nothing for 5 s. A write to the
-  other end that has not finished in 60 s ends the connection too, since
-  while it waits the tunnel cannot see the command close. A tailcat Client
-  still marked stale (a dial through it failed and nothing has come back
-  through it since) is then closed when its last connection ends, and the
-  next dial makes a new one. Before, the tunnel could refuse that runner
-  or sink for minutes, by estimate about 18 when an upload had filled the
-  buffers.
-  [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
-  the details.
-- **`ALLMYRAM_ARTIFACTS` is reserved**: a job or service that sets it, in
-  any case, is refused, as one that sets a proxy variable is, and no pad
-  can be mounted at or under `/.allmyram-artifacts`. The runner sets it in
-  the job's own container, naming the directory for the job's artifacts:
-  files the job writes there come back to the laptop when the run ends
-  (below).
-  A native macOS job finds it in its command's environment, naming a
-  directory beside its workspace in the guest; before the guest is deleted
-  the Mac reads it as a tar stream and writes it only encrypted, under
-  `macos-staging/`.
+
+### Files back from a job
+
+- **`run` and `attach` bring a job's artifacts back**: when the run ends
+  they fetch, decrypt and unpack the files the job left in
+  `$ALLMYRAM_ARTIFACTS` into `./allmyram-artifacts/RUN`, or
+  `--artifacts-dir DIR/RUN`, and say where, without changing the exit
+  status. An existing `RUN` directory is never overwritten, and a fetch
+  that fails leaves nothing there. A directory the client makes gets a
+  `.gitignore` that ignores everything in it, and each run's snapshot
+  leaves the artifacts directory out, tracked files included, so fetched
+  files never travel with the next job; `run` refuses an
+  `--artifacts-dir` that is the repo's top level or holds it.
+  **`allmyram artifacts RUN`** fetches them later, until they expire, from
+  the runner the ledger records for the run or the one `--runner` names.
+  `runs` shows them in a new `ARTIFACTS` column, and `runs --json` and
+  `watch` in `end.artifacts`.
 - **The runner keeps a run's artifacts** when the run ends, whatever its
   outcome, unless it never started: the warden (or, for a native macOS
   job, the Mac) archives the directory encrypted to the client key of the
@@ -160,20 +96,120 @@ number means anything else.
   submitting laptop reports it (a revoked laptop can no longer ask). At
   start it removes any archive no run record keeps, such as one a crash
   left half stored, and leaves other files in the store alone.
-- **`run` and `attach` bring a job's artifacts back**: when the run ends
-  they fetch, decrypt and unpack the files the job left in
-  `$ALLMYRAM_ARTIFACTS` into `./allmyram-artifacts/RUN`, or
-  `--artifacts-dir DIR/RUN`, and say where, without changing the exit
-  status. An existing `RUN` directory is never overwritten, and a fetch
-  that fails leaves nothing there. A directory the client makes gets a
-  `.gitignore` that ignores everything in it, and each run's snapshot
-  leaves the artifacts directory out, tracked files included, so fetched
-  files never travel with the next job; `run` refuses an
-  `--artifacts-dir` that is the repo's top level or holds it.
-  **`allmyram artifacts RUN`** fetches them later, until they expire, from
-  the runner the ledger records for the run or the one `--runner` names.
-  `runs` shows them in a new `ARTIFACTS` column, and `runs --json` and
-  `watch` in `end.artifacts`.
+- **`ALLMYRAM_ARTIFACTS` is reserved**: a job or service that sets it, in
+  any case, is refused, as one that sets a proxy variable is, and no pad
+  can be mounted at or under `/.allmyram-artifacts`. The runner sets it in
+  the job's own container, naming the directory for the job's artifacts:
+  files the job writes there come back to the laptop when the run ends
+  (below).
+  A native macOS job finds it in its command's environment, naming a
+  directory beside its workspace in the guest; before the guest is deleted
+  the Mac reads it as a tar stream and writes it only encrypted, under
+  `macos-staging/`.
+- [Get files back from a
+  job](docs/how-to/run-a-job.md#get-files-back-from-a-job) shows how, with
+  the job that takes the docs' pictures of Hoard as its example.
+
+### Native macOS jobs
+
+- **`allmyram run --target macos -- COMMAND`** runs a command at the root
+  of the snapshot in a fresh macOS VM, which is deleted when the run ends.
+  It needs an Apple-silicon Mac runner set up for it, with Tart and a base
+  VM you choose, such as one with Xcode. Linux stays the default target.
+- **The guest is offline.** It has no network, host mount, clipboard or
+  signing identity, so the base must hold every tool and dependency the job
+  needs. It has 4 virtual CPUs and 6 GiB of memory.
+- **`allmyram install --tart PATH`** turns native jobs on for a Mac runner,
+  and `--tart=` turns them off. The runner keeps its VMs in a Tart home of
+  its own, apart from yours.
+- **`allmyram install --macos-only`** sets up a Mac runner for native jobs
+  alone, with no Lima and no Linux image.
+- [Native macOS jobs](docs/reference/mac-runner.md#native-macos-jobs) has
+  the rules, and [Enable offline macOS
+  jobs](docs/how-to/add-a-mac-runner.md#enable-offline-macos-jobs-on-an-existing-runner)
+  the steps.
+
+### The client
+
+- **`allmyram runs` lists the jobs this laptop submitted**, from a ledger
+  the client now keeps in its config directory.
+- **`run` and `attach` now keep a record of every job on the laptop**, in
+  `ledger/` in the config directory, which only you can read: `run` keeps
+  each job's command line, repo path and origin, and `run` and `attach`
+  keep how the runs they saw ended. The job's and its services' environment
+  maps are not kept, but a value Compose put into a kept field, such as an
+  image name, is. Nothing prunes the ledger; delete old weeks yourself if
+  you want them gone.
+- **`runs` asks the sink about each run**: it shows how long each took and
+  its peak memory, whether it is still running (or `unknown since` a time,
+  when its runner went quiet), and the runs sent from another machine that
+  are running now or were when their runner went quiet. It writes the
+  sink's endings to the ledger, and does not ask again about a run whose
+  ending it holds from the sink. When the sink cannot answer, `runs` lists
+  the ledger alone and says why; `--no-sink` makes no connection.
+- **`runs --json` prints one object.** The runs are
+  in its `runs` list, beside what of the ledger and the sink could not be
+  used; [Runs and hoard JSON](docs/reference/hoard-json.md) has every field.
+  Every time in it, and in `hoard --json`, is UTC with nanoseconds, such
+  as `2026-12-15T14:07:00.250000000Z`. A run's `peak_memory_bytes` is an ended
+  run's peak; a running run's memory is in `live`. A sink that was not
+  asked says why in `sink.skipped`, and `sink.error` is only for one that
+  was asked and failed.
+- **`allmyram hoard`** shows each runner as `up`, `quiet` (asleep or off)
+  or `lost` (quiet with a run in flight), with its last heartbeat, the
+  memory it could lend and its runs in flight, and the sink's and the
+  laptop's certificates. `--json` prints it as one object.
+- **`hoard` gives a verdict**: its first line says whether the hoard is
+  `ok`, needs `attention` (a host certificate ends within 7 days, or the
+  sink did not answer, or could not be asked because the day key was busy;
+  a laptop with no sink is not asked) or is `wrong` (a runner lost, a host certificate
+  ended), then each problem, worst first. `hoard --json` and `watch`'s
+  snapshots carry the same as `verdict` and `problems`, each problem a
+  `level` and a sentence; [Runs and hoard
+  JSON](docs/reference/hoard-json.md#verdict) has the rules.
+- **`allmyram watch`** prints the hoard as it changes, one JSON event a
+  line: each runner's state, and each run as it starts, runs and ends, so a
+  viewer keeps its picture current without asking again. It reads this
+  laptop's own ledger as it grows, so the laptop's runs show with any sink,
+  and takes the sink's half (the runners' heartbeats and the runs of other
+  laptops) from a sink upgraded to this version. It never prompts for Touch
+  ID, keeps trying while the sink cannot be reached, and keeps running until
+  you interrupt it. When it loses the sink, its `disconnected` event
+  carries the sink's status in the shape of `runs --json`'s `sink`, so a
+  viewer can tell a busy day key, no sink and a sink too old to follow
+  from other failures without reading words. That status, in `runs --json`
+  and `hoard --json` too, has `too_old` true for a sink too old for what
+  was asked of it. [Runs and hoard
+  JSON](docs/reference/hoard-json.md) has the events.
+- **`allmyram serve`** answers the hoard's questions over HTTP on loopback,
+  for the Mac app: the health, the runs, one run by key or run ID, its
+  output in pages, cancel, and `watch`'s events over a WebSocket, each
+  viewer on its own and one watch inside `serve` feeding them all. Each start prints a new token that every request must
+  carry; it refuses an address that is not loopback, a request naming
+  another `Host`, and any request from a browser page. It exits when its
+  standard input closes, so it stops with the viewer that started it.
+  [The hoard over HTTP](docs/reference/serve-api.md) is its contract.
+- **`allmyram sink-query`** runs one of the sink's named queries and prints
+  its rows, for checking the sink by hand.
+- **`allmyram link-cli` makes `~/.local/bin/allmyram` a link to the running
+  binary** and reports whether the login shell's PATH finds it and whether
+  another `allmyram` comes first. `--check` only reports; `--json` is
+  described in [link-cli](docs/reference/link-cli.md).
+- `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
+  expired day key stops them asking the sink, `runs` and `hoard` leave the
+  sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.
+- After a runner or the sink restarts, the tunnel no longer keeps a
+  connection a command has closed: once it sees the close, it releases the
+  connection when the other end has sent nothing for 5 s. A write to the
+  other end that has not finished in 60 s ends the connection too, since
+  while it waits the tunnel cannot see the command close. A tailcat Client
+  still marked stale (a dial through it failed and nothing has come back
+  through it since) is then closed when its last connection ends, and the
+  next dial makes a new one. Before, the tunnel could refuse that runner
+  or sink for minutes, by estimate about 18 when an upload had filled the
+  buffers.
+  [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
+  the details.
 
 ### The sink
 
@@ -182,11 +218,6 @@ number means anything else.
   place), and collects as before without it.
 - An older sink keeps working: the laptop says it cannot answer queries
   and shows what it knows without it.
-- **The sink counts each run's artifacts.** A run ending carries how many
-  files its kept archive holds and the archive's size, never a name or a
-  byte of content. The `runs` query and `follow`'s run endings gain
-  `artifact_files` and `artifact_bytes`, null when no archive was kept or
-  the runner is older.
 - **The sink streams what it hears with `follow`**, for `allmyram watch`:
   a snapshot of the runners, then each heartbeat and run ending as it
   arrives. It takes at most 8 followers at once and drops one that falls
@@ -194,6 +225,11 @@ number means anything else.
   laptop that follows an older sink is told the sink is too old. When a
   runner goes quiet, the line that says so carries the sink's own time, so
   the laptop reckons the runner's age by the sink's clock.
+- **The sink counts each run's artifacts.** A run ending carries how many
+  files its kept archive holds and the archive's size, never a name or a
+  byte of content. The `runs` query and `follow`'s run endings gain
+  `artifact_files` and `artifact_bytes`, null when no archive was kept or
+  the runner is older.
 - **The sink runs on a Mac.** `allmyram install --role sink --name NAME
   --join` installs it as your LaunchAgent `name.allmyram.sink`, with no
   `sudo`, so a hoard of Macs alone has a sink. It keeps its own copy of
@@ -208,6 +244,33 @@ number means anything else.
   sink](docs/how-to/collect-telemetry-with-a-sink.md#add-the-sink-on-a-mac).
 - Messages that told you to run `allmyram-warden install --role sink` now
   name the Mac's command beside it.
+
+### For people working on allmyram
+
+- **The release workflow signs and notarizes**, each of the two jobs waiting
+  for the owner's approval, and a run started by hand rehearses it without
+  publishing. [How to cut a release](docs/how-to/cut-a-release.md) has the
+  steps.
+- **`just app`** builds Hoard, `just app-test` tests it, and `just
+  app-previews` draws its views to PNG files.
+- **`just app-e2e`** runs Hoard's UI tests in a macOS guest on a Mac
+  runner, so they don't take over your screen; a failed run hands back
+  Xcode's result bundle. `just app-screenshots` takes the docs' pictures
+  the same way.
+- **`just test-race RUNNER`** runs the unit tests under the race detector as
+  an allmyram job.
+- **`skills/using-allmyram`** now tells an agent to choose a runner with
+  `hoard` and find its runs with `runs`.
+
+### Known limits
+
+- A Mac runner runs one native macOS job at a time. It refuses a native job
+  while Linux jobs run, and other jobs while a native one does: there is no
+  queue.
+- Native macOS jobs take only a command and `--time-limit`: no pads,
+  services or environment.
+- A Mac that sleeps drops off the network, which can interrupt a job.
+  Keep a Mac runner awake.
 
 ## v0.1.2 (2026-12-10)
 

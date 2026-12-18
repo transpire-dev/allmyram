@@ -223,7 +223,7 @@ Linux remains the default. To select a native guest from the laptop, use
 a client and runner with native job support.
 
 ```sh
-allmyram run --runner gavins-mac-mini --target macos -- /usr/bin/xcodebuild -version
+allmyram run --runner macbook --target macos -- /usr/bin/xcodebuild -version
 ```
 
 A native job runs its argument vector at the root of the submitted snapshot
