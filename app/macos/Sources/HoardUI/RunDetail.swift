@@ -74,6 +74,18 @@ public struct RunDetail: Sendable, Hashable {
             if let s = end.state { f.append(Field("Final state", s)) }
             f.append(Field("Told by", end.from == "sink" ? "the sink" : "this laptop, watching"))
             groups.append(FieldGroup(title: "Ending", fields: f))
+            if let a = end.artifacts {
+                var af: [Field] = []
+                if let why = a.notKept {
+                    af.append(Field("Not kept", why))
+                } else {
+                    let noun = a.files == 1 ? "file" : "files"
+                    af.append(Field("Files", "\(a.files) \(noun), \(Format.bytes(a.bytes))"))
+                    if let t = time(a.expires) { af.append(Field("Kept until", t)) }
+                    if let n = a.skipped, n > 0 { af.append(Field("Left out", String(n))) }
+                }
+                groups.append(FieldGroup(title: "Artifacts", fields: af))
+            }
         }
 
         if let live = run.live {
