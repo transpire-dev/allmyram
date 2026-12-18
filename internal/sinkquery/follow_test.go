@@ -58,11 +58,11 @@ func TestFollowLinesMarshalAsWritten(t *testing.T) {
 				MemoryPeakBytes: 268435456, MemoryLimitBytes: 1073741824,
 				UsedGiBMinutes: 0.5, ReservedGiBMinutes: 1.75, CoreMinutes: 1.25,
 				TmpPeakBytes: ptr(int64(4096)), OverlayPeakBytes: nil,
-				ArtifactFiles: ptr(int64(3)), ArtifactBytes: nil,
+				ArtifactFiles: ptr(int64(3)), ArtifactBytes: ptr(int64(2048)),
 			}},
 			`{"type":"run_end","run_end":{"runner":"alpha","run_id":"r-0000000000000001","reason":"Completed","exit_code":0,` +
 				`"created":1765807500000000000,"finished":1765807615000000000,"memory_peak_bytes":268435456,"memory_limit_bytes":1073741824,` +
-				`"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null,"artifact_files":3,"artifact_bytes":null}}`,
+				`"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null,"artifact_files":3,"artifact_bytes":2048}}`,
 		},
 		{
 			FollowLine{Type: FollowRunnerQuiet, Time: ptr(at(1765807620500000000)), Quiet: &RunnerQuiet{Runner: "bravo", LastHeartbeat: at(1765807560000000000)}},
