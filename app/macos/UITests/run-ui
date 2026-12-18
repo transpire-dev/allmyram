@@ -162,7 +162,7 @@ if [[ $mode == screenshots ]]; then
     # A failed download is only a warning from allmyram run.
     for shot in menu runs run-window hoard settings; do
         for look in light dark; do
-            found=$(find "$fetched" -name "$shot-$look.png" -newer "$stage/submitted" 2>/dev/null)
+            found=$(find "$fetched" -name "$shot-$look.png" -newer "$stage/submitted" 2>/dev/null) || true
             [[ -n $found ]] || { echo "run-ui: $shot-$look.png did not come back" >&2; exit 1; }
             echo "$found"
         done
