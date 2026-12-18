@@ -354,8 +354,9 @@ func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner b
 		if publishesPads(rec) {
 			wait = r.padResultWait
 		}
-		awaitedArchive = awaitedArchive || awaitsArchive(rec)
-		if awaitsArchive(rec) || (awaitedArchive && rec.Artifacts != nil) {
+		archive := awaitsArchive(rec)
+		awaitedArchive = awaitedArchive || archive
+		if archive || (awaitedArchive && rec.Artifacts != nil) {
 			wait = max(wait, r.artifactsWait)
 		}
 		return wait
