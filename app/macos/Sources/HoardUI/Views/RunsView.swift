@@ -30,7 +30,7 @@ public struct RunsView: View {
         let clock = fixedClock ?? ViewClock()
         return GeometryReader { pane in
             VStack(spacing: 0) {
-                filters
+                RunFilters(runs: runs)
                 if let notice {
                     NoticeRow(notice)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -63,21 +63,26 @@ public struct RunsView: View {
             .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
         }
     }
+}
 
-    private var filters: some View {
+/// The pop-ups that narrow the list, and how many runs are left.
+struct RunFilters: View {
+    @Bindable var runs: RunsModel
+
+    var body: some View {
         HStack(spacing: 14) {
             Picker("Repository", selection: $runs.repo) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.repoChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(width: 220)
+            .frame(minWidth: 130, maxWidth: 220)
             Picker("Runner", selection: $runs.runner) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.runnerChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(width: 200)
+            .frame(minWidth: 110, maxWidth: 200)
             Picker("State", selection: $runs.outcome) {
                 Text("All").tag(RunOutcome?.none)
                 Divider()
@@ -87,8 +92,9 @@ public struct RunsView: View {
                     Text(o.title).tag(Optional(o))
                 }
             }
-            .frame(width: 180)
-            Spacer(minLength: 0)
+            .frame(minWidth: 100, maxWidth: 180)
+            // The pop-ups take their full width before this takes any.
+            Spacer(minLength: 0).layoutPriority(-1)
             Text(runs.countText)
                 .foregroundStyle(.secondary)
                 .monospacedDigit()

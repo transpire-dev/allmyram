@@ -142,6 +142,14 @@ import Testing
         #expect(m.rows(clock).map(\.id) == ["r-00000000000000e1"])
     }
 
+    @Test func theFiltersFitTheNarrowestPane() {
+        let m = model()
+        m.repo = "example" // the count is then at its longest
+        let narrowest = CGSize(width: 560, height: 60)
+        let host = NSHostingController(rootView: RunFilters(runs: m))
+        #expect(host.sizeThatFits(in: narrowest).width <= narrowest.width)
+    }
+
     @Test func filterChoicesComeFromTheRunsAndTheHoard() {
         let m = model()
         #expect(m.repoChoices.map(\.title) == ["example", "toolkit", "webshop", "sent from elsewhere"])

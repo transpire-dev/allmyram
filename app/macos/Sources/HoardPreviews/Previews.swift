@@ -136,6 +136,9 @@ struct Previews {
         failed.runs.detail?.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage))
         scenes.append(Scene(name: "runs-failed-run", size: windowSize,
                             view: AnyView(HoardWindow(model: failed, clock: clock))))
+        // The same on a small screen, where the list's pane is narrow.
+        scenes.append(Scene(name: "runs-narrow", size: CGSize(width: 1024, height: 680),
+                            view: AnyView(HoardWindow(model: failed, clock: clock))))
 
         // The detail pane's buttons, a key too long for one line, and a
         // Copy as JSON that serve refused.
