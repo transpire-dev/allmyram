@@ -78,11 +78,16 @@ const defaultArtifactsTimeout = 10 * time.Minute
 // clamped to [1 h, 168 h].
 func keepFor(created, finished time.Time) time.Duration {
 	const least, most = time.Hour, 168 * time.Hour
-	run := finished.Sub(created)
-	if run >= most/24 { // also keeps 24 × run from overflowing
+	// Clamped before multiplying, so that a record's wild times can't wrap
+	// 24 × run around.
+	switch run := finished.Sub(created); {
+	case run <= 0:
+		return least
+	case run >= most/24:
 		return most
+	default:
+		return max(24*run, least)
 	}
-	return max(24*run, least)
 }
 
 // artifactPath is where the runner keeps a run's archive.
@@ -170,14 +175,22 @@ func (r *Runner) keepArtifacts(e *ending) error {
 	if r.cfg.Backend == BackendWarden && !e.native {
 		r.restoreArtifactsAccess(e.runID)
 	}
-	if r.ctx.Err() == nil {
+	// The call ends with the runner, and with whoever drives the ending
+	// (Reconcile, at start-up), whichever goes first.
+	stopping := func() bool { return r.ctx.Err() != nil || (e.ctx != nil && e.ctx.Err() != nil) }
+	if !stopping() {
 		ctx, cancel := context.WithTimeout(r.ctx, r.artifactsTimeout)
+		unhook := func() bool { return false }
+		if e.ctx != nil {
+			unhook = context.AfterFunc(e.ctx, cancel)
+		}
 		resp, err := r.sandbox(e.native).Artifacts(ctx, warden.ArtifactsRequest{RunID: e.runID, Recipient: rec.ClientKey})
+		unhook()
 		cancel()
 		// An answer that came, the backend's refusal included, is the
 		// answer, even as the runner stops.
 		var werr *warden.Error
-		if err == nil || errors.As(err, &werr) || r.ctx.Err() == nil {
+		if err == nil || errors.As(err, &werr) || !stopping() {
 			e.artifactsDone, e.artifacts = true, r.artifactsResult(e, rec, resp, err)
 			r.recordArtifacts(e.runID, e.artifacts)
 			return nil
@@ -208,7 +221,7 @@ func (r *Runner) artifactsResult(e *ending, rec Record, resp warden.ArtifactsRes
 		r.localLog.Error("artifacts: the backend's answer", "run_id", e.runID, "err", err)
 		r.log.Error("could not archive the run's artifacts (the backend's answer is in the local log)", "run_id", e.runID)
 		return &ArtifactsResult{NotKept: notKeptArchiveFailed}
-	case resp.NotKept == artifacts.NotKeptTooLarge:
+	case resp.NotKept == artifacts.NotKeptTooLarge, resp.NotKept == artifacts.NotKeptJobNotStopped:
 		return &ArtifactsResult{NotKept: resp.NotKept, Skipped: resp.Skipped}
 	case resp.NotKept != "":
 		r.localLog.Error("artifacts: the backend's answer", "run_id", e.runID, "not_kept", resp.NotKept)
@@ -229,7 +242,10 @@ func (r *Runner) artifactsResult(e *ending, rec Record, resp warden.ArtifactsRes
 		r.log.Error("could not store the run's artifacts", "run_id", e.runID, "err", err)
 		return &ArtifactsResult{NotKept: notKeptStoreFailed, Skipped: resp.Skipped}
 	}
-	r.log.Info("kept the run's artifacts", "run_id", e.runID, "files", resp.Files, "bytes", fi.Size(), "skipped", resp.Skipped)
+	r.log.Info("kept the run's artifacts", "run_id", e.runID, "files", resp.Files, "bytes", fi.Size())
+	if resp.Skipped > 0 {
+		r.localLog.Info("artifacts: entries left out of the archive", "run_id", e.runID, "skipped", resp.Skipped)
+	}
 	// A run whose end could not be written yet ends now, as far as the
 	// record will say: its final write sets Finished to about this time.
 	finished := rec.Finished

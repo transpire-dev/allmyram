@@ -14,6 +14,7 @@ import (
 	"errors"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -124,6 +125,10 @@ func TestKeepFor(t *testing.T) {
 		0:                          time.Hour,
 		-time.Minute:               time.Hour,
 		100 * 365 * 24 * time.Hour: 168 * time.Hour,
+		// A record's wild times must not wrap 24 × run around.
+		time.Duration(math.MinInt64 / 23): time.Hour,
+		math.MinInt64:                     time.Hour,
+		math.MaxInt64:                     168 * time.Hour,
 	} {
 		if got := keepFor(start, start.Add(run)); got != want {
 			t.Errorf("keepFor(run of %v) = %v, want %v", run, got, want)
@@ -357,6 +362,9 @@ func TestArtifactsNotKeptReasons(t *testing.T) {
 		"unknown reason": {func(f *fakeBackend) {
 			f.artifactsNotKept = "file secret-name.txt too odd"
 		}, "could not archive the artifacts (details in the runner's log)"},
+		"job not stopped": {func(f *fakeBackend) {
+			f.artifactsNotKept = artifacts.NotKeptJobNotStopped
+		}, "the job could not be stopped, so its artifacts were not archived"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newTestRig(t)
@@ -1006,5 +1014,57 @@ func TestArtifactsCopiedButSourceStuck(t *testing.T) {
 	}
 	if b, err := os.ReadFile(dst); err != nil || string(b) != "ciphertext" {
 		t.Errorf("stored %q %v", b, err)
+	}
+}
+
+// The log the sink gets says only whether there were artifacts, how many
+// files and how large; what was left out stays local.
+func TestKeptArtifactsLogLine(t *testing.T) {
+	g := newTestRig(t)
+	local := &logBuffer{}
+	g.r.localLog = slog.New(slog.NewTextHandler(local, nil))
+	pub, _ := testClientKey(t)
+	g.r.backend = &skippingBackend{fakeBackend: g.backend, skipped: 3}
+	g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	if !strings.Contains(g.logs.String(), "kept the run's artifacts") || strings.Contains(g.logs.String(), "skipped") {
+		t.Errorf("shipped log:\n%s", g.logs)
+	}
+	if !strings.Contains(local.String(), "skipped=3") {
+		t.Errorf("local log does not say what was left out:\n%s", local)
+	}
+}
+
+// Reconcile's archive ends with Reconcile's context, so a wedged warden
+// can't hold the runner's start, nor a SIGTERM during it: the ending stays
+// pending for the next start.
+func TestReconcileArchiveEndsWithItsContext(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	e := g.pendingEnding(pub, Exited, time.Now().UTC())
+	g.r.Close()
+	r := New(g.cfg, g.backend)
+	t.Cleanup(r.Close)
+	r.SetLog(slog.New(slog.NewTextHandler(g.logs, nil)))
+	r.localLog, r.store.Log = r.log, r.log
+	ctx, cancel := context.WithCancel(context.Background())
+	g.backend.onArtifacts = func(actx context.Context, req warden.ArtifactsRequest) error {
+		if req.Discard {
+			return nil
+		}
+		cancel() // SIGTERM arrives while the warden is wedged
+		select {
+		case <-actx.Done():
+			return actx.Err()
+		case <-time.After(5 * time.Second):
+			return errors.New("the archive outlived Reconcile's context")
+		}
+	}
+	start := time.Now()
+	_ = r.Reconcile(ctx)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("Reconcile took %v after its context ended", d)
+	}
+	if rec := g.record(e.runID); !rec.TeardownPending || rec.Artifacts != nil {
+		t.Errorf("record %+v, want the ending left for the next start", rec)
 	}
 }

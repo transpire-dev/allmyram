@@ -1147,6 +1147,9 @@ type ending struct {
 	// cleaned is set once the run's pads are published and its staged
 	// files removed.
 	cleaned bool
+	// ctx, if set, is the context of whoever drives the ending besides
+	// the runner (Reconcile's): archiving its artifacts ends with it too.
+	ctx context.Context
 }
 
 // heard merges what a Stop said of whether the job's container started
@@ -1730,7 +1733,7 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.removeStaged(rec.RunID)
 			continue
 		}
-		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted, unstarted: jobNeverRan(rec)}
+		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted, unstarted: jobNeverRan(rec), ctx: ctx}
 		if rec.Job.Target == job.TargetMacOS {
 			// The Mac runner reaps all native clones before Reconcile.
 			if rec.LogPath == "" {
