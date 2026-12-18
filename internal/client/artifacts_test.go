@@ -760,3 +760,19 @@ func TestArtifactsCommandSaysWhatThereIs(t *testing.T) {
 		t.Errorf("stderr %q, want %q", stderr.String(), want)
 	}
 }
+
+// An allmyram-artifacts that is a symlink is the user's own arrangement:
+// no .gitignore is written through it into wherever it leads.
+func TestMakeArtifactsDirWritesNoGitignoreThroughASymlink(t *testing.T) {
+	target := t.TempDir()
+	link := filepath.Join(t.TempDir(), DefaultArtifactsDir)
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeArtifactsDir(link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(target, ".gitignore")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a .gitignore where the link leads (%v); want none", err)
+	}
+}

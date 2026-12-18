@@ -1201,3 +1201,23 @@ func TestArtifactsCommandFindsTheRunnerInTheLedger(t *testing.T) {
 		t.Errorf("code=%d stdout=%q stderr=%q; want 1 failing to reach smaug", code, out, errs)
 	}
 }
+
+// A run missing from a ledger that could not be read whole may be in the
+// part that was not: artifacts says so, and names what it could not read.
+func TestArtifactsCommandSaysTheLedgerWasNotReadWhole(t *testing.T) {
+	config := ledgerConfig(t)
+	appendLines(t, config, submitted(time.Hour, "k1", "alpha", "rk", "good"))
+	d, err := laptopdir.Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := isoWeekFile(time.Now().AddDate(0, 0, -7)) + ".zst"
+	if err := os.WriteFile(filepath.Join(d.File("ledger"), bad), []byte("not zstd at all"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs := runCmd(t, "artifacts", "--config", config, "r-0123456789abcdef")
+	want := `allmyram artifacts: run "r-0123456789abcdef" is not in the part of this laptop's ledger that could be read (could not read ` + bad + "); name its runner with --runner\n"
+	if code != 2 || out != "" || errs != want {
+		t.Errorf("code=%d stdout=%q stderr=%q; want 2 and %q", code, out, errs, want)
+	}
+}

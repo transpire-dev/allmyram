@@ -755,7 +755,7 @@ func ledgerRunner(configPath, runID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lines, _, _, err := ledger.Open(d).Read(time.Time{})
+	lines, skipped, unread, err := ledger.Open(d).Read(time.Time{})
 	if err != nil {
 		return "", fmt.Errorf("could not read the ledger: %w", err)
 	}
@@ -763,6 +763,17 @@ func ledgerRunner(configPath, runID string) (string, error) {
 		if r.RunID == runID && r.Runner != "" {
 			return r.Runner, nil
 		}
+	}
+	// The run may be in what could not be read.
+	var missed []string
+	if len(unread) > 0 {
+		missed = append(missed, "could not read "+strings.Join(unread, ", "))
+	}
+	if skipped > 0 {
+		missed = append(missed, fmt.Sprintf("skipped %d unreadable lines", skipped))
+	}
+	if len(missed) > 0 {
+		return "", fmt.Errorf("run %q is not in the part of this laptop's ledger that could be read (%s)", runID, strings.Join(missed, "; "))
 	}
 	return "", fmt.Errorf("run %q is not in this laptop's ledger", runID)
 }

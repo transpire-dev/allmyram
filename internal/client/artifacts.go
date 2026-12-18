@@ -148,12 +148,12 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 // makeArtifactsDir makes dir, if it is not there, with a .gitignore that
 // ignores everything in it: fetched artifacts are often put in a working
 // tree, and must stay out of the snapshots of the runs that follow. A
-// DefaultArtifactsDir that is there without one gets one too (it may be
-// left by a fetch that could not write it); any other directory that is
-// there is the user's, and is left as it is, as is a .gitignore that is
-// there.
+// DefaultArtifactsDir directory that is there without one gets one too (it
+// may be left by a fetch that could not write it); any other directory
+// that is there, or a symlink, is the user's, and is left as it is, as is
+// a .gitignore that is there.
 func makeArtifactsDir(dir string) error {
-	_, err := os.Lstat(dir)
+	fi, err := os.Lstat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -161,7 +161,9 @@ func makeArtifactsDir(dir string) error {
 		}
 	case err != nil:
 		return err
-	case filepath.Base(dir) != DefaultArtifactsDir:
+	case filepath.Base(dir) != DefaultArtifactsDir || !fi.IsDir():
+		// A symlink is the user's too: a .gitignore written through it
+		// would land wherever it leads.
 		return nil
 	}
 	f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
