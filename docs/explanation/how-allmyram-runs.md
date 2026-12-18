@@ -308,18 +308,20 @@ it in its command's environment, in the guest.
 When the run ends, however it ended, unless it never started, the
 directory is archived: tar, then zstd, then age, encrypted to the client
 key of the laptop that submitted the run. The warden builds the archive,
-or for a native macOS guest the Mac does, reading the guest's `tar` stream
-before the guest is deleted; either way only ciphertext leaves it. The
-runner moves the archive into its artifacts store and records on the run
+or for a native macOS guest the Mac does, encrypting the guest's `tar`
+stream as it reads it, before the guest is deleted; either way only
+ciphertext is written out. The runner moves the archive into its artifacts store and records on the run
 the file count, the archive's size and when it expires. Links, special
 files and files the warden could not read are left out and counted. Over
 1 GiB of file content nothing is kept, and the run records why; no
 artifact failure changes the job's result. While the job runs, and until
 they are archived, its files are plaintext where it wrote them, as its
 workspace is: on a Linux runner's disk, on the disk of a Mac runner's VM,
-or in a native job's guest. Once the run's teardown is done the runner
-holds only the archive, which it cannot open: the key that opens it is on
-the laptop alone.
+or in a native job's guest. Once archived they are removed, and the
+runner holds only the archive, which it cannot open: the key that opens
+it is on the laptop alone. Files a runner or its VM stopped before
+archiving or removing stay where they are until its next start deals
+with them, and, as with a workspace, files it fails to remove stay too.
 
 Only the laptop that submitted the run can fetch it. The runner serves the
 archive to a session whose client key is the one the run recorded, and
