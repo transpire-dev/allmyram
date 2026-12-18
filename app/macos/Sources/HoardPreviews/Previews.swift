@@ -6,6 +6,10 @@
 // the view models are fed fixture events and pages directly.
 //
 // Usage: HoardPreviews OUTPUT-DIRECTORY
+//        HoardPreviews --scenario FILE
+//
+// --scenario writes the same made-up hoard as a fakeserve scenario, for the
+// real app to show when its screenshots are taken (just app-screenshots).
 //
 // Each view is drawn by an NSHostingView in an off-screen window and
 // captured with cacheDisplay. ImageRenderer is not used: it cannot draw
@@ -23,8 +27,17 @@ import SwiftUI
 struct Previews {
     static func main() {
         let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--scenario" {
+            do {
+                try Fixtures.scenario().write(to: URL(fileURLWithPath: args[2]))
+            } catch {
+                FileHandle.standardError.write(Data("HoardPreviews: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+            return
+        }
         guard args.count == 2, !args[1].hasPrefix("-") else {
-            FileHandle.standardError.write(Data("usage: HoardPreviews OUTPUT-DIRECTORY\n".utf8))
+            FileHandle.standardError.write(Data("usage: HoardPreviews OUTPUT-DIRECTORY | --scenario FILE\n".utf8))
             exit(2)
         }
         let out = URL(fileURLWithPath: args[1], isDirectory: true)

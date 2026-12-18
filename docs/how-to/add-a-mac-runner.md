@@ -419,8 +419,14 @@ untracked files, with the generated project, scenario and arm64
 
 Only the disposable VM runs XCUITest. If the runner is unavailable the
 command fails. The result count comes from the guest's XCTest result
-bundle. Zero tests or any skipped test fails the run. The bundle goes
-away with the VM, so use the job log to investigate failures.
+bundle. Zero tests or any skipped test fails the run. When a test fails,
+the bundle comes back as the job's artifacts, in `build/app-e2e/`; open it
+in Xcode.
+
+`just app-screenshots` uses the same runner to take pictures of Hoard,
+light and dark, on the guest's screen, and fetches them to
+`build/app-screenshots/`. They show a made-up hoard, the one
+`just app-previews` draws.
 
 CI runs the same tests with `just app-e2e-local` on GitHub's macOS
 runner, which is itself a VM. That recipe builds and tests in the

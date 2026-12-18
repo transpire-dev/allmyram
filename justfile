@@ -300,11 +300,11 @@ docs-serve *ARGS:
 # while allmyram has no serve command. No test reads ~/.config/allmyram or can prompt for Touch ID.
 [group('app')]
 [positional-arguments]
-[doc("Test the Mac app's core, HoardKit (app/macos), with swift test, and vet fakeserve. Use after changing app/macos. ARGS go to swift test, such as --filter HoardStoreTests.")]
+[doc("Test the Mac app's core, HoardKit (app/macos), with swift test, and vet and test fakeserve. Use after changing app/macos. ARGS go to swift test, such as --filter HoardStoreTests.")]
 app-test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    (cd app/macos/fakeserve && go vet ./...)
+    (cd app/macos/fakeserve && go vet ./... && go test ./...)
     # Leave out the line for each test started and passed; failures, skips with their reasons, and the count stay.
     cd app/macos && swift test "$@" 2>&1 | grep -vE '^(◇ |✔ Test [^ (]+\(|✔ Suite |\[[0-9]+/[0-9]+\] |Building for|Build complete|Test Suite .All tests|	 Executed 0 tests)'
 
@@ -360,6 +360,13 @@ app-previews:
 app-e2e *ARGS:
     #!/bin/bash
     exec bash app/macos/UITests/run-ui submit "$@"
+
+# The pictures come back as the job's artifacts. They show HoardFixtures' made-up hoard, never the real one.
+[group('app')]
+[doc("Take screenshots of Hoard, light and dark, in an allmyram macOS VM and fetch them to build/app-screenshots/. Use to refresh the docs' pictures (docs/images/hoard/) after changing a view. Picks the runner as app-e2e does.")]
+app-screenshots:
+    #!/bin/bash
+    exec bash app/macos/UITests/run-ui screenshots
 
 [group('app')]
 [positional-arguments]

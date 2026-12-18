@@ -18,6 +18,14 @@ targets:
     platform: macOS
     sources:
       - path: Sources/Hoard
+      # The allmyram inside Hoard, which bundle.sh puts there in a release.
+      # Only run-ui's screenshots build one, for Settings to show.
+      - path: ../../build/e2e/Helpers/allmyram
+        optional: true
+        buildPhase:
+          copyFiles:
+            destination: wrapper
+            subpath: Contents/Helpers
     dependencies:
       - package: HoardPkg
         product: HoardKit

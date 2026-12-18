@@ -270,6 +270,33 @@ public enum Fixtures {
         return outputPage(frames)
     }
 
+    // MARK: fakeserve
+
+    /// The hoard when all is well, as a fakeserve scenario: what the real
+    /// app shows in the docs' screenshots. fakeserve moves its times to the
+    /// moment it starts.
+    public static func scenario() throws -> Data {
+        func object(_ json: String) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] ?? [:]
+        }
+        func ok(_ body: [String: Any]) -> [String: Any] { ["status": 200, "body": body] }
+        let health = try object(healthAllWell)
+        let snapshot: [String: Any] = ["type": "snapshot", "time": t("14:07"), "health": health]
+        let event = String(decoding: try JSONSerialization.data(withJSONObject: snapshot), as: UTF8.self)
+        // One answer per route, so the failed run's two pages are one here.
+        let frames = try [outputFirstPage, outputSecondPage].flatMap { try object($0)["frames"] as? [Any] ?? [] }
+        return try JSONSerialization.data(withJSONObject: [
+            "now": t("14:07"),
+            "routes": [
+                "GET /v1/hoard": ok(health),
+                "GET /v1/runs": ok(try object(runList(runsAllWell))),
+                "GET /v1/runs/k-fail/output": ok(["frames": frames, "more": false]),
+                "GET /v1/runs/k-check/output": ok(try object(outputRunningPage)),
+            ],
+            "events": [event],
+        ] as [String: Any], options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+    }
+
     // MARK: stores
 
     public static func decode<T: Decodable>(_ type: T.Type, _ json: String) -> T {

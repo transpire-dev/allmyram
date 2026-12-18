@@ -29,6 +29,10 @@
 //	starts_file       a file to which each start appends one line, and
 //	                  "eof" when its input ends or "signal" on SIGINT or
 //	                  SIGTERM
+//	now               the moment the scenario was written for; every time in
+//	                  its routes and events moves by the same amount, so
+//	                  that this moment is when fakeserve starts. Without
+//	                  it, times stay as written
 //	release_file      once its input ends, wait for this file to exist
 //	                  before exiting
 //
@@ -109,6 +113,46 @@ type scenario struct {
 	Silent          bool             `json:"silent"`
 	StartsFile      string           `json:"starts_file"`
 	ReleaseFile     string           `json:"release_file"`
+	Now             string           `json:"now"`
+}
+
+// scenarioTime is a time as the API writes it, or an output frame's time in
+// nanoseconds since the epoch.
+var scenarioTime = regexp.MustCompile(`"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"|"time":\s*\d{19}\b`)
+
+// moveTo moves every time in the routes and events so that the scenario's
+// "now" falls on now.
+func (sc *scenario) moveTo(now time.Time) error {
+	if sc.Now == "" {
+		return nil
+	}
+	written, err := time.Parse(time.RFC3339Nano, sc.Now)
+	if err != nil {
+		return err
+	}
+	by := now.Sub(written)
+	move := func(m string) string {
+		if digits := strings.TrimSpace(strings.TrimPrefix(m, `"time":`)); digits != m {
+			ns, err := strconv.ParseInt(digits, 10, 64)
+			if err != nil {
+				return m
+			}
+			return `"time":` + strconv.FormatInt(ns+int64(by), 10)
+		}
+		t, err := time.Parse(time.RFC3339Nano, strings.Trim(m, `"`))
+		if err != nil {
+			return m
+		}
+		return t.Add(by).UTC().Format(`"2006-01-02T15:04:05.000000000Z"`)
+	}
+	for key, rt := range sc.Routes {
+		rt.Body = json.RawMessage(scenarioTime.ReplaceAllStringFunc(string(rt.Body), move))
+		sc.Routes[key] = rt
+	}
+	for i, e := range sc.Events {
+		sc.Events[i] = scenarioTime.ReplaceAllStringFunc(e, move)
+	}
+	return nil
 }
 
 type logged struct {
@@ -154,6 +198,10 @@ func main() {
 	}
 	if err := json.Unmarshal(b, &sc); err != nil {
 		fmt.Fprintln(os.Stderr, "fakeserve: scenario:", err)
+		os.Exit(1)
+	}
+	if err := sc.moveTo(time.Now()); err != nil {
+		fmt.Fprintln(os.Stderr, "fakeserve: scenario: now:", err)
 		os.Exit(1)
 	}
 	for key := range sc.Routes {
