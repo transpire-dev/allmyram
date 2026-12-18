@@ -91,9 +91,12 @@ and makes its own tailcat identity, so the second client also needs
 `alpha`'s pinned entry and a runner that admits both clients' tailcat
 keys. Setting that up was not worked out here. With it in place, the
 step is: from the owner's client, a job that leaves its artifacts
-unfetched; from the second, `allmyram artifacts --runner alpha RUN`
-(expect the answer for a run with no artifacts, exit 1) and `allmyram
-attach --runner alpha RUN` (expect no artifact figures and no fetch).
+unfetched; from the second, `allmyram artifacts --config DIR/client.json
+--runner alpha RUN` (expect the answer for a run with no artifacts, exit
+1) and `allmyram attach --config DIR/client.json --runner alpha RUN`
+(expect no artifact figures and no fetch). Without `--config` on the
+owner's laptop these use the owner's client, which would fetch the
+archive itself.
 
 ## Step 4: over the limit, and the disk floor
 
@@ -181,7 +184,7 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
   `allmyram revoke`, which asks for Touch ID. With it in place: the
   second client runs a job on `alpha` that leaves its artifacts
   unfetched; the owner's client revokes the second client's key
-  (`init` writes no `.pub` file; `ssh-keygen -y -f` of its `client`
+  (`init` writes no `client.pub`; `ssh-keygen -y -f` of its `client`
   file gives the authorized-key line `revoke` takes); a command from the
   owner's client to `alpha` lets the runner learn of it. The runner's
   log should then say the run's artifacts were deleted, and the run's
