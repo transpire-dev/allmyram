@@ -1450,3 +1450,32 @@ func TestAttachDoesNotWaitForArtifactsBehindAFailingStop(t *testing.T) {
 		t.Fatal("attach waited for artifacts behind a Stop that keeps failing")
 	}
 }
+
+// Once a Stop fails, attach stops waiting for the artifacts and keeps only
+// the pads' shorter wait.
+func TestTeardownWaitDropsArtifactsWhenStopFails(t *testing.T) {
+	g := newTestRig(t)
+	g.r.padResultWait = 200 * time.Millisecond
+	g.r.artifactsWait = time.Minute
+	pub, _ := testClientKey(t)
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
+		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC(),
+		ClientKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), ClientKeyID: ssh.FingerprintSHA256(pub)}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(50*time.Millisecond, func() { g.r.stopFailed.Store(rec.RunID, struct{}{}) })
+	done := make(chan error, 1)
+	go func() {
+		_, err := g.r.waitForTeardownResults(context.Background(), rec, true)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("waitForTeardownResults: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach kept the artifacts' wait after the Stop failed")
+	}
+}

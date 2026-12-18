@@ -274,7 +274,7 @@ A JSON object:
 | `teardown_pending` | the run ended but its sandbox isn't stopped yet |
 | `pads` | what became of each scratch pad |
 | `usage` | what the run used; see below. Absent for a run nothing was measured for, as one an older runner finished |
-| `artifacts` | what became of the run's artifacts; see below. Shown only to the laptop that submitted the run, and absent until the runner has settled them, or when the run kept none |
+| `artifacts` | what became of the run's artifacts; see below. Shown only to the laptop that submitted the run. Absent until the runner has settled them, and for a run whose job wrote none; a run that kept none for a reason says why in `not_kept` |
 
 `usage`, in all once the run has ended, and for a run that is still going the figures so far (the memory peak and CPU time the runner last read, and the peaks of its probes; absent until the runner has read the first):
 

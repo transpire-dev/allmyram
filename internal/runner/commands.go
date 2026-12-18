@@ -343,23 +343,25 @@ func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner b
 	if active(rec.State) || !awaited(rec) {
 		return rec, nil
 	}
-	var wait time.Duration
-	if publishesPads(rec) {
-		wait = r.padResultWait
+	// What is awaited can shrink (a Stop fails), so the deadline is
+	// worked out again on each look.
+	start := time.Now()
+	waitFor := func(rec Record) time.Duration {
+		var wait time.Duration
+		if publishesPads(rec) {
+			wait = r.padResultWait
+		}
+		if awaitsArchive(rec) {
+			wait = max(wait, r.artifactsWait)
+		}
+		return wait
 	}
-	if awaitsArchive(rec) {
-		wait = max(wait, r.artifactsWait)
-	}
-	deadline := time.NewTimer(wait)
-	defer deadline.Stop()
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
-	for awaited(rec) {
+	for awaited(rec) && time.Since(start) < waitFor(rec) {
 		select {
 		case <-ctx.Done():
 			return rec, ctx.Err()
-		case <-deadline.C:
-			return rec, nil
 		case <-tick.C:
 		}
 		var err error
