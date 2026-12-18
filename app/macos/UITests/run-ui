@@ -11,7 +11,7 @@ usage() {
     echo "       just app-screenshots                    (run-ui screenshots)"
     echo "app-e2e runs the tests in an allmyram macOS guest."
     echo "When they fail, the result bundle is fetched to build/app-e2e/."
-    echo "app-screenshots takes the docs' pictures in a guest, into build/app-screenshots/."
+    echo "app-screenshots takes the docs' pictures in a guest, into build/app-screenshots/RUN/."
     echo "Select a macOS runner with ALLMYRAM_UI_RUNNER or git config --local allmyram.uiRunner NAME."
     echo "Remote runs need Go and XcodeGen here. The client builds from this checkout."
     echo "Set ALLMYRAM_CLIENT or ALLMYRAM_CONFIG to override the client or config."
@@ -112,7 +112,7 @@ trap 'rm -rf "$stage"' EXIT
 case $mode in
     submit) guest=guest fetched=$PWD/build/app-e2e ;;
     screenshots)
-        guest=guest-screenshots fetched=$stage/fetched pictures=$PWD/build/app-screenshots
+        guest=guest-screenshots fetched=$PWD/build/app-screenshots
         # The allmyram inside Hoard, tagged in a disposable clone with the
         # version the made-up hoard's runs were sent with: Settings shows it.
         git clone -q --local . "$stage/cli"
@@ -157,10 +157,3 @@ if [[ $mode == screenshots ]]; then mv "$stage/scenario.json" build/e2e/scenario
 git add -f -- app/macos build
 "$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos \
     --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" "$@"
-if [[ $mode == screenshots ]]; then
-    # Only now that the new pictures are here are the last ones replaced.
-    rm -rf "$pictures"
-    mkdir -p "$pictures"
-    mv "$fetched"/r-*/*.png "$pictures/"
-    ls "$pictures"
-fi

@@ -27,7 +27,7 @@ final class HoardScreenshots: XCTestCase {
         let allmyram = try XCTUnwrap(environment["HOARD_E2E_ALLMYRAM"])
         let app = launch(["-allmyramPath", allmyram], dark: dark)
         let openHoard = openMenu(app)
-        XCTAssertTrue(app.staticTexts.matching(shows("just check")).firstMatch.waitForExistence(timeout: 10),
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows("just check")).firstMatch.waitForExistence(timeout: 10),
                       "The menu shows no runs: \(app.debugDescription)")
         let menu = try container(of: openHoard, in: app)
         keep(try screen(menu.frame.union(app.statusItems.firstMatch.frame)), "menu", dark)
