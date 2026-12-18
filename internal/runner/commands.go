@@ -130,12 +130,23 @@ func ownsRun(rec Record, s sshsrv.Session) bool {
 // is under way, and that has not settled them yet. A run that left none
 // records nothing, so its ending notes that in noArtifacts until the
 // teardown is done.
-func (r *Runner) artifactsToCome(rec Record) bool {
-	if _, none := r.noArtifacts.Load(rec.RunID); none {
-		return false
+//
+// The note goes once the final end is written, so a record read before
+// then may find it gone: when there is none, the record is read again
+// after looking, and the answer, and the record returned, are from that
+// read. A record that cannot be read again leaves the one given.
+func (r *Runner) artifactsToCome(rec Record) (Record, bool) {
+	toCome := func(rec Record) bool {
+		return rec.ClientKey != "" && rec.Reason != "StartFailed" && rec.Artifacts == nil &&
+			(active(rec.State) || rec.TeardownPending)
 	}
-	return rec.ClientKey != "" && rec.Reason != "StartFailed" && rec.Artifacts == nil &&
-		(active(rec.State) || rec.TeardownPending)
+	if _, none := r.noArtifacts.Load(rec.RunID); none || !toCome(rec) {
+		return rec, false
+	}
+	if cur, err := r.store.Get(rec.RunID); err == nil {
+		rec = cur
+	}
+	return rec, toCome(rec)
 }
 
 func (r *Runner) cmdCancel(ctx context.Context, s sshsrv.Session) error {
@@ -217,7 +228,8 @@ func (r *Runner) artifactsHeader(rec Record) ArtifactsHeader {
 		}
 		return ArtifactsHeader{NotKept: a.NotKept, Skipped: a.Skipped}
 	}
-	return ArtifactsHeader{Pending: r.artifactsToCome(rec)}
+	_, pending := r.artifactsToCome(rec)
+	return ArtifactsHeader{Pending: pending}
 }
 
 // artifactsMissing records that the run's archive, which its record says is
@@ -339,12 +351,19 @@ func publishesPads(rec Record) bool {
 // only once its Stop has worked, so once a Stop has failed its artifacts
 // are not waited for.
 func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner bool) (Record, error) {
-	awaitsArchive := func(rec Record) bool {
+	// archiveState looks once at whether the run's artifacts are still to
+	// come and whether the session waits for them.
+	archiveState := func(rec Record) (toCome, awaits bool) {
+		_, toCome = r.artifactsToCome(rec)
 		_, stopFailed := r.stopFailed.Load(rec.RunID)
-		return owner && r.artifactsToCome(rec) && !stopFailed
+		return toCome, owner && toCome && !stopFailed
 	}
 	awaited := func(rec Record) bool {
-		return rec.TeardownPending && (publishesPads(rec) || awaitsArchive(rec))
+		if !rec.TeardownPending {
+			return false
+		}
+		_, awaits := archiveState(rec)
+		return publishesPads(rec) || awaits
 	}
 	if active(rec.State) || !awaited(rec) {
 		return rec, nil
@@ -360,9 +379,9 @@ func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner b
 		if publishesPads(rec) {
 			wait = r.padResultWait
 		}
-		archive := awaitsArchive(rec)
+		toCome, archive := archiveState(rec)
 		awaitedArchive = awaitedArchive || archive
-		if archive || (awaitedArchive && !r.artifactsToCome(rec)) {
+		if archive || (awaitedArchive && !toCome) {
 			wait = max(wait, r.artifactsWait)
 		}
 		return wait
@@ -463,13 +482,18 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 	if rec, err = r.waitForTeardownResults(ctx, rec, owner); err != nil {
 		return err
 	}
+	var artifactsPending bool
+	if owner {
+		// The record it answers from may be newer: the whole line is.
+		rec, artifactsPending = r.artifactsToCome(rec)
+	}
 	line := finalLine{
 		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail,
 		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete,
 		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec), Usage: rec.Usage,
 	}
 	if owner {
-		line.Artifacts, line.ArtifactsPending = rec.Artifacts, r.artifactsToCome(rec)
+		line.Artifacts, line.ArtifactsPending = rec.Artifacts, artifactsPending
 	}
 	return json.NewEncoder(s.Stdout()).Encode(line)
 }

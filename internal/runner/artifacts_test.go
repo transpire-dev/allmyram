@@ -1573,6 +1573,36 @@ func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterIt(t *testing.T) {
 	}
 }
 
+// The mark that a run left no artifacts goes once its final end is
+// written, so a record read before then, with no mark left to find, is
+// read again: the artifacts are not called pending when the record says
+// the teardown is done.
+func TestArtifactsToComeRereadsAStaleRecord(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	stale := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
+		Job: testJob(), Created: time.Now().UTC(), Finished: time.Now().UTC(),
+		ClientKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), ClientKeyID: ssh.FingerprintSHA256(pub)}
+	done := stale
+	done.TeardownPending = false
+	if err := g.r.store.Put(done); err != nil {
+		t.Fatal(err)
+	}
+	if got, toCome := g.r.artifactsToCome(stale); toCome || got.TeardownPending {
+		t.Errorf("artifactsToCome of a stale record = %+v, %v; want the record as written and none to come", got, toCome)
+	}
+	if err := g.r.store.Put(stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, toCome := g.r.artifactsToCome(stale); !toCome {
+		t.Error("artifactsToCome of a run still being ended = false, want true")
+	}
+	g.r.noArtifacts.Store(stale.RunID, struct{}{})
+	if _, toCome := g.r.artifactsToCome(stale); toCome {
+		t.Error("artifactsToCome of a run that left none = true, want false")
+	}
+}
+
 // Finding that a run left no artifacts, after the pads' own wait has run
 // out, keeps the artifacts' deadline for the pads that follow, as
 // artifacts recorded do.
