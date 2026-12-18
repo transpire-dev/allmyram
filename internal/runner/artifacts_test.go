@@ -1507,3 +1507,33 @@ func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterIt(t *testing.T) {
 		t.Errorf("waitForTeardownResults = %+v, %v; want the teardown done, artifacts and pads", got, err)
 	}
 }
+
+// A Stop that works on a retry during the wait brings the artifacts'
+// deadline back, and it holds for the pads after the archive.
+func TestTeardownWaitResumesArtifactsDeadlineAfterStopRetry(t *testing.T) {
+	g := newTestRig(t)
+	g.r.padResultWait = 100 * time.Millisecond
+	g.r.artifactsWait = time.Minute
+	pub, _ := testClientKey(t)
+	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
+		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC(),
+		ClientKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub))), ClientKeyID: ssh.FingerprintSHA256(pub)}
+	if err := g.r.store.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	g.r.stopFailed.Store(rec.RunID, struct{}{})
+	time.AfterFunc(50*time.Millisecond, func() { g.r.stopFailed.Delete(rec.RunID) })
+	time.AfterFunc(200*time.Millisecond, func() {
+		g.r.recordArtifacts(rec.RunID, &ArtifactsResult{Files: 1, Bytes: 9})
+	})
+	time.AfterFunc(400*time.Millisecond, func() {
+		g.r.update(rec.RunID, func(cur *Record) bool {
+			cur.TeardownPending, cur.PadResults = false, []PadResult{{}}
+			return true
+		})
+	})
+	got, err := g.r.waitForTeardownResults(context.Background(), rec, true)
+	if err != nil || got.TeardownPending || got.Artifacts == nil {
+		t.Errorf("waitForTeardownResults = TeardownPending %v, artifacts %+v, %v; want the teardown done with artifacts", got.TeardownPending, got.Artifacts, err)
+	}
+}
