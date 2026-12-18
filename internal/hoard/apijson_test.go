@@ -327,3 +327,33 @@ func TestTimeRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// A run's artifacts reach the API as the ledger has them, with the expiry
+// in TimeLayout.
+func TestEndJSONArtifacts(t *testing.T) {
+	expires := oddTime(time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC))
+	r := Run{Run: ledger.Run{State: "ended", End: &ledger.End{From: ledger.FromClient, Artifacts: &ledger.Artifacts{
+		Files: 2, Bytes: 300, Skipped: 1, Expires: expires,
+	}}}}
+	var got struct {
+		End struct {
+			Artifacts map[string]any `json:"artifacts"`
+		} `json:"end"`
+	}
+	if err := json.Unmarshal([]byte(mustJSON(t, r)), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"files": 2.0, "bytes": 300.0, "skipped": 1.0, "expires": expires.UTC().Format(TimeLayout)}
+	if !reflect.DeepEqual(got.End.Artifacts, want) {
+		t.Errorf("artifacts = %v; want %v", got.End.Artifacts, want)
+	}
+
+	r.End.Artifacts = &ledger.Artifacts{NotKept: "artifacts over 1 GiB, not kept"}
+	got.End.Artifacts = nil
+	if err := json.Unmarshal([]byte(mustJSON(t, r)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := (map[string]any{"files": 0.0, "bytes": 0.0, "not_kept": "artifacts over 1 GiB, not kept"}); !reflect.DeepEqual(got.End.Artifacts, want) {
+		t.Errorf("artifacts = %v; want %v", got.End.Artifacts, want)
+	}
+}

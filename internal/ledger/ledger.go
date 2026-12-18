@@ -95,10 +95,24 @@ type End struct {
 	// DetailTruncated is set when Detail was cut to MaxDetailBytes.
 	DetailTruncated bool   `json:"detail_truncated,omitempty"`
 	Usage           *Usage `json:"usage,omitempty"`
+	// Artifacts is what became of the run's artifacts, as the runner
+	// reported them to this laptop when the run ended; only the client's
+	// ending has it.
+	Artifacts *Artifacts `json:"artifacts,omitempty"`
 	// From is who recorded the ending: FromClient or FromSink.
 	From string `json:"from"`
 	// Sink holds what only the sink's record has. Set when From is FromSink.
 	Sink *SinkEnd `json:"sink,omitempty"`
+}
+
+// Artifacts is what became of a run's artifacts when it ended. An archive
+// deleted since (fetched, expired) still shows here as it was then.
+type Artifacts struct {
+	Files   int       `json:"files"`
+	Bytes   int64     `json:"bytes"` // the encrypted archive's size
+	Skipped int       `json:"skipped,omitempty"`
+	Expires time.Time `json:"expires,omitzero"`
+	NotKept string    `json:"not_kept,omitempty"` // why none were kept
 }
 
 // Who recorded an ending.

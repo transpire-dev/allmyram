@@ -270,3 +270,16 @@ func TestRunsMergeLeavesTheLinesAlone(t *testing.T) {
 		t.Errorf("lines changed: %+v %+v", lines[1].End, lines[2].End)
 	}
 }
+
+func TestMergeEndsKeepsClientArtifacts(t *testing.T) {
+	client := endedLine("", "r1", 5, 3)
+	client.End.Artifacts = &Artifacts{Files: 2, Bytes: 300, Skipped: 1, Expires: at(60).Add(7), NotKept: ""}
+	sink := sinkEndedLine("r1", 6, End{Reason: "Error", ExitCode: 3, Sink: &SinkEnd{}})
+	runs := Runs([]Line{startedLine("k1", "r1", 1), client, sink})
+	if len(runs) != 1 || runs[0].End == nil || runs[0].End.From != FromSink {
+		t.Fatalf("runs = %+v", runs)
+	}
+	if got := runs[0].End.Artifacts; got == nil || !reflect.DeepEqual(*got, *client.End.Artifacts) {
+		t.Errorf("merged artifacts %+v, want the client's %+v", got, client.End.Artifacts)
+	}
+}

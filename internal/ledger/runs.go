@@ -153,13 +153,15 @@ func (r Run) Earliest() time.Time {
 }
 
 // mergeEnds is the sink's ending with what only this laptop saw: the state,
-// detail and the largest discarded directories. It works on copies.
+// detail, artifacts and the largest discarded directories. It works on
+// copies.
 func mergeEnds(sink, client *End) *End {
 	if sink == nil || client == nil {
 		return cmp.Or(sink, client)
 	}
 	merged := *sink
 	merged.State, merged.Detail, merged.DetailTruncated = client.State, client.Detail, client.DetailTruncated
+	merged.Artifacts = client.Artifacts
 	if client.Usage == nil {
 		return &merged
 	}

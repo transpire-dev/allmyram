@@ -166,6 +166,13 @@ type Client struct {
 	// cancelTimeout bounds that wait. See AbortWaitOn.
 	abort         context.Context
 	cancelTimeout time.Duration
+	// finalOutputTimeout bounds each of the reads after a confirmed cancel:
+	// the attach for the run's last output, and the status asked for when
+	// that fails.
+	finalOutputTimeout time.Duration
+
+	// artifactsDir is where fetched artifacts go (see SetArtifactsDir).
+	artifactsDir string
 
 	// appendLedger writes a line to the laptop's run ledger; nil in a
 	// Client not made by Load, which records nothing. ledgerWarned is set
@@ -255,7 +262,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		signHost: opts.SignHost, relax: opts.RelaxHostExpiry, warn: warn, dial: dial,
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
-		abort: context.Background(), cancelTimeout: defaultCancelTimeout,
+		abort: context.Background(), cancelTimeout: defaultCancelTimeout, finalOutputTimeout: defaultFinalOutputTimeout,
 		appendLedger: ledger.Open(dir).Append,
 	}, nil
 }
@@ -318,9 +325,9 @@ func (c *Client) submitRecord(ctx context.Context, req RunRequest, repo, branch,
 // connecting.
 const defaultCancelTimeout = 90 * time.Second
 
-// finalOutputTimeout bounds reading a cancelled run's last output and how it
-// ended, once the runner has confirmed the cancel.
-const finalOutputTimeout = 30 * time.Second
+// defaultFinalOutputTimeout bounds reading a cancelled run's last output
+// and how it ended, once the runner has confirmed the cancel.
+const defaultFinalOutputTimeout = 30 * time.Second
 
 // AbortWaitOn makes Run and Attach stop waiting for a cancel to be
 // confirmed once abort is done (a second Ctrl-C; see NotifyInterrupts).
@@ -1206,6 +1213,11 @@ type finalLine struct {
 	PadsPending bool               `json:"pads_pending,omitempty"`
 	// Usage is what the run used; nil from a runner that does not measure it.
 	Usage *runner.RunUsage `json:"usage,omitempty"`
+	// Artifacts is what became of the run's artifacts, sent only to the
+	// laptop that submitted it; ArtifactsPending says the runner was still
+	// archiving them when it sent this line.
+	Artifacts        *runner.ArtifactsResult `json:"artifacts,omitempty"`
+	ArtifactsPending bool                    `json:"artifacts_pending,omitempty"`
 }
 
 // follow attaches to the run, reattaching after disconnects, until the run
@@ -1221,7 +1233,7 @@ func (f *follower) follow(ctx context.Context) int {
 	})
 	if err == nil {
 		// The run's end arrived, even if a signal came in after it.
-		return f.conclude(final)
+		return f.conclude(ctx, final)
 	}
 	if ctx.Err() != nil {
 		return f.cancelRun()
@@ -1268,17 +1280,31 @@ func (f *follower) cancelRun() int {
 	// its own just before. The rest of its output is all on the runner.
 	// The cancel may have used most of its timeout, so reading the rest
 	// gets its own; a second interrupt still ends it.
-	rctx, rcancel := context.WithTimeout(f.c.abort, finalOutputTimeout)
+	rctx, rcancel := context.WithTimeout(f.c.abort, f.c.finalOutputTimeout)
 	defer rcancel()
 	final, err := f.attachOnce(rctx)
 	if err == nil {
-		return f.conclude(final)
+		return f.conclude(f.c.abort, final)
 	}
 	if f.c.abort.Err() == nil {
 		fmt.Fprintf(f.stderr, "allmyram: warning: could not read what run %s wrote after the interrupt (%v)\n", f.runID, err)
 	}
-	if out, serr := f.c.call(rctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &final) == nil && final.Reason != "" {
-		return f.conclude(final)
+	// The attach may have used all of its time waiting for the run's
+	// artifacts to be archived, so the status gets time of its own.
+	sctx, scancel := context.WithTimeout(f.c.abort, f.c.finalOutputTimeout)
+	defer scancel()
+	var st struct {
+		finalLine
+		TeardownPending bool `json:"teardown_pending"`
+	}
+	if out, serr := f.c.call(sctx, "status "+f.runID, nil); serr == nil && json.Unmarshal(out, &st) == nil && st.Reason != "" {
+		if st.TeardownPending && st.Artifacts == nil {
+			// Status does not say whether artifacts are to come, nor
+			// whether this laptop may fetch them.
+			fmt.Fprintf(f.stderr, "allmyram: runner %q may still be archiving run %s's artifacts; fetch any with: %s\n",
+				f.c.name, f.runID, f.c.command("artifacts", "--runner", f.c.name, f.runID))
+		}
+		return f.conclude(f.c.abort, st.finalLine)
 	}
 	fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
 	return ExitCancelled
@@ -1378,7 +1404,8 @@ func (f *follower) print(frame crilog.Frame) error {
 func (f *follower) recordEnded(final finalLine) {
 	f.c.record(ledger.Line{Kind: ledger.KindEnded, Key: f.key, RunID: f.runID, End: &ledger.End{
 		State: string(final.State), Reason: final.Reason, ExitCode: final.ExitCode,
-		Detail: final.Detail, Usage: ledgerUsage(final.Usage), From: ledger.FromClient,
+		Detail: final.Detail, Usage: ledgerUsage(final.Usage), Artifacts: ledgerArtifacts(final.Artifacts),
+		From: ledger.FromClient,
 	}})
 }
 
@@ -1399,8 +1426,9 @@ func ledgerUsage(u *runner.RunUsage) *ledger.Usage {
 	return lu
 }
 
-// conclude reports how the run ended and returns the exit status.
-func (f *follower) conclude(final finalLine) int {
+// conclude reports how the run ended, fetches its artifacts (until ctx is
+// done), and returns the exit status.
+func (f *follower) conclude(ctx context.Context, final finalLine) int {
 	f.recordEnded(final)
 	if final.OutputTruncated {
 		fmt.Fprintf(f.stderr, "allmyram: warning: run %s's output ended mid-line; that unfinished last line was not delivered\n", f.runID)
@@ -1410,6 +1438,7 @@ func (f *follower) conclude(final finalLine) int {
 	}
 	f.reportUsage(final.Usage)
 	f.warnOfPads(final)
+	f.reportArtifacts(ctx, final)
 	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {
 	case ownExit && final.ExitCode >= 0 && final.ExitCode <= 255:

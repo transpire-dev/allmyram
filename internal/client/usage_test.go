@@ -5,6 +5,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -76,7 +77,7 @@ func TestUsageReport(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		f := &follower{c: &Client{name: runnerName}, runID: run, stderr: &stderr}
-		if code := f.conclude(finalLine{State: exited, Reason: "Completed", Usage: tc.usage}); code != 0 {
+		if code := f.conclude(context.Background(), finalLine{State: exited, Reason: "Completed", Usage: tc.usage}); code != 0 {
 			t.Errorf("%s: exit %d", name, code)
 		}
 		got := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
@@ -94,7 +95,7 @@ func TestUsageReport(t *testing.T) {
 func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
-	code := f.conclude(finalLine{State: runner.Stopped, Reason: "TimedOut", ExitCode: -1,
+	code := f.conclude(context.Background(), finalLine{State: runner.Stopped, Reason: "TimedOut", ExitCode: -1,
 		Usage: &runner.RunUsage{MemoryPeakBytes: 1 << 30, CPUSeconds: 3.25}})
 	if code != ExitTimedOut {
 		t.Errorf("exit %d, want %d", code, ExitTimedOut)
@@ -111,7 +112,7 @@ func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
 func TestDiskFullStopExits123(t *testing.T) {
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
-	code := f.conclude(finalLine{State: runner.Stopped, Reason: "DiskFull", ExitCode: -1})
+	code := f.conclude(context.Background(), finalLine{State: runner.Stopped, Reason: "DiskFull", ExitCode: -1})
 	if code != ExitDiskFull || ExitDiskFull != 123 {
 		t.Errorf("exit %d, want %d (123)", code, ExitDiskFull)
 	}
