@@ -183,9 +183,11 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
 - **Revocation: blocked.** It needs the second client of Step 3, and
   `allmyram revoke`, which asks for Touch ID. With it in place: the
   second client runs a job on `alpha` that leaves its artifacts
-  unfetched; the owner's client revokes the second client's key
-  (`init` writes no `client.pub`; `ssh-keygen -y -f` of its `client`
-  file gives the authorized-key line `revoke` takes); a command from the
+  unfetched (`allmyram run --config DIR/client.json --runner alpha
+  --artifacts-dir` a read-only directory `...`); the owner's client
+  revokes the second client's key with `allmyram revoke` and its default
+  config (`init` writes no `client.pub`; `ssh-keygen -y -f
+  DIR/client` gives the authorized-key line `revoke` takes); a command from the
   owner's client to `alpha` lets the runner learn of it. The runner's
   log should then say the run's artifacts were deleted, and the run's
   record, read as root on the runner, say `gone: revoked`.
