@@ -84,15 +84,16 @@ cancelled with `allmyram cancel` once it had written.
 
 ## Step 3: another laptop
 
-**Blocked.** A second client key needs the owner key's approval: `allmyram
-init` asks for Touch ID twice, and nothing was set up. To run it: make a
-throwaway client config in a directory of its own (this run did not try
-`allmyram init --config DIR/client.json`, so whether that is enough, and
-how `alpha` gets into it, is unchecked), run a job from the owner's
-config that leaves its artifacts unfetched, and from the throwaway config run
-`allmyram artifacts --config DIR/client.json --runner alpha RUN` (expect
-"no artifacts", exit 1) and `allmyram attach --config DIR/client.json
---runner alpha RUN` (expect no artifact figures and no fetch).
+**Blocked.** It needs a second client that `alpha` admits, and none
+exists. A new client key needs the owner key's approval (`allmyram init`
+asks for Touch ID twice), and that is not all: `init` writes no runners
+and makes its own tailcat identity, so the second client also needs
+`alpha`'s pinned entry and a runner that admits both clients' tailcat
+keys. Setting that up was not worked out here. With it in place, the
+step is: from the owner's client, a job that leaves its artifacts
+unfetched; from the second, `allmyram artifacts --runner alpha RUN`
+(expect the answer for a run with no artifacts, exit 1) and `allmyram
+attach --runner alpha RUN` (expect no artifact figures and no fetch).
 
 ## Step 4: over the limit, and the disk floor
 
@@ -164,8 +165,11 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
 - A native job running `cat; exit 9` ended at once with 9: its standard
   input is at end of file, and its exit status is its own.
 - The Mac's `macos-staging` and `<state_dir>/artifacts`, watched as in
-  Step 5 through three native runs, held only the snapshots and
-  `RUN.artifacts.age`; nothing of the job's files.
+  Step 5 through three native runs, held nothing of the job's files.
+  Besides the snapshots, the watcher saw two staged archives
+  (`macos-staging/RUN.artifacts.age`) and two stored ones
+  (`<state_dir>/artifacts/RUN.age`); the others came and went between two
+  samples, a tenth of a second apart.
 - The `.xcresult` part was replaced by the tree above (the UI tests'
   wiring to artifacts is follow-up work).
 
@@ -173,12 +177,15 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
 
 ## Step 7: revocation and expiry
 
-- **Revocation: blocked.** It needs the throwaway client of Step 3 and
-  `allmyram revoke`, which asks for Touch ID. To run it: from the
-  throwaway config run a job on `alpha` that leaves its artifacts
-  unfetched, `allmyram revoke DIR/client.pub` (Touch ID), then any
-  command from the owner's config to `alpha`; expect the archive deleted
-  and the run's record `gone: revoked`.
+- **Revocation: blocked.** It needs the second client of Step 3, and
+  `allmyram revoke`, which asks for Touch ID. With it in place: the
+  second client runs a job on `alpha` that leaves its artifacts
+  unfetched; the owner's client revokes the second client's key
+  (`init` writes no `.pub` file; `ssh-keygen -y -f` of its `client`
+  file gives the authorized-key line `revoke` takes); a command from the
+  owner's client to `alpha` lets the runner learn of it. The runner's
+  log should then say the run's artifacts were deleted, and the run's
+  record, read as root on the runner, say `gone: revoked`.
 - **Expiry:** a job of about a second on `alpha` wrote one file, with
   `--artifacts-dir` read-only so the fetch failed; `run` said `fetch them
   until` an hour after the archive was stored (the one-hour least).
@@ -189,7 +196,7 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
 
 ## What this did not cover
 
-- Steps 3 and 7's revocation, which need Touch ID for a second client key.
+- Steps 3 and 7's revocation, which need a second client key (Touch ID) that `alpha` admits.
 - The checks on `alpha` that need root (Steps 1 and 2).
 - A job stopped for disk while archives remain: no job was running when
   the floor was raised, since the runner reads its floor at start.
