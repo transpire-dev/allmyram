@@ -172,9 +172,10 @@ var ErrHoldsTree = errors.New("it is the working tree's top level, or holds it")
 // filesystem goes: symlinks are followed before the ".." after them, and
 // the tree is known by the directory's identity, so another spelling of it
 // on a case-insensitive volume, or a path through a symlink (macOS's /tmp
-// is /private/tmp), is the tree too. A path that does not exist yet is
-// placed by its nearest parent that does. A relative path is from the
-// current directory.
+// is /private/tmp), is the tree too. The parts of the path that exist are
+// given in the spelling of the tree's own entries, which git matches
+// exactly. A path that does not exist yet is placed by its nearest parent
+// that does. A relative path is from the current directory.
 func TreePath(ctx context.Context, repoDir, path string) (string, error) {
 	top, err := TopLevel(ctx, repoDir)
 	if err != nil {
