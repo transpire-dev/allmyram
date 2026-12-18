@@ -569,3 +569,81 @@ func TestGoneAtFetchHasNoHint(t *testing.T) {
 		t.Errorf("stderr %q; want %q and no fetch hint", stderr.String(), want)
 	}
 }
+
+// An allmyram-artifacts directory that is already there without a
+// .gitignore (made by hand, or left by a fetch that failed to write one)
+// gets one; another directory the user named is left as it is.
+func TestDefaultArtifactsDirIsIgnoredWhenItIsThere(t *testing.T) {
+	g := newRig(t)
+	g.backend.setArtifacts(map[string]string{"out.txt": "hello\n"})
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	t.Chdir(dir)
+	if err := os.Mkdir(DefaultArtifactsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(3)
+	var stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, &stderr); code != 3 || !strings.Contains(stderr.String(), "are in") {
+		t.Fatalf("exit %d, stderr %q; want 3 and a fetch", code, stderr.String())
+	}
+	sha, err := snapshot.Take(context.Background(), dir, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files := testGit(t, dir, "ls-tree", "-r", "--name-only", sha); files != "a.txt" {
+		t.Errorf("the next snapshot holds %q; want only a.txt", files)
+	}
+
+	mine := t.TempDir()
+	c := g.client(runnerName)
+	c.SetArtifactsDir(mine)
+	runID := runLeavingArtifacts(t, g)
+	if _, err := c.FetchArtifacts(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(mine, ".gitignore")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a .gitignore in the directory the user named (%v); want none", err)
+	}
+}
+
+// A user's own .gitignore in allmyram-artifacts is kept as it is.
+func TestMakeArtifactsDirKeepsAGitignore(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), DefaultArtifactsDir)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := makeArtifactsDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(dir, ".gitignore")); got != "mine\n" {
+		t.Errorf(".gitignore = %q; want it kept", got)
+	}
+}
+
+// Fetched artifacts are the submitter's alone: their directory is
+// readable by its owner only, whatever the directory it is in allows.
+func TestFetchedArtifactsAreTheOwnersOnly(t *testing.T) {
+	g := newRig(t)
+	runID := runLeavingArtifacts(t, g)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c := g.client(runnerName)
+	c.SetArtifactsDir(dir)
+	got, err := c.FetchArtifacts(context.Background(), runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(got.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := fi.Mode().Perm(); perm != 0o700 {
+		t.Errorf("%s has mode %v; want 0700", got.Path, perm)
+	}
+}

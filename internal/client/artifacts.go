@@ -119,6 +119,11 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 	if _, err := os.Lstat(dst); err == nil {
 		return Fetched{}, fmt.Errorf("%s already exists; move it away, or fetch into another directory", dst)
 	}
+	// The artifacts were encrypted to this laptop's key alone; whatever
+	// the directory they go in allows, they are the owner's to read.
+	if err := os.Chmod(filepath.Join(stage, runID), 0o700); err != nil {
+		return Fetched{}, err
+	}
 	if err := os.Rename(filepath.Join(stage, runID), dst); err != nil {
 		return Fetched{}, err
 	}
@@ -134,15 +139,32 @@ var runIDPattern = regexp.MustCompile(`^r-[0-9a-f]{16}$`)
 
 // makeArtifactsDir makes dir, if it is not there, with a .gitignore that
 // ignores everything in it: fetched artifacts are often put in a working
-// tree, and must stay out of the snapshots of the runs that follow.
+// tree, and must stay out of the snapshots of the runs that follow. A
+// DefaultArtifactsDir that is there without one gets one too (it may be
+// left by a fetch that could not write it); any other directory that is
+// there is the user's, and is left as it is, as is a .gitignore that is
+// there.
 func makeArtifactsDir(dir string) error {
-	if _, err := os.Lstat(dir); err == nil || !errors.Is(err, fs.ErrNotExist) {
+	_, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	case err != nil:
+		return err
+	case filepath.Base(dir) != DefaultArtifactsDir:
+		return nil
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".gitignore"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("# Written by allmyram: fetched artifacts stay out of git.\n*\n"), 0o644)
+	_, err = f.WriteString("# Written by allmyram: fetched artifacts stay out of git.\n*\n")
+	return errors.Join(err, f.Close())
 }
 
 // fetchInto runs `artifacts RUN` and unpacks the archive it sends into dst,
