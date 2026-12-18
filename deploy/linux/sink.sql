@@ -161,7 +161,11 @@ select runner,
        -- root filesystem (disk), both lost when it ends; null when no probe
        -- measured them (an older runner, or a build without the probe).
        cast(attr(r.attributes, 'tmp_peak') as bigint) as tmp_peak,
-       cast(attr(r.attributes, 'overlay_peak') as bigint) as overlay_peak
+       cast(attr(r.attributes, 'overlay_peak') as bigint) as overlay_peak,
+       -- How many files the run's kept archive holds and its size; null when
+       -- no archive was kept (or an older runner). Never a name.
+       cast(attr(r.attributes, 'artifact_files') as bigint) as artifact_files,
+       cast(attr(r.attributes, 'artifact_bytes') as bigint) as artifact_bytes
 from log_records_containing('"allmyram.run.end"')
 where attr(r.attributes, 'event.name') = 'allmyram.run.end';
 
@@ -368,7 +372,9 @@ select distinct on (run_id)
        cast(reserved_gib_minutes as double) as reserved_gib_minutes,
        cast(core_minutes as double) as core_minutes,
        cast(tmp_peak as bigint) as tmp_peak_bytes,
-       cast(overlay_peak as bigint) as overlay_peak_bytes
+       cast(overlay_peak as bigint) as overlay_peak_bytes,
+       cast(artifact_files as bigint) as artifact_files,
+       cast(artifact_bytes as bigint) as artifact_bytes
 from run_ends
 where list_contains(ids, run_id)
 order by run_id, finished;

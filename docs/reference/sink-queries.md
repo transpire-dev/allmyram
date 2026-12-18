@@ -91,6 +91,7 @@ ID. A run the sink has no end for has no row.
 | `core_minutes` | CPU it used, in core-minutes |
 | `tmp_peak_bytes` | the most it held in `/tmp`, in bytes; null when no probe measured it |
 | `overlay_peak_bytes` | the most it wrote to the rest of its root filesystem, in bytes; null as above |
+| `artifact_files`, `artifact_bytes` | how many files the run's kept artifacts archive holds and the archive's size in bytes (encrypted, so a little over the files'); null when no archive was kept or the runner is older. Never a name or content |
 
 ### `usage`
 
@@ -255,7 +256,7 @@ One line of each type:
 ```json
 {"type":"snapshot","time":1765807620500000000,"sink_started":1765800000000000000,"runners":[{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}]}
 {"type":"heartbeat","heartbeat":{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}}
-{"type":"run_end","run_end":{"runner":"alpha","run_id":"r-0000000000000001","reason":"Completed","exit_code":0,"created":1765807500000000000,"finished":1765807615000000000,"memory_peak_bytes":268435456,"memory_limit_bytes":1073741824,"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null}}
+{"type":"run_end","run_end":{"runner":"alpha","run_id":"r-0000000000000001","reason":"Completed","exit_code":0,"created":1765807500000000000,"finished":1765807615000000000,"memory_peak_bytes":268435456,"memory_limit_bytes":1073741824,"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null,"artifact_files":3,"artifact_bytes":null}}
 {"type":"runner_quiet","time":1765807620500000000,"runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}
 ```
 

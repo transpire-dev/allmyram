@@ -527,6 +527,12 @@ func readRunEnd(runner string, rec *logspb.LogRecord) (sinkquery.RunEnd, bool) {
 	if v, ok := anyInt(attrs["overlay_peak"]); ok {
 		e.OverlayPeakBytes = &v
 	}
+	if v, ok := anyInt(attrs["artifact_files"]); ok {
+		e.ArtifactFiles = &v
+	}
+	if v, ok := anyInt(attrs["artifact_bytes"]); ok {
+		e.ArtifactBytes = &v
+	}
 	return e, true
 }
 

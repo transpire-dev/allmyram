@@ -129,6 +129,11 @@ number means anything else.
   place), and collects as before without it.
 - An older sink keeps working: the laptop says it cannot answer queries
   and shows what it knows without it.
+- **The sink counts each run's artifacts.** A run ending carries how many
+  files its kept archive holds and the archive's size, never a name or a
+  byte of content. The `runs` query and `follow`'s run endings gain
+  `artifact_files` and `artifact_bytes`, null when no archive was kept or
+  the runner is older.
 - **The sink streams what it hears with `follow`**, for `allmyram watch`:
   a snapshot of the runners, then each heartbeat and run ending as it
   arrives. It takes at most 8 followers at once and drops one that falls

@@ -479,7 +479,8 @@ image has there), are in neither figure.
 
 The intervals and the 256 MiB threshold are constants in the runner, not
 settings. The runner sends the two peaks, never directory names, to the sink:
-`run_ends` has `tmp_peak` and `overlay_peak`.
+`run_ends` has `tmp_peak` and `overlay_peak`. It sends a run's artifacts as
+two counts, `artifact_files` and `artifact_bytes`, never a name.
 
 ## Heartbeat metrics
 

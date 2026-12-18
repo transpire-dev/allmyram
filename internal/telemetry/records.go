@@ -179,6 +179,9 @@ func RunEndLog(r Resource, e RunEnd) []byte {
 	if d := e.Discarded; d != nil {
 		attrs = append(attrs, intAttr("tmp_peak", d.Tmp), intAttr("overlay_peak", d.Overlay))
 	}
+	if a := e.Artifacts; a != nil {
+		attrs = append(attrs, intAttr("artifact_files", a.Files), intAttr("artifact_bytes", a.Bytes))
+	}
 	return logs(r, &logspb.LogRecord{
 		TimeUnixNano:         nanos(e.Finished),
 		ObservedTimeUnixNano: nanos(e.Finished),

@@ -319,6 +319,7 @@ func TestHubRunEnd(t *testing.T) {
 		MemoryPeak: 3 << 30, MemoryLimit: 4 << 30,
 		UsedGiBMinutes: 4.5, ReservedGiBMinutes: 6, CoreMinutes: 2.25,
 		Discarded: &telemetry.DiscardedPeaks{Tmp: 5 << 20, Overlay: 7 << 20},
+		Artifacts: &telemetry.ArtifactCounts{Files: 3, Bytes: 4096},
 	}
 	w.runEnd("alpha", one)
 
@@ -326,13 +327,14 @@ func TestHubRunEnd(t *testing.T) {
 	if l.Type != sinkquery.FollowRunEnd || l.RunEnd == nil {
 		t.Fatalf("line = %+v, want a run_end", l)
 	}
-	tmp, overlay := int64(5<<20), int64(7<<20)
+	tmp, overlay, files, size := int64(5<<20), int64(7<<20), int64(3), int64(4096)
 	want := sinkquery.RunEnd{
 		Runner: "alpha", RunID: runID(1), Reason: "oom", ExitCode: 137,
 		Created: rowTimep(one.Created), Finished: rowTimep(one.Finished),
 		MemoryPeakBytes: 3 << 30, MemoryLimitBytes: 4 << 30,
 		UsedGiBMinutes: 4.5, ReservedGiBMinutes: 6, CoreMinutes: 2.25,
 		TmpPeakBytes: &tmp, OverlayPeakBytes: &overlay,
+		ArtifactFiles: &files, ArtifactBytes: &size,
 	}
 	if !reflect.DeepEqual(*l.RunEnd, want) {
 		t.Errorf("run_end = %+v\nwant      %+v", *l.RunEnd, want)
@@ -343,7 +345,8 @@ func TestHubRunEnd(t *testing.T) {
 	w.runEnd("bravo", noCreated)
 	l = f.next()
 	if l.RunEnd == nil || l.RunEnd.Runner != "bravo" || l.RunEnd.Created != nil || l.RunEnd.Finished == nil ||
-		!l.RunEnd.Finished.Equal(t0) || l.RunEnd.TmpPeakBytes != nil || l.RunEnd.OverlayPeakBytes != nil {
+		!l.RunEnd.Finished.Equal(t0) || l.RunEnd.TmpPeakBytes != nil || l.RunEnd.OverlayPeakBytes != nil ||
+		l.RunEnd.ArtifactFiles != nil || l.RunEnd.ArtifactBytes != nil {
 		t.Errorf("run_end = %+v, want bravo's with no created, finished %v and no peaks", l.RunEnd, t0)
 	}
 }
