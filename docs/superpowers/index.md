@@ -14,6 +14,7 @@ merges, so none are listed; git history keeps them.
 ## Job artifacts
 
 - [Design](specs/2026-12-17-job-artifacts-design.md) (2026-12-17)
+- [Acceptance: job artifacts on a Linux runner, a Mac runner and a macOS guest](../acceptance/job-artifacts.md) (2026-12-18)
 
 ## Ledger and runs
 
