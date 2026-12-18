@@ -39,9 +39,6 @@ EOF
         -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived "$@" > build/xcode.log 2>&1 || {
         status=$?
         cat build/xcode.log >&2
-        if [[ -n ${ALLMYRAM_ARTIFACTS:-} ]]; then
-            cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
-        fi
         exit "$status"
     }
     grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path '<nil>': noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build/xcode.log || [[ $? == 1 ]]
@@ -50,6 +47,13 @@ EOF
     total=$(plutil -extract totalTestCount raw build/summary.json)
     echo "Hoard UI tests passed: $passed/$total"
     [[ $passed -gt 0 && $passed == "$total" ]]
+}
+
+# Hands the result bundle back as the job's artifact when the guest's tests
+# did not pass, whatever stopped them.
+hand_back_failure() {
+    [[ $1 != 0 ]] || return 0
+    cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
 }
 
 # Takes the pictures and hands them back under the names the tests gave them.
@@ -76,6 +80,7 @@ case $mode in
     guest | guest-screenshots)
         [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
         shift
+        trap 'hand_back_failure $?' EXIT
         if [[ $mode == guest-screenshots ]]; then take_screenshots; else test_ui -skip-testing:HoardE2ETests/HoardScreenshots "$@"; fi
         exit ;;
     local)
@@ -107,13 +112,17 @@ trap 'rm -rf "$stage"' EXIT
 case $mode in
     submit) guest=guest fetched=$PWD/build/app-e2e ;;
     screenshots)
-        guest=guest-screenshots fetched=$PWD/build/app-screenshots
+        guest=guest-screenshots fetched=$stage/fetched pictures=$PWD/build/app-screenshots
+        # The allmyram inside Hoard, tagged in a disposable clone with the
+        # version the made-up hoard's runs were sent with: Settings shows it.
+        git clone -q --local . "$stage/cli"
+        git -C "$stage/cli" tag -f v0.9.0 >/dev/null
+        (cd "$stage/cli" && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$stage/helper" ./cmd/allmyram)
         sdk=$(xcrun --sdk macosx --show-sdk-path)
         swift run --quiet --package-path app/macos \
             -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$sdk" \
             HoardPreviews --scenario "$stage/scenario.json" ;;
 esac
-rm -rf "$fetched"
 if [[ -n ${ALLMYRAM_CLIENT:-} ]]; then
     client=$(command -v "$ALLMYRAM_CLIENT") || { echo "Cannot find $ALLMYRAM_CLIENT" >&2; exit 1; }
     [[ $client == /* ]] || client=$PWD/$client
@@ -139,14 +148,9 @@ git ls-files -z --cached --others --exclude-standard -- app/macos |
 cd "$stage/work"
 export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
 if [[ $mode == screenshots ]]; then
-    # Before xcodegen, which puts it in the app only if it is there. The
-    # commit and tag, in this disposable checkout only, give it the version
-    # the made-up hoard's runs were sent with, for Settings to show.
-    git add -- app/macos
-    git -c user.name=allmyram -c user.email=allmyram@localhost commit -q --allow-empty -m "app: take screenshots"
-    git tag v0.9.0
+    # Before xcodegen, which puts it in the app only if it is there.
     mkdir -p build/e2e/Helpers
-    go build -trimpath -o build/e2e/Helpers/allmyram ./cmd/allmyram
+    mv "$stage/helper" build/e2e/Helpers/allmyram
 fi
 prepare
 if [[ $mode == screenshots ]]; then mv "$stage/scenario.json" build/e2e/scenario.json; fi
@@ -154,7 +158,9 @@ git add -f -- app/macos build
 "$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos \
     --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" "$@"
 if [[ $mode == screenshots ]]; then
-    mv "$fetched"/r-*/*.png "$fetched/"
-    rmdir "$fetched"/r-*
-    ls "$fetched"
+    # Only now that the new pictures are here are the last ones replaced.
+    rm -rf "$pictures"
+    mkdir -p "$pictures"
+    mv "$fetched"/r-*/*.png "$pictures/"
+    ls "$pictures"
 fi

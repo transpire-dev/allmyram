@@ -18,7 +18,7 @@ func TestScenarioMovesToNow(t *testing.T) {
 		"routes": {"GET /v1/runs": {"status": 200, "body": {
 			"started": "2026-12-15T13:55:00.000000000Z",
 			"days_left": 29,
-			"time": 1797343500100000000,
+			"time" : 1797343500100000000,
 			"command": "v2026-12-15"}}},
 		"events": ["{\"time\":\"2026-12-15T14:07:00.250000000Z\"}"]
 	}`), &sc); err != nil {

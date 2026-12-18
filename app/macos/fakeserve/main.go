@@ -118,7 +118,7 @@ type scenario struct {
 
 // scenarioTime is a time as the API writes it, or an output frame's time in
 // nanoseconds since the epoch.
-var scenarioTime = regexp.MustCompile(`"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"|"time":\s*\d{19}\b`)
+var scenarioTime = regexp.MustCompile(`"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z"|"time"\s*:\s*\d{19}\b`)
 
 // moveTo moves every time in the routes and events so that the scenario's
 // "now" falls on now.
@@ -132,8 +132,8 @@ func (sc *scenario) moveTo(now time.Time) error {
 	}
 	by := now.Sub(written)
 	move := func(m string) string {
-		if digits := strings.TrimSpace(strings.TrimPrefix(m, `"time":`)); digits != m {
-			ns, err := strconv.ParseInt(digits, 10, 64)
+		if _, digits, ok := strings.Cut(m, `"time"`); ok {
+			ns, err := strconv.ParseInt(strings.TrimLeft(digits, ": \t\r\n"), 10, 64)
 			if err != nil {
 				return m
 			}

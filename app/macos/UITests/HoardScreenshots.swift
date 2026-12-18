@@ -27,7 +27,7 @@ final class HoardScreenshots: XCTestCase {
         let allmyram = try XCTUnwrap(environment["HOARD_E2E_ALLMYRAM"])
         let app = launch(["-allmyramPath", allmyram], dark: dark)
         let openHoard = openMenu(app)
-        XCTAssertTrue(app.staticTexts.matching(shows("go test ./...")).firstMatch.waitForExistence(timeout: 10),
+        XCTAssertTrue(app.staticTexts.matching(shows("just check")).firstMatch.waitForExistence(timeout: 10),
                       "The menu shows no runs: \(app.debugDescription)")
         let menu = try container(of: openHoard, in: app)
         keep(try screen(menu.frame.union(app.statusItems.firstMatch.frame)), "menu", dark)
@@ -72,7 +72,7 @@ final class HoardScreenshots: XCTestCase {
 
     private func launch(_ arguments: [String], dark: Bool) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = arguments + (dark ? ["-AppleInterfaceStyle", "Dark"] : [])
+        app.launchArguments = arguments + ["-AppleInterfaceStyle", dark ? "Dark" : "Light"]
         app.launch()
         return app
     }
