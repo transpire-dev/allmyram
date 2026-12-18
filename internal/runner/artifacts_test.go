@@ -1633,8 +1633,12 @@ func TestReconcileStartsTheSweeper(t *testing.T) {
 	if err := g.r.Reconcile(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// The record is written before the file goes, so wait for the file.
 	deadline := time.Now().Add(5 * time.Second)
-	for g.record(id).Artifacts.Available() {
+	for {
+		if _, err := os.Lstat(g.r.artifactPath(id)); errors.Is(err, fs.ErrNotExist) {
+			break
+		}
 		if time.Now().After(deadline) {
 			t.Fatal("the sweeper never deleted the expired archive")
 		}
@@ -1698,7 +1702,13 @@ func TestReconcileRemovesOrphanArchives(t *testing.T) {
 	write(g.r.artifactPath("r-00000000000000aa")) // no record at all
 	// What a copy across filesystems left half done.
 	write(filepath.Join(g.r.cfg.ArtifactsRoot, "."+unrecorded+".age123"))
-	write(filepath.Join(g.r.cfg.ArtifactsRoot, "stray"))
+	// Files the runner did not make are not its to remove: the store may
+	// be a directory the owner shares.
+	write(filepath.Join(g.r.cfg.ArtifactsRoot, "notes.txt"))
+	write(filepath.Join(g.r.cfg.ArtifactsRoot, "r-00000000000000ae.age.bak"))
+	if err := os.Mkdir(filepath.Join(g.r.cfg.ArtifactsRoot, "r-00000000000000af.age"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// Truncated archives a crash mid-collect left in staging.
 	write(g.r.stagedArchive("r-00000000000000ab", false))
 	if err := os.MkdirAll(g.r.nativeRoot(), 0o700); err != nil {
@@ -1713,8 +1723,12 @@ func TestReconcileRemovesOrphanArchives(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != kept+".age" {
-		t.Errorf("artifacts store holds %v, want only %s.age", entries, kept)
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"notes.txt", "r-00000000000000ae.age.bak", "r-00000000000000af.age", kept + ".age"}; !slices.Equal(names, want) {
+		t.Errorf("artifacts store holds %v, want %v", names, want)
 	}
 	g.assertArchiveKept(kept)
 	assertEmpty(t, g.cfg.StagingRoot)
@@ -1776,4 +1790,22 @@ func TestArtifactsMissingLogsOnlyWhatItRecords(t *testing.T) {
 	if strings.Contains(g.logs.String(), "missing") {
 		t.Errorf("logged a missing archive for one that expired:\n%s", g.logs)
 	}
+}
+
+// A run that ends after its submitter's key was revoked keeps nothing to
+// fetch: the runner remembers the keys it was told of.
+func TestArchiveOfRevokedKeyIsDropped(t *testing.T) {
+	g := newTestRig(t)
+	a, _ := testClientKey(t)
+	b, _ := testClientKey(t)
+	g.r.DropArtifactsOf([]ssh.PublicKey{a})
+	ofA, _ := g.artifactsRun(a, map[string]string{"out.txt": "a"}, exitedOK)
+	ofB, _ := g.artifactsRun(b, map[string]string{"out.txt": "b"}, exitedOK)
+	if _, err := os.Lstat(g.r.artifactPath(ofA)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("A's archive: %v, want it gone", err)
+	}
+	if got := g.record(ofA).Artifacts; got == nil || got.Gone != GoneRevoked {
+		t.Errorf("A's artifacts %+v, want gone revoked", got)
+	}
+	g.assertArchiveKept(ofB)
 }

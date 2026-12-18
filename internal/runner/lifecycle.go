@@ -129,6 +129,15 @@ type Runner struct {
 	// process owns.
 	dataFloor func() (uint64, error)
 	guardOnce sync.Once
+	// floorMu makes one caller at a time free archives for the floor, so
+	// the guard and a Submit don't both delete for one shortfall.
+	floorMu sync.Mutex
+	// sameFilesystem reports whether two directories are on one
+	// filesystem: archives elsewhere than the floor measures free nothing.
+	sameFilesystem func(a, b string) bool
+	// revoked holds the fingerprints of the client keys the runner has
+	// been told are revoked, so a run that ends after keeps nothing.
+	revoked sync.Map
 
 	// pads keeps the scratch pads; nil when the config names no pads_root
 	// or the store could not be opened. padsCopied is set when its
@@ -136,6 +145,9 @@ type Runner struct {
 	pads       *padStore
 	padsCopied bool
 
+	// testHookFreeing, if set, runs as freeArtifactsForFloor begins, under
+	// floorMu.
+	testHookFreeing func()
 	// testHookStaging, if set, runs as a start begins staging the run.
 	testHookStaging func(runID string)
 	// testHookCreated, if set, runs once a start's sandbox is created,
@@ -234,6 +246,7 @@ func New(cfg Config, b Backend) *Runner {
 		ctx:                ctx,
 		cancel:             cancel,
 		dataFloor:          func() (uint64, error) { return floorFor(cfg.StagingRoot, uint64(cfg.DataFreeFloorBytes)) },
+		sameFilesystem:     onSameFilesystem,
 	}
 	// Without the store each run that kept files records that they could
 	// not be stored; jobs still run.
@@ -694,10 +707,7 @@ func (r *Runner) guardDisk() {
 		if len(owned) == 0 {
 			continue
 		}
-		low, free, floor := r.diskLow()
-		if low && r.freeArtifactsForFloor() > 0 {
-			low, free, floor = r.diskLow()
-		}
+		low, free, floor := r.relieveFloor()
 		if !low {
 			continue
 		}
@@ -756,14 +766,23 @@ func (r *Runner) diskLow() (low bool, free, floor uint64) {
 	return free < floor, free, floor
 }
 
+// relieveFloor reads the data filesystem and, when it is under its floor,
+// deletes unfetched artifacts and reads it again. Its answer is always the
+// last reading, taken after any freeing, its own or another caller's, so a
+// run is refused or stopped only for a shortfall that freeing did not
+// mend.
+func (r *Runner) relieveFloor() (low bool, free, floor uint64) {
+	if low, free, floor = r.diskLow(); !low {
+		return low, free, floor
+	}
+	r.freeArtifactsForFloor()
+	return r.diskLow()
+}
+
 // checkDiskFloor refuses a new run while the data filesystem is under its
 // floor, once deleting unfetched artifacts has not lifted it above.
 func (r *Runner) checkDiskFloor() error {
-	low, free, floor := r.diskLow()
-	if low && r.freeArtifactsForFloor() > 0 {
-		low, free, floor = r.diskLow()
-	}
-	if low {
+	if low, free, floor := r.relieveFloor(); low {
 		return diskNearlyFullError(free, floor)
 	}
 	return nil

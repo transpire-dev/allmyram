@@ -208,6 +208,7 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		if err == nil || errors.As(err, &werr) || !stopping() {
 			e.artifactsDone, e.artifacts = true, r.artifactsResult(e, rec, resp, err)
 			r.recordArtifacts(e.runID, e.artifacts)
+			r.dropIfRevoked(e.runID, rec.ClientKeyID)
 			return nil
 		}
 	}
@@ -479,8 +480,13 @@ func (r *Runner) startArtifactSweeper() {
 // while the data filesystem is under its floor (Gone: GoneDisk, GoneAt:
 // now), and reports how many it deleted.
 func (r *Runner) freeArtifactsForFloor() int {
+	r.floorMu.Lock()
+	defer r.floorMu.Unlock()
+	if r.testHookFreeing != nil {
+		r.testHookFreeing()
+	}
 	low, free, floor := r.diskLow()
-	if !low {
+	if !low || !r.sameFilesystem(r.cfg.ArtifactsRoot, r.cfg.StagingRoot) {
 		return 0
 	}
 	kept := r.keptArchives()
@@ -509,33 +515,42 @@ func (r *Runner) freeArtifactsForFloor() int {
 
 // DropArtifactsOf deletes the archives of runs submitted by any of keys
 // (Gone: GoneRevoked): the sshsrv server's OnRevoked, and called at start
-// with every key the runner holds revoked.
+// with every key the runner holds revoked. It remembers the keys first, so
+// a run that stores its archive after is caught by dropIfRevoked: one that
+// stored it before is in the store for the listing that follows.
 func (r *Runner) DropArtifactsOf(keys []ssh.PublicKey) {
 	if len(keys) == 0 {
 		return
 	}
-	revoked := make(map[string]bool, len(keys))
 	for _, k := range keys {
-		revoked[ssh.FingerprintSHA256(k)] = true
+		r.revoked.Store(ssh.FingerprintSHA256(k), true)
 	}
 	for _, rec := range r.keptArchives() {
-		if !revoked[rec.ClientKeyID] {
-			continue
-		}
-		dropped, err := r.dropArchiveNow(rec.RunID, GoneRevoked)
-		if err != nil {
-			r.log.Error("record the run's artifacts deleted for a revoked key", "run_id", rec.RunID, "err", err)
-		} else if dropped {
-			r.log.Info("deleted the artifacts of a run whose submitter's key is revoked", "run_id", rec.RunID, "client", rec.ClientKeyID)
-		}
+		r.dropIfRevoked(rec.RunID, rec.ClientKeyID)
+	}
+}
+
+// dropIfRevoked deletes the run's archive if its submitter's key is one
+// the runner was told is revoked.
+func (r *Runner) dropIfRevoked(runID, keyID string) {
+	if _, revoked := r.revoked.Load(keyID); !revoked {
+		return
+	}
+	dropped, err := r.dropArchiveNow(runID, GoneRevoked)
+	if err != nil {
+		r.log.Error("record the run's artifacts deleted for a revoked key", "run_id", runID, "err", err)
+	} else if dropped {
+		r.log.Info("deleted the artifacts of a run whose submitter's key is revoked", "run_id", runID, "client", keyID)
 	}
 }
 
 // removeOrphanArchives deletes files in ArtifactsRoot that no record says
 // are available, and archives left in staging: a crash between moving an
 // archive into the store and recording it, between artifacts-done's record
-// and its remove, mid-copy, or mid-collect leaves one. It runs at the end
-// of Reconcile, before any request; endings it left to retry in the
+// and its remove, mid-copy, or mid-collect leaves one. Only files named as
+// the runner names them are touched (see storeArchiveName): the store may
+// be a directory the owner keeps other things in. It runs at the end of
+// Reconcile, before any request; endings it left to retry in the
 // background may still be storing an archive, so a run still being ended
 // keeps its files. Names go only to the local log.
 func (r *Runner) removeOrphanArchives() {
@@ -553,9 +568,6 @@ func (r *Runner) removeOrphanArchives() {
 	// one of its files: it has no record, or its ending is over. A record
 	// that can't be read now may be later, so its files stay.
 	orphan := func(runID string) (Record, bool) {
-		if !runIDPattern.MatchString(runID) {
-			return Record{}, true
-		}
 		rec, err := r.store.Get(runID)
 		switch {
 		case errors.Is(err, fs.ErrNotExist), errors.Is(err, errRecordDamaged):
@@ -567,14 +579,15 @@ func (r *Runner) removeOrphanArchives() {
 	}
 	if entries, err := os.ReadDir(r.cfg.ArtifactsRoot); err == nil {
 		for _, ent := range entries {
-			name := ent.Name()
-			// <id>.age, or renameio's .<id>.age<n> for a copy in flight.
-			id, _, _ := strings.Cut(strings.TrimPrefix(name, "."), ".")
-			rec, ok := orphan(id)
-			if !ok || (name == id+".age" && rec.Artifacts.Available()) {
+			id, stored, ok := storeArchiveName(ent)
+			if !ok {
+				continue // not the runner's: the store may be shared
+			}
+			rec, gone := orphan(id)
+			if !gone || (stored && rec.Artifacts.Available()) {
 				continue
 			}
-			remove(filepath.Join(r.cfg.ArtifactsRoot, name))
+			remove(filepath.Join(r.cfg.ArtifactsRoot, ent.Name()))
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		r.log.Error("list the artifacts store", "err", err)
@@ -593,7 +606,7 @@ func (r *Runner) removeOrphanArchives() {
 		}
 		for _, ent := range entries {
 			id, ok := strings.CutSuffix(ent.Name(), job.ArtifactsArchiveSuffix)
-			if !ok {
+			if !ok || !runIDPattern.MatchString(id) || !ent.Type().IsRegular() {
 				continue
 			}
 			if _, ok := orphan(id); ok {
@@ -604,4 +617,34 @@ func (r *Runner) removeOrphanArchives() {
 	if removed > 0 {
 		r.log.Info("removed orphaned artifacts archives", "files", removed)
 	}
+}
+
+// onSameFilesystem reports whether directories a and b are on one
+// filesystem. One it can't read is taken to be: deleting an archive is
+// then worth trying.
+func onSameFilesystem(a, b string) bool {
+	var sa, sb syscall.Stat_t
+	if syscall.Stat(a, &sa) != nil || syscall.Stat(b, &sb) != nil {
+		return true
+	}
+	return sa.Dev == sb.Dev
+}
+
+// storeArchiveName reports whether ent is a file the runner made in its
+// artifacts store, and for which run: <id>.age, an archive (stored), or
+// renameio's .<id>.age<digits>, a copy cut off before it was put in place.
+func storeArchiveName(ent fs.DirEntry) (runID string, stored, ok bool) {
+	if !ent.Type().IsRegular() {
+		return "", false, false
+	}
+	name := ent.Name()
+	if id, ok := strings.CutSuffix(name, ".age"); ok && runIDPattern.MatchString(id) {
+		return id, true, true
+	}
+	rest, dotted := strings.CutPrefix(name, ".")
+	id, digits, found := strings.Cut(rest, ".age")
+	if !dotted || !found || digits == "" || strings.Trim(digits, "0123456789") != "" || !runIDPattern.MatchString(id) {
+		return "", false, false
+	}
+	return id, false, true
 }

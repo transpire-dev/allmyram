@@ -330,13 +330,18 @@ keeps its files an hour, an hour-long job a day. The runner deletes it
 earlier in two cases. When the data filesystem falls under the
 [free-space floor](../reference/linux-runner.md#the-free-space-floor), it
 deletes unfetched archives, nearest expiry first, until it is above the
-floor again, and stops running jobs only if that was not enough. When it
-learns that a client key was revoked, from a laptop's trust exchange or
-from the revocations it holds as it starts, it deletes the archives of that
-key's runs, which nothing could open any more. Each deletion is recorded,
-so a later fetch says why the files are gone: fetched, expired, removed
-to free disk, or revoked. An archive a crash left with no record keeping
-it is removed at the next start, and none is ever served half written.
+floor again, and stops running jobs only if that was not enough; archives
+kept on another filesystem than the one the floor watches are left alone.
+When it learns that a client key was revoked, from a laptop's trust
+exchange or from the revocations it holds as it starts, it deletes the
+archives of that key's runs, and keeps none for its runs that end later:
+that laptop can no longer connect to fetch them. Revoking a key does not
+make a copy of an archive that has already left the runner unreadable to
+whoever holds the old key. Each deletion is recorded on the run, so a
+later fetch by the submitting laptop says why the files are gone:
+fetched, expired or removed to free disk. An archive a crash left with no
+record keeping it is removed at the next start, and none is ever served
+half written.
 
 ## What the sink sees
 

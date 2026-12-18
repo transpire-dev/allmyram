@@ -393,3 +393,54 @@ func TestSubmitFreesArchivesBeforeRefusing(t *testing.T) {
 		t.Errorf("Submit with nothing to free: %v", err)
 	}
 }
+
+// Archives on another filesystem than the one the floor measures free
+// nothing there, so the floor leaves them.
+func TestFloorLeavesArchivesOnAnotherFilesystem(t *testing.T) {
+	g := newTestRig(t)
+	keep := g.floorByArchives()
+	pub, _ := testClientKey(t)
+	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	keep.Store(-1)
+	g.r.sameFilesystem = func(a, b string) bool { return false }
+	if n := g.r.freeArtifactsForFloor(); n != 0 {
+		t.Errorf("freeArtifactsForFloor deleted %d archives from another filesystem", n)
+	}
+	g.assertArchiveKept(id)
+}
+
+// The guard and a Submit that both find the disk low free it one at a
+// time, and each decides from the reading after: a Submit that finds the
+// guard has already freed enough goes through.
+func TestFloorDecisionsUseTheReadingAfterFreeing(t *testing.T) {
+	g := newTestRig(t)
+	var low atomic.Bool
+	g.r.dataFloor = func() (uint64, error) {
+		if low.Load() {
+			return aboveFilesystem, nil
+		}
+		return 1, nil
+	}
+	req := submitRequest(g)
+	// The first reading is low; by the time this caller frees, another
+	// has freed enough.
+	low.Store(true)
+	g.r.testHookFreeing = func() { low.Store(false) }
+	if _, err := g.r.Submit(context.Background(), req); err != nil {
+		t.Errorf("Submit refused on a reading taken before space was freed: %v", err)
+	}
+}
+
+func TestOnSameFilesystem(t *testing.T) {
+	dir := t.TempDir()
+	if !onSameFilesystem(dir, t.TempDir()) {
+		t.Error("two temporary directories are on different filesystems")
+	}
+	if onSameFilesystem(dir, "/dev") {
+		t.Error("a temporary directory is on /dev's filesystem")
+	}
+	// One it can't read is taken to be the same, so the floor still tries.
+	if !onSameFilesystem(dir, filepath.Join(dir, "missing")) {
+		t.Error("a missing directory is taken to be elsewhere")
+	}
+}
