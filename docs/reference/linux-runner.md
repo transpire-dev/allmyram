@@ -59,7 +59,8 @@ reconfigure the host's own.
 | `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `<data dir>/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
-| `<data dir>/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here |
+| `<data dir>/runner/artifacts` | allmyram-runner, 0700 | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from staging when the run ends. Deleted when that laptop confirms its fetch, when it expires (checked each minute), below the [free-space floor](#the-free-space-floor), or when the laptop's key is revoked; an archive no run record keeps is removed when the runner starts. Other files in the directory are left alone |
+| `<data dir>/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here, and its artifacts directory, `<run>.artifacts`; the warden leaves a run's encrypted archive here, `<run>.artifacts.age`, for the runner to take |
 | `<data dir>/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
 | `<data dir>/warden/overlay` | root, 0700 | [where gVisor keeps each container's root overlay](#the-data-directory): one unlinked file per running container, so it never lists anything |
 | `<data dir>/warden/workspaces/.allmyram-probe` | allmyram-warden, 0755 | [the probe](#the-probe), written from the warden's own binary each time it starts and mounted in every job's container; install does not write it, and `uninstall --purge` removes it with the rest of `/var/lib/allmyram` |
@@ -82,10 +83,11 @@ On the sink:
 everything a job fills: staging, workspaces, the warden's logs, scratch pads
 and gVisor's root overlay files. It defaults to `/var/lib/allmyram`, which
 lays out exactly as it always has. The paths below it are fixed (`staging`,
-`warden/workspaces`, `warden/logs`, `warden/overlay`, `runner/pads`), so
-they share one filesystem: a run's workspace moves from staging to its
-workspace directory, and a published pad from staging into the pads store,
-both by rename.
+`warden/workspaces`, `warden/logs`, `warden/overlay`, `runner/pads`,
+`runner/artifacts`), so they share one filesystem: a run's workspace moves
+from staging to its workspace directory, a published pad from staging into
+the pads store, and a run's artifacts archive from staging into the
+artifacts store, all by rename.
 
 Everything else stays in `/var/lib/allmyram`: run records, the runner's
 keys and pushed repos (`runner/state`, `runner/repos`). With the data
@@ -148,6 +150,7 @@ holding `staging_root`) above a floor.
 | Measured | `statfs`: bytes available to unprivileged users |
 | Default | the smaller of 10% of the filesystem and 40 GiB |
 | Setting | `allmyram-warden install --data-free-floor-bytes N`, which writes `data_free_floor_bytes` to `runner.json`; 0 or none is the default |
+| Unfetched artifacts | below the floor, at submit or at a reading while a run goes, the runner first deletes unfetched [artifacts](../explanation/how-allmyram-runs.md#artifacts) archives, nearest expiry first (only when `artifacts_root` is on the measured filesystem), reading again after each, until it is above the floor; each such run records its artifacts gone, `disk`. Only if that was not enough is a submit refused or a run stopped |
 | At submit | below the floor, a new run is refused before any record is made; a repeated idempotency key still returns its run |
 | While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that exited between two readings may still be reported `DiskFull` |
 | Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings |
@@ -390,6 +393,7 @@ bytes.
 | `trust_file` | required | `trust.json` |
 | `host_key` | required | the SSH host private key |
 | `pads_root` | | the scratch pads directory; without it the runner refuses jobs that ask for pads |
+| `artifacts_root` | `<state_dir>/artifacts` | where the runner keeps runs' encrypted artifacts archives. Install writes `<data dir>/runner/artifacts`, on the staging root's filesystem, so storing an archive is a rename and it counts against the free-space floor; elsewhere the runner copies the archive in. If the runner cannot make it, jobs still run, and each run that kept files records that they could not be stored |
 | `default_time_limit` | `2h` | for jobs that set none |
 | `proxy_listen` | `10.78.0.1:3128` | the egress proxy's address |
 | `max_push_bytes` | 2 GiB | largest single push |
@@ -432,7 +436,7 @@ one atomically, and mounts that file read-only at `/.allmyram-probe` in
 the job's own container (never in a service's). A warden built without
 it, or whose probe came from another commit, mounts nothing and says so in
 its journal; runs then report no figures for what a job left behind and the
-job's uid gets no passwd or group entry (below), and nothing else changes. `/.allmyram-probe` is not available as a pad path.
+job's uid gets no passwd or group entry (below), and nothing else changes. `/.allmyram-probe` is not available as a pad path, nor is `/.allmyram-artifacts`, where the job's own container sees its artifacts directory.
 
 What a job can see of it: a read-only file `/.allmyram-probe`, and, while a
 measurement runs, a process of that name in its process list for a
@@ -476,7 +480,8 @@ image has there), are in neither figure.
 
 The intervals and the 256 MiB threshold are constants in the runner, not
 settings. The runner sends the two peaks, never directory names, to the sink:
-`run_ends` has `tmp_peak` and `overlay_peak`.
+`run_ends` has `tmp_peak` and `overlay_peak`. It sends a run's artifacts as
+two counts, `artifact_files` and `artifact_bytes`, never a name.
 
 ## Heartbeat metrics
 

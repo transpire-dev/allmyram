@@ -297,6 +297,64 @@ runner config `pads_free_floor_bytes` overrides this). When free space falls
 below that, the runner deletes versions, those over their soft maximum
 first, then the least recently used.
 
+## Artifacts
+
+A job that has files to hand back, such as screenshots or a test result
+bundle, writes them into the directory named by `ALLMYRAM_ARTIFACTS`. It
+is the run's own, beside its workspace and apart from pads, and only the
+job's own container gets it; its services do not. A native macOS job finds
+it in its command's environment, in the guest.
+
+When the run ends, however it ended, unless it never started, the
+directory is archived: tar, then zstd, then age, encrypted to the client
+key of the laptop that submitted the run. The warden builds the archive,
+or for a native macOS guest the Mac does, encrypting the guest's `tar`
+stream as it reads it, before the guest is deleted; either way only
+ciphertext is written out. The runner moves the archive into its artifacts store and records on the run
+the file count, the archive's size and when it expires. Links, special
+files and files the warden could not read are left out and counted. Over
+1 GiB of file content nothing is kept, and the run records why; no
+artifact failure changes the job's result. While the job runs, and until
+they are archived, its files are plaintext where it wrote them, as its
+workspace is: on a Linux runner's disk, on the disk of a Mac runner's VM,
+or in a native job's guest. Once archived they are removed, and the
+runner holds only the archive, which it cannot open: the key that opens
+it is on the laptop alone. Files a runner or its VM stopped before
+archiving or removing stay where they are until its next start deals
+with them, and, as with a workspace, files it fails to remove stay too.
+
+Only the laptop that submitted the run can fetch it. The runner serves the
+archive to a session whose client key is the one the run recorded, and
+answers any other laptop exactly as it would for a run with no artifacts.
+The laptop decrypts and unpacks it, then confirms, and the runner deletes
+it. `allmyram run` and `attach` do this as the run ends, into
+`./allmyram-artifacts/RUN` unless `--artifacts-dir` names another
+directory; `allmyram artifacts RUN` does it later, for a fetch that was
+interrupted or failed. The files land together or not at all, readable by
+their owner alone, and never over a directory already there. They are
+plaintext on the laptop, so they must not ride along with the next job:
+each run's snapshot leaves the artifacts directory out, and a directory
+the client makes holds a `.gitignore` that ignores it, for git's sake.
+
+An unfetched archive waits 24 times as long as the run took, at least an
+hour and at most a week, counted from when it was stored: a 30-second job
+keeps its files an hour, an hour-long job a day. The runner deletes it
+earlier in two cases. When the data filesystem falls under the
+[free-space floor](../reference/linux-runner.md#the-free-space-floor), it
+deletes unfetched archives, nearest expiry first, until it is above the
+floor again, and stops running jobs only if that was not enough; archives
+kept on another filesystem than the one the floor watches are left alone.
+When it learns that a client key was revoked, from a laptop's trust
+exchange or from the revocations it holds as it starts, it deletes the
+archives of that key's runs, and keeps none for its runs that end later:
+that laptop can no longer connect to fetch them. Revoking a key does not
+make a copy of an archive that has already left the runner unreadable to
+whoever holds the old key. Each deletion is recorded on the run, so a
+later fetch by the submitting laptop says why the files are gone:
+fetched, expired or removed to free disk. An archive a crash left with no
+record keeping it is removed at the next start, and none is ever served
+half written.
+
 ## What the sink sees
 
 The sink is the always-on half of the tracker. Each runner sends it a

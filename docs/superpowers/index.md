@@ -11,6 +11,11 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Job artifacts
+
+- [Design](specs/2026-12-17-job-artifacts-design.md) (2026-12-17)
+- [Acceptance: job artifacts on a Linux runner, a Mac runner and a macOS guest](../acceptance/job-artifacts.md) (2026-12-18)
+
 ## Releasing the Mac app
 
 - [Design](specs/2026-12-17-mac-app-release-design.md) (2026-12-17; Hoard in the release, signed and notarized, and the darwin `allmyram` signed; built)

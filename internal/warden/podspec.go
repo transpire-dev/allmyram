@@ -6,7 +6,9 @@
 package warden
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -72,7 +74,10 @@ func validateContainerJob(j job.Job) error {
 // file, read-only at /etc/hosts, and gets the proxy settings. Main also
 // mounts the probe, ProbeFile(workspaceRoot), read-only at ProbeMount, when
 // the warden has installed one, and the run's passwd and group files,
-// read-only, if the warden wrote them (see withJobAccount). Main runs
+// read-only, if the warden wrote them (see withJobAccount), and the run's
+// artifacts directory, <workspaceRoot>/<runID>.artifacts, read-write at
+// job.ArtifactsMount with job.ArtifactsEnv naming it, if the warden placed
+// one; no service gets either. Main runs
 // as runAsUID:runAsGID with no capabilities and no new privileges, so the files
 // it writes belong to the runner. Container log paths are relative to the
 // sandbox's logDir. A job that asks for a GPU gets cdiDevice attached to Main
@@ -98,6 +103,10 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		return PodSpec{}, err
 	}
 	hostPads, err := checkPads(workspaceRoot, runID, j.Pads)
+	if err != nil {
+		return PodSpec{}, err
+	}
+	hostArtifacts, err := checkArtifactsDir(workspaceRoot, runID)
 	if err != nil {
 		return PodSpec{}, err
 	}
@@ -176,7 +185,11 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	// The main container runs as the runner's uid, which no image's passwd
 	// names, so HOME would default to the root-owned /. /tmp is writable in
 	// every image; the job's own non-empty HOME wins.
-	mainEnv := withEnv(j.Env, proxyEnv)
+	mainExtra := proxyEnv
+	if hostArtifacts != "" {
+		mainExtra = withEnv(proxyEnv, map[string]string{job.ArtifactsEnv: job.ArtifactsMount})
+	}
+	mainEnv := withEnv(j.Env, mainExtra)
 	if mainEnv["HOME"] == "" { // unset or empty: an empty HOME fails the same way
 		mainEnv["HOME"] = "/tmp"
 	}
@@ -189,6 +202,9 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 	mounts := []*runtimeapi.Mount{{ContainerPath: workspaceMount, HostPath: hostWorkspace}}
 	for i, p := range j.Pads {
 		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: p.Path, HostPath: hostPads[i], Readonly: p.ReadOnly})
+	}
+	if hostArtifacts != "" {
+		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: job.ArtifactsMount, HostPath: hostArtifacts})
 	}
 	if probeFile != "" {
 		mounts = append(mounts, &runtimeapi.Mount{ContainerPath: ProbeMount, HostPath: probeFile, Readonly: true})
@@ -262,6 +278,29 @@ func checkPads(workspaceRoot, runID string, pads []job.Pad) ([]string, error) {
 		hosts = append(hosts, host)
 	}
 	return hosts, nil
+}
+
+// checkArtifactsDir returns <workspaceRoot>/<runID>.artifacts, the run's
+// artifacts directory, after checking that it is a real directory, not a
+// symlink, or "" if the run has none. Like a pad, it is an entry directly
+// in the warden-owned root, so the runner cannot swap it after this check.
+func checkArtifactsDir(workspaceRoot, runID string) (string, error) {
+	root, err := filepath.EvalSymlinks(workspaceRoot)
+	if err != nil {
+		return "", fmt.Errorf("podspec: workspace root: %w", err)
+	}
+	dir := filepath.Join(root, runID+job.ArtifactsStagingSuffix)
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("podspec: artifacts directory: %w", err)
+	}
+	if !fi.IsDir() {
+		return "", fmt.Errorf("podspec: artifacts directory %q is not a real directory (mode %v)", dir, fi.Mode().Type())
+	}
+	return dir, nil
 }
 
 // envList turns a map into CRI env entries in a stable order.

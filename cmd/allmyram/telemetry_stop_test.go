@@ -40,6 +40,10 @@ func (*runningBackend) Probe(context.Context, warden.ProbeRequest) (warden.Probe
 	return warden.ProbeResponse{}, errors.New("this backend has no probe")
 }
 
+func (*runningBackend) Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	return warden.ArtifactsResponse{}, nil
+}
+
 // startActiveRun submits a run to g's runner and waits until it is active.
 func startActiveRun(t *testing.T, g *telemetryRig) string {
 	t.Helper()

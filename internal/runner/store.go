@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"allmyram.org/job"
@@ -78,9 +79,18 @@ type Record struct {
 	// while it ran. It is written with the run's outcome and again, with
 	// the Stop's final reading, once the sandbox is stopped. Nil when
 	// nothing was measured.
-	Usage    *RunUsage `json:",omitempty"`
-	Created  time.Time
-	Finished time.Time
+	Usage *RunUsage `json:",omitempty"`
+	// ClientKey is the submitting laptop's client key, one authorized_keys
+	// line with no newline, and ClientKeyID its ssh.FingerprintSHA256. Both
+	// are empty for a run submitted with no ssh-ed25519 client key, which
+	// keeps no artifacts.
+	ClientKey   string `json:",omitempty"`
+	ClientKeyID string `json:",omitempty"`
+	// Artifacts is what became of the run's artifacts, written with the
+	// end of its teardown; nil when it had none.
+	Artifacts *ArtifactsResult `json:",omitempty"`
+	Created   time.Time
+	Finished  time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.
@@ -126,15 +136,23 @@ func (s *Store) Get(runID string) (Record, error) {
 		return Record{}, err
 	}
 	b, err := os.ReadFile(s.path(runID))
+	if errors.Is(err, syscall.EISDIR) {
+		return Record{}, fmt.Errorf("run %s: %w: %w", runID, errRecordDamaged, err)
+	}
 	if err != nil {
 		return Record{}, err
 	}
 	var r Record
 	if err := json.Unmarshal(b, &r); err != nil {
-		return Record{}, fmt.Errorf("run %s: %w", runID, err)
+		return Record{}, fmt.Errorf("run %s: %w: %w", runID, errRecordDamaged, err)
 	}
 	return r, nil
 }
+
+// errRecordDamaged is in the error Get returns for a record that is there
+// but will never read: it doesn't parse, or a directory holds its name.
+// Other read errors may pass.
+var errRecordDamaged = errors.New("run record is damaged")
 
 // List returns every readable record, ignoring temp files. An unreadable
 // one is logged and left out; ListAll names those too.

@@ -234,6 +234,48 @@ import Testing
         #expect(m.selectedRun == nil)
     }
 
+    @Test func detailsShowKeptArtifacts() {
+        let d = RunDetail(run(#"""
+        {"run_id":"r-1","state":"ended","ended":"2026-12-15T13:10:00.000000000Z",
+         "end":{"reason":"Exited","exit_code":0,"from":"client",
+         "artifacts":{"files":3,"bytes":1024,"skipped":2,"expires":"2026-12-16T13:10:00.000000000Z"}}}
+        """#), clock)
+        #expect(d.groups.map(\.title).contains("Artifacts"))
+        let g = d.groups.first { $0.title == "Artifacts" }
+        let f = Dictionary(uniqueKeysWithValues: (g?.fields ?? []).map { ($0.label, $0.value) })
+        #expect(f["Files"] == "3 files, 1 KiB")
+        #expect(f["Kept until"]?.hasPrefix("Dec 16 13:10 UTC") == true)
+        #expect(f["Left out"] == "2")
+        #expect(f["Not kept"] == nil)
+        let titles = d.groups.map(\.title)
+        #expect(titles.firstIndex(of: "Artifacts") == titles.firstIndex(of: "Ending")! + 1)
+    }
+
+    @Test func detailsShowOneFileAndNothingLeftOut() {
+        let d = RunDetail(run(#"""
+        {"run_id":"r-1","state":"ended","end":{"reason":"Exited","exit_code":0,"from":"client",
+         "artifacts":{"files":1,"bytes":10,"expires":"2026-12-16T13:10:00.000000000Z"}}}
+        """#), clock)
+        let g = d.groups.first { $0.title == "Artifacts" }
+        #expect(g?.fields.first { $0.label == "Files" }?.value == "1 file, 10 B")
+        #expect(g?.fields.contains { $0.label == "Left out" } == false)
+    }
+
+    @Test func detailsShowWhyArtifactsWereNotKept() {
+        let d = RunDetail(run(#"""
+        {"run_id":"r-1","state":"ended","end":{"reason":"Exited","exit_code":0,"from":"client",
+         "artifacts":{"files":0,"bytes":0,"not_kept":"artifacts over 1 GiB, not kept"}}}
+        """#), clock)
+        let g = d.groups.first { $0.title == "Artifacts" }
+        #expect(g?.fields.map(\.label) == ["Not kept"])
+        #expect(g?.fields.first?.value == "artifacts over 1 GiB, not kept")
+    }
+
+    @Test func detailsOfAnOlderRunHaveNoArtifacts() {
+        let d = RunDetail(run(Fixtures.runFailed), clock)
+        #expect(!d.groups.map(\.title).contains("Artifacts"))
+    }
+
     @Test func detailsOfAFailedRun() {
         let d = RunDetail(run(Fixtures.runFailed), clock)
         #expect(d.title == "example · go test ./...")

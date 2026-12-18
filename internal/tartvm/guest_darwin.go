@@ -10,16 +10,21 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
 	"time"
+
+	"allmyram.org/internal/artifacts"
+	"allmyram.org/internal/warden"
 )
 
-// Use a fresh directory on the guest disk, never a shared host mount.
+// Use a fresh directory on the guest disk, never a shared host mount. The
+// job's artifacts directory sits beside its workspace.
 const unpackScript = `
 umask 077
-/bin/mkdir "$1" "$1/work"
+/bin/mkdir "$1" "$1/work" "$1/artifacts"
 cd "$1/work"
 /usr/bin/tar -xf -
 `
@@ -27,21 +32,124 @@ cd "$1/work"
 // Tart also exits 1 when the guest disappears. Keep the job's exit code
 // separate from the transport, including when the job exits 1 itself.
 // Only positional parameters carry user input.
+//
+// The job runs in a process group of its own (set -m gives each
+// background job one, led by $!), whose id goes in job.pgid, so that
+// stopJobScript can end it and its children before the artifacts are
+// archived. Making the started directory claims the start; if
+// stopJobScript claimed it first, the job never runs, and ends as one
+// stopped by TERM would. wait's stderr is hidden: with job control on,
+// bash reports a job ended by a signal there, and it would read as the
+// job's own output.
 const runScript = `
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 dir=$1
 shift
+export ALLMYRAM_ARTIFACTS="$dir/artifacts"
 cd "$dir/work"
+/bin/mkdir "$dir/started" 2>/dev/null || { printf 143 > "$dir/status"; exit 0; }
+set -m
+(exec -- "$@") </dev/null &
+job=$!
+set +m
+printf '%d' "$job" > "$dir/job.pgid.new"
+/bin/mv -f "$dir/job.pgid.new" "$dir/job.pgid"
 status=0
-(exec -- "$@") </dev/null || status=$?
+wait "$job" 2>/dev/null || status=$?
 printf '%d' "$status" > "$dir/status"
 `
 
-func (b *Backend) execute(ctx context.Context, vm, workspace, logPath string, argv []string) (int, error) {
+// stopJobScript ends the job's process group: TERM, then, after $2 tenths
+// of a second, KILL. A job whose group is gone needs nothing. One not yet
+// started never will be: making the run's directory keeps the workspace
+// from being unpacked (unpackScript's mkdir fails), and making started
+// keeps runScript from starting the job (a group already recorded is
+// stopped all the same: the job may have removed started); either way an
+// artifacts directory is left for the archive, which unpackScript may not
+// have made yet. A job that has started has its group recorded moments
+// later. The job can rewrite job.pgid, so only a group id other
+// than 0 and 1 is used (kill -- -1 signals every process the user may);
+// one it removed means a job that can't be stopped.
+const stopJobScript = `
+umask 077
+if /bin/mkdir "$1" 2>/dev/null; then /bin/mkdir "$1/artifacts" "$1/started"; exit 0; fi
+if /bin/mkdir "$1/started" 2>/dev/null && [ ! -e "$1/job.pgid" ]; then
+  /bin/mkdir -p "$1/artifacts"
+  exit 0
+fi
+for ((i = 0; i < 50; i++)); do
+  [ -e "$1/job.pgid" ] && break
+  /bin/sleep 0.1
+done
+pgid=$(/bin/cat "$1/job.pgid") || { echo "the job's process group was not recorded" >&2; exit 1; }
+[[ $pgid =~ ^[0-9]+$ ]] && [ "$pgid" -gt 1 ] || { echo "job.pgid holds no process group" >&2; exit 1; }
+kill -TERM -- "-$pgid" 2>/dev/null || exit 0
+for ((i = 0; i < $2; i++)); do
+  /bin/sleep 0.1
+  kill -0 -- "-$pgid" 2>/dev/null || exit 0
+done
+kill -KILL -- "-$pgid" 2>/dev/null || exit 0
+for ((i = 0; i < 50; i++)); do
+  kill -0 -- "-$pgid" 2>/dev/null || exit 0
+  /bin/sleep 0.1
+done
+echo "the job's processes did not end" >&2
+exit 1
+`
+
+// jobStopGrace is how long a job has to end after TERM before it is
+// killed, when it is stopped for its artifacts to be archived.
+const jobStopGrace = 5 * time.Second
+
+// archiveScript streams the guest's artifacts directory as a tar. A link
+// in the directory's place is refused, as the Linux warden refuses one:
+// the directory cd landed in must be the very entry, by device and inode
+// (stat without -L does not follow a link), so a link swapped in after the
+// check changes nothing tar reads, and no path text is compared. Each
+// stat is its own assignment so that under -e a failed one ends the
+// script, rather than two empty strings comparing equal.
+// The guest's own tar (bsdtar) does not follow symlinks when creating
+// unless asked (-H/-L), and --no-mac-metadata keeps it from adding
+// AppleDouble "._" files for extended attributes, which would read as the
+// job's own; artifacts.ArchiveTar drops what is not a directory or a
+// regular file. tar's own failure exits tarWarned, apart from every exit
+// of tart and of the guest going away: tar exits 1 when it skips a file it
+// cannot read, and still ends its stream properly.
+const archiveScript = `
+cd "$1/artifacts"
+here=$(/usr/bin/stat -f %d:%i .)
+entry=$(/usr/bin/stat -f %d:%i "$1/artifacts")
+[ "$here" = "$entry" ] || { echo "the artifacts directory is a link" >&2; exit 1; }
+/usr/bin/tar --no-mac-metadata -cf - . || exit 70
+`
+
+// tarWarned is archiveScript's exit status when the guest's tar failed.
+const tarWarned = 70
+
+// maxGuestStream bounds the tar stream read from a guest. The plaintext
+// limit counts only file content, so a hostile guest could otherwise send
+// headers without end and fill the Mac's disk with their ciphertext. It
+// matches the cap artifacts.Unpack puts on the stream it reads: anything
+// larger the laptop would refuse anyway.
+var maxGuestStream = 2*artifacts.MaxPlaintextBytes + 1<<20
+
+// maxGuestTrailer bounds what a guest may send after its end-of-archive
+// marker: tar pads its last 10 KiB record, and more is not tar's.
+const maxGuestTrailer = 64 << 10
+
+// guestWaitDelay bounds how long Wait waits for a guest command's pipes
+// once it has exited or been killed: a tart child can hold them open.
+const guestWaitDelay = 5 * time.Second
+
+// newGuestDir names a fresh directory for a run on the guest disk.
+func newGuestDir() string {
+	return "/private/tmp/allmyram-" + rand.Text()
+}
+
+func (b *Backend) execute(ctx context.Context, vm, dir, workspace, logPath string, argv []string) (int, error) {
 	if len(argv) == 0 || argv[0] == "" {
 		return -1, errors.New("empty guest command")
 	}
-	dir := "/private/tmp/allmyram-" + rand.Text()
 	unpack := b.command(ctx, "exec", "-i", vm, "/bin/bash", "-ec", unpackScript, "unpack", dir)
 	if err := transfer(unpack, workspace); err != nil {
 		return -1, fmt.Errorf("transfer workspace: %w", err)
@@ -51,6 +159,157 @@ func (b *Backend) execute(ctx context.Context, vm, workspace, logPath string, ar
 		return -1, fmt.Errorf("guest execution: %w", err)
 	}
 	return readStatus(b.command(ctx, "exec", vm, "/bin/cat", dir+"/status"))
+}
+
+// collect runs cmd, a tar stream on its stdout, and archives the stream
+// into out, encrypted to recipient; out is removed unless files were kept.
+// Only ciphertext reaches the disk. An existing out is never replaced: a
+// second call for a run whose answer was lost must not misreport it.
+func collect(cmd *exec.Cmd, recipient, out string) (warden.ArtifactsResponse, error) {
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return warden.ArtifactsResponse{}, fmt.Errorf("create the archive: %w", err)
+	}
+	sum, err := archiveStream(cmd, f, recipient)
+	kept := err == nil && sum.Files > 0
+	if kept {
+		err = errors.Join(f.Sync(), f.Close())
+	} else {
+		_ = f.Close() // removed below
+	}
+	if kept && err == nil {
+		return warden.ArtifactsResponse{Files: sum.Files, PlaintextBytes: sum.PlaintextBytes, Skipped: sum.Skipped}, nil
+	}
+	if rerr := os.Remove(out); rerr != nil {
+		return warden.ArtifactsResponse{}, errors.Join(err, fmt.Errorf("remove the unfinished archive: %w", rerr))
+	}
+	switch {
+	case errors.Is(err, artifacts.ErrTooLarge):
+		return warden.ArtifactsResponse{NotKept: artifacts.NotKeptTooLarge}, nil
+	case err != nil:
+		return warden.ArtifactsResponse{}, fmt.Errorf("archive the guest's artifacts: %w", err)
+	}
+	return warden.ArtifactsResponse{Skipped: sum.Skipped}, nil // no files: no archive
+}
+
+// archiveStream archives cmd's tar stream into dst. On an error what dst
+// holds must be thrown away. The stream must reach its end-of-archive
+// marker, and the command must exit 0, or tarWarned for a tar that skipped
+// what it could not read, which counts as one entry skipped.
+func archiveStream(cmd *exec.Cmd, dst io.Writer, recipient string) (artifacts.Summary, error) {
+	w, err := artifacts.NewWriter(dst, recipient)
+	if err != nil {
+		return artifacts.Summary{}, err
+	}
+	var stderr guestStderr
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = guestWaitDelay
+	stdout, err := cmd.StdoutPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		_, _ = w.Close() // releases the compressor; the output is discarded
+		return artifacts.Summary{}, err
+	}
+	stream := &guestStream{r: stdout, left: maxGuestStream}
+	err = artifacts.ArchiveTar(stream, w)
+	if err == nil {
+		err = stream.finish()
+	}
+	if err != nil {
+		// Over the limit or a bad stream: nothing more of it is wanted.
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_, _ = w.Close()
+		if errors.Is(err, artifacts.ErrTooLarge) {
+			return artifacts.Summary{}, err
+		}
+		return artifacts.Summary{}, stderr.wrap(err)
+	}
+	err = cmd.Wait()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && exit.ExitCode() == tarWarned {
+		w.Skip()
+		err = nil
+	}
+	if err != nil {
+		_, _ = w.Close()
+		return artifacts.Summary{}, stderr.wrap(err)
+	}
+	return w.Close()
+}
+
+// guestStream reads a guest's tar stream, failing with ErrTooLarge past
+// maxGuestStream and noting whether the stream itself ended. The tar
+// reader reads exactly the blocks it needs, so a stream that ended while
+// it read had no end-of-archive marker: a cut at an entry's end reads as a
+// clean end otherwise.
+type guestStream struct {
+	r     io.Reader
+	left  int64
+	ended bool
+}
+
+// Read lets one byte past the cap through to the guest, so that a stream
+// ending exactly at the cap is seen to end rather than refused.
+func (s *guestStream) Read(p []byte) (int, error) {
+	if s.left < 0 {
+		return 0, artifacts.ErrTooLarge
+	}
+	if int64(len(p)) > s.left+1 {
+		p = p[:s.left+1]
+	}
+	n, err := s.r.Read(p)
+	s.left -= int64(n)
+	if s.left < 0 {
+		return n - 1, artifacts.ErrTooLarge
+	}
+	if err == io.EOF {
+		s.ended = true
+	}
+	return n, err
+}
+
+// finish checks the stream reached its marker and reads tar's padding
+// after it, at most maxGuestTrailer bytes.
+func (s *guestStream) finish() error {
+	if s.ended {
+		return errors.New("the guest's tar stream ended without its end-of-archive marker")
+	}
+	n, err := io.Copy(io.Discard, io.LimitReader(s, maxGuestTrailer+1))
+	if err != nil {
+		return err
+	}
+	if n > maxGuestTrailer {
+		return errors.New("the guest sent data past the end of its archive")
+	}
+	return nil
+}
+
+// maxGuestStderr bounds what of a guest's diagnostics an error carries.
+const maxGuestStderr = 4 << 10
+
+// guestStderr keeps the start of a guest command's stderr. It never
+// fails a write, so a chatty guest cannot fail the command. The buffer is
+// a field, not embedded: an embedded one's ReadFrom would let io.Copy
+// pass the bound.
+type guestStderr struct{ buf bytes.Buffer }
+
+func (e *guestStderr) Write(p []byte) (int, error) {
+	if room := maxGuestStderr - e.buf.Len(); room > 0 {
+		e.buf.Write(p[:min(len(p), room)])
+	}
+	return len(p), nil
+}
+
+func (e *guestStderr) String() string { return e.buf.String() }
+
+// wrap adds what the guest said, if anything, to a failure of its tar.
+func (e *guestStderr) wrap(err error) error {
+	if said := bytes.TrimSpace(e.buf.Bytes()); len(said) > 0 {
+		return fmt.Errorf("guest tar: %w: %s", err, said)
+	}
+	return fmt.Errorf("guest tar: %w", err)
 }
 
 // Wait for both sides before launching the command. A guest tar that sees

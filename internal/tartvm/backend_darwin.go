@@ -13,9 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
+	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/warden"
 	"allmyram.org/job"
 )
@@ -30,6 +32,7 @@ type Backend struct {
 
 type run struct {
 	id       string
+	guestDir string // the run's directory on the guest disk
 	cancel   context.CancelFunc
 	done     chan struct{}
 	finished chan struct{}
@@ -155,7 +158,7 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 		return resp, err
 	}
 	// Stop is called even on a failed Create and retries until teardown succeeds.
-	r := &run{id: id, status: warden.StatusResponse{State: warden.StateUnknown, LogPath: logPath}}
+	r := &run{id: id, guestDir: newGuestDir(), status: warden.StatusResponse{State: warden.StateUnknown, LogPath: logPath}}
 	b.current = r
 	if err := b.call(boot, "clone", "base", id); err != nil {
 		return resp, err
@@ -197,7 +200,7 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 	r.finished = make(chan struct{})
 	go func() {
 		defer close(r.finished)
-		code, err := b.execute(live, id, filepath.Join(b.root, "macos-staging", id), logPath, req.Job.Command)
+		code, err := b.execute(live, id, r.guestDir, filepath.Join(b.root, "macos-staging", id), logPath, req.Job.Command)
 		if err != nil && live.Err() == nil {
 			slog.Error("native macOS job lost", "run_id", id, "err", err)
 		}
@@ -263,6 +266,50 @@ func (b *Backend) Status(_ context.Context, id string) (warden.StatusResponse, e
 	default:
 		return r.status, nil
 	}
+}
+
+// Artifacts archives the current run's artifacts directory from its guest,
+// encrypted to r.Recipient, into <root>/macos-staging/<id>.artifacts.age.
+// It runs before Stop, while the guest is up: the guest and its files go
+// at Stop. Discard does nothing for the same reason. A run that is not the
+// current one has no guest left, so its artifacts are gone with it.
+//
+// A cancelled or timed-out job is still running here, so the job's
+// processes are stopped first: nothing then writes to the directory as it
+// is read, and the job ends now, not at the end of the archive. If they
+// can't be, nothing is archived.
+func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	var resp warden.ArtifactsResponse
+	if !runID.MatchString(r.RunID) {
+		return resp, errors.New("invalid native run ID")
+	}
+	b.mu.Lock()
+	cur := b.current
+	b.mu.Unlock()
+	if cur == nil || cur.id != r.RunID {
+		return resp, &warden.Error{
+			Message: fmt.Sprintf("tartvm: run %s has no guest", r.RunID),
+			Detail:  warden.SandboxGoneDetail,
+		}
+	}
+	if r.Discard {
+		return resp, nil
+	}
+	tenths := strconv.Itoa(int(jobStopGrace / (100 * time.Millisecond)))
+	stop := b.command(ctx, "exec", r.RunID, "/bin/bash", "-ec", stopJobScript, "stopjob", cur.guestDir, tenths)
+	var said guestStderr
+	stop.Stderr, stop.WaitDelay = &said, guestWaitDelay
+	if err := stop.Run(); err != nil {
+		// Cancelled is the runner shutting down, which settles the run
+		// itself; a deadline that passed is a job that was not stopped.
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return resp, fmt.Errorf("stop the job: %w", ctx.Err())
+		}
+		slog.Error("could not stop the native job to archive its artifacts", "run_id", r.RunID, "err", err, "guest_said", said.String())
+		return warden.ArtifactsResponse{NotKept: artifacts.NotKeptJobNotStopped}, nil
+	}
+	cmd := b.command(ctx, "exec", r.RunID, "/bin/bash", "-ec", archiveScript, "archive", cur.guestDir)
+	return collect(cmd, r.Recipient, filepath.Join(b.root, "macos-staging", r.RunID+job.ArtifactsArchiveSuffix))
 }
 
 func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, error) {

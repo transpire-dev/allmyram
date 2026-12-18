@@ -348,6 +348,31 @@ func TestRunEndLogCarriesTheDiscardedPeaksWhenKnown(t *testing.T) {
 	}
 }
 
+// The sink learns whether artifacts were kept, how many files and how big
+// the archive is, only when an archive was kept.
+func TestRunEndLogArtifacts(t *testing.T) {
+	e := testRunEnd()
+	e.Artifacts = &ArtifactCounts{Files: 12, Bytes: 3 << 20}
+	rec := unmarshalLogs(t, RunEndLog(res, e)).ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	a := attrMap(rec.Attributes)
+	if a["artifact_files"].GetIntValue() != 12 || a["artifact_bytes"].GetIntValue() != 3<<20 {
+		t.Errorf("artifact counts: %v", rec.Attributes)
+	}
+	if len(a) != 13 {
+		t.Errorf("got %d attributes, want the 11 and the 2 counts: %v", len(a), rec.Attributes)
+	}
+
+	e.Artifacts = nil
+	rec = unmarshalLogs(t, RunEndLog(res, e)).ResourceLogs[0].ScopeLogs[0].LogRecords[0]
+	a = attrMap(rec.Attributes)
+	if _, ok := a["artifact_files"]; ok {
+		t.Errorf("artifact_files present without an archive: %v", rec.Attributes)
+	}
+	if _, ok := a["artifact_bytes"]; ok {
+		t.Errorf("artifact_bytes present without an archive: %v", rec.Attributes)
+	}
+}
+
 func TestRunnerLog(t *testing.T) {
 	cases := []struct {
 		level slog.Level

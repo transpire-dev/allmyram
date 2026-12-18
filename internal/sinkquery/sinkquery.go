@@ -350,6 +350,10 @@ type RunEnd struct {
 	CoreMinutes        float64 `json:"core_minutes"`
 	TmpPeakBytes       *int64  `json:"tmp_peak_bytes"` // null when no probe measured it
 	OverlayPeakBytes   *int64  `json:"overlay_peak_bytes"`
+	// ArtifactFiles and ArtifactBytes (the archive's size) are null when
+	// no archive was kept or the runner is older than artifacts.
+	ArtifactFiles *int64 `json:"artifact_files"`
+	ArtifactBytes *int64 `json:"artifact_bytes"`
 }
 
 // ActiveRun is a row of active: a run its runner's latest heartbeat listed.

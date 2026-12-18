@@ -126,7 +126,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `image` | the container's image. It must be from a registry on the runner's allowlist and pullable without credentials. Every selected service needs one; `--image` can replace only the job service's |
 | `command` | a service's: replaces the image's default command. The job service's is replaced by the command after `--`. Refused: a service's `command: []` without an `entrypoint`, since the container would run the image's default command instead |
 | `entrypoint` | replaces the image's entrypoint and drops its default command; `[]` or `""` runs `command` itself (see [The command](#the-command)) |
-| `environment` | the container's environment. A variable listed without a value that interpolation can't fill stays unset, as in Compose. `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in any case, are refused: the warden sets them |
+| `environment` | the container's environment. A variable listed without a value that interpolation can't fill stays unset, as in Compose. `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in any case, are refused: the warden sets them. So is `ALLMYRAM_ARTIFACTS`, which the runner sets in the job's own container, naming the directory whose files come back to the laptop when the run ends (see [Artifacts](../explanation/how-allmyram-runs.md#artifacts)) |
 | `env_file` | read on the laptop into the container's environment; each file must be inside the repo |
 | `working_dir` | the container's working directory. The job service's must be `/workspace` (the repo) or under it, unless `--workdir` replaces it |
 | `healthcheck` | the service's readiness check; see [Healthchecks](#healthchecks) |

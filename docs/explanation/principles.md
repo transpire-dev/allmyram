@@ -140,7 +140,8 @@ as it is right now, output streaming back, and the exit code that means what
 it would locally.
 
 - The snapshot includes uncommitted and untracked files, and never touches
-  the repository's index, HEAD, branches or stash.
+  the repository's index, HEAD, branches or stash. It leaves out the
+  directory fetched artifacts go in, which is another run's output.
 - If the laptop sleeps, the client reattaches where it left off, so nothing
   prints twice and nothing is lost.
 - Linux and macOS enforce the same rules with the same mechanism, behind one

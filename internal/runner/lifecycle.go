@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/telemetry"
 	"allmyram.org/internal/warden"
@@ -41,7 +43,12 @@ type Runner struct {
 	backend    Backend
 	store      *Store
 	log        *slog.Logger
-	poll       time.Duration // how often a running job's status is checked
+	// localLog is for lines the sink must not get: a backend's words about
+	// a run's artifacts can name the job's files. log also goes to the
+	// sink once telemetry wraps it (SetLog); localLog stays the default
+	// logger, which nothing ships.
+	localLog *slog.Logger
+	poll     time.Duration // how often a running job's status is checked
 	// probeEvery is how often a running job's /tmp and root filesystem
 	// totals are read, and walkEvery the least time between walks that name
 	// the largest directories (see discarded.go).
@@ -69,6 +76,25 @@ type Runner struct {
 	// logPathWait bounds the Status call that ending a run makes for a log
 	// path the monitor never saw.
 	logPathWait time.Duration
+	// artifactsTimeout bounds one Artifacts call.
+	artifactsTimeout time.Duration
+	// artifactsWait bounds how long attach waits, after a run's output,
+	// for what became of its artifacts.
+	artifactsWait time.Duration
+	// artifactSweepEvery is how often archives past their expiry are
+	// deleted.
+	artifactSweepEvery time.Duration
+	// archiving holds the IDs of runs whose artifacts are being archived,
+	// each with whether the run is native (see keepArtifacts).
+	archiving sync.Map
+	// stopFailed holds the IDs of runs whose last Stop failed, so attach
+	// does not wait for an archive that comes only after a Stop that works.
+	stopFailed sync.Map
+	// noArtifacts holds the IDs of runs whose ending has found they left
+	// no artifacts, until their teardown is done. None is recorded as
+	// nothing, so without it attach would wait for the whole teardown to
+	// learn there is nothing to wait for.
+	noArtifacts sync.Map
 
 	egressReady atomic.Bool
 
@@ -108,6 +134,15 @@ type Runner struct {
 	// process owns.
 	dataFloor func() (uint64, error)
 	guardOnce sync.Once
+	// floorMu makes one caller at a time free archives for the floor, so
+	// the guard and a Submit don't both delete for one shortfall.
+	floorMu sync.Mutex
+	// sameFilesystem reports whether two directories are on one
+	// filesystem: archives elsewhere than the floor measures free nothing.
+	sameFilesystem func(a, b string) bool
+	// revoked holds the fingerprints of the client keys the runner has
+	// been told are revoked, so a run that ends after keeps nothing.
+	revoked sync.Map
 
 	// pads keeps the scratch pads; nil when the config names no pads_root
 	// or the store could not be opened. padsCopied is set when its
@@ -115,6 +150,9 @@ type Runner struct {
 	pads       *padStore
 	padsCopied bool
 
+	// testHookFreeing, if set, runs as freeArtifactsForFloor begins, under
+	// floorMu.
+	testHookFreeing func()
 	// testHookStaging, if set, runs as a start begins staging the run.
 	testHookStaging func(runID string)
 	// testHookCreated, if set, runs once a start's sandbox is created,
@@ -138,6 +176,10 @@ type runCtl struct {
 	diskOnce     sync.Once
 	releaseOnce  sync.Once
 	done         chan struct{} // closed when this process lets go of the run
+	// created is set once the backend's Create has succeeded: before that
+	// no job ran, so there are no artifacts to keep. Only the goroutine
+	// that owns the run sets or reads it.
+	created bool
 }
 
 // requestCancel asks the run's owner to stop it, abandoning a Create in
@@ -182,26 +224,39 @@ const (
 // SetEgressReady(true). Size limits left at zero in cfg take their defaults.
 func New(cfg Config, b Backend) *Runner {
 	cfg.applyLimitDefaults()
+	if cfg.ArtifactsRoot == "" {
+		cfg.ArtifactsRoot = defaultArtifactsRoot(cfg.StateDir)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runner{
-		cfg:              cfg,
-		backend:          b,
-		store:            &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
-		log:              slog.Default(),
-		poll:             time.Second,
-		probeEvery:       defaultProbeEvery,
-		walkEvery:        defaultWalkEvery,
-		stopTimeout:      defaultStopTimeout,
-		stopWait:         defaultStopWait,
-		teardownReminder: defaultTeardownReminder,
-		outputWait:       defaultStopWait,
-		padResultWait:    defaultPadResultWait,
-		logPathWait:      defaultLogPathWait,
-		pods:             map[netip.Addr]string{},
-		ctls:             map[string]*runCtl{},
-		ctx:              ctx,
-		cancel:           cancel,
-		dataFloor:        func() (uint64, error) { return floorFor(cfg.StagingRoot, uint64(cfg.DataFreeFloorBytes)) },
+		cfg:                cfg,
+		backend:            b,
+		store:              &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
+		log:                slog.Default(),
+		localLog:           slog.Default(),
+		poll:               time.Second,
+		probeEvery:         defaultProbeEvery,
+		walkEvery:          defaultWalkEvery,
+		stopTimeout:        defaultStopTimeout,
+		stopWait:           defaultStopWait,
+		teardownReminder:   defaultTeardownReminder,
+		outputWait:         defaultStopWait,
+		padResultWait:      defaultPadResultWait,
+		logPathWait:        defaultLogPathWait,
+		artifactsTimeout:   defaultArtifactsTimeout,
+		artifactsWait:      defaultArtifactsWait,
+		artifactSweepEvery: defaultArtifactSweepEvery,
+		pods:               map[netip.Addr]string{},
+		ctls:               map[string]*runCtl{},
+		ctx:                ctx,
+		cancel:             cancel,
+		dataFloor:          func() (uint64, error) { return floorFor(cfg.StagingRoot, uint64(cfg.DataFreeFloorBytes)) },
+		sameFilesystem:     onSameFilesystem,
+	}
+	// Without the store each run that kept files records that they could
+	// not be stored; jobs still run.
+	if err := os.MkdirAll(cfg.ArtifactsRoot, 0o700); err != nil {
+		r.log.Error("the artifacts store is unavailable; runs' artifacts can't be kept", "artifacts_root", cfg.ArtifactsRoot, "err", err)
 	}
 	if cfg.PadsRoot != "" {
 		if err := r.openPads(); err != nil {
@@ -461,13 +516,13 @@ func (r *Runner) recordEnd(runID string, o outcome) error {
 }
 
 // recordFinalEnd records how an active run ended, that its sandbox is gone,
-// whether its job started and, if pads is not nil, what became of its pads.
-// The write that first records both reports the run's end, so a run is
-// reported once however many times its ending is retried: the pads are
-// written only when the record has none yet, so a retry with the same pads
-// changes nothing, and a write that only adds pads does not report the end
-// again.
-func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult, jobStarted bool) error {
+// whether its job started and, if pads is not nil, what became of its pads,
+// and if artifacts is not nil, of its artifacts. The write that first
+// records both reports the run's end, so a run is reported once however
+// many times its ending is retried: the pads and the artifacts are written
+// only when the record has none yet, so a retry with the same ones changes
+// nothing, and a write that only adds them does not report the end again.
+func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult, artifacts *ArtifactsResult, jobStarted bool) error {
 	var rec Record
 	var ended bool
 	wrote, err := r.update(runID, func(cur *Record) bool {
@@ -485,6 +540,10 @@ func (r *Runner) recordFinalEnd(runID string, o outcome, pads []PadResult, jobSt
 		}
 		if pads != nil && cur.PadResults == nil {
 			cur.PadResults = pads
+			changed = true
+		}
+		if artifacts != nil && cur.Artifacts == nil {
+			cur.Artifacts = artifacts
 			changed = true
 		}
 		rec = *cur
@@ -585,6 +644,12 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		State:          Starting,
 		Created:        time.Now().UTC(),
 	}
+	// A client key is ssh-ed25519 (trust.Revocations.Merge accepts no
+	// other); a run with any other keeps no artifacts.
+	if k := req.ClientKey; k != nil && k.Type() == ssh.KeyAlgoED25519 {
+		rec.ClientKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
+		rec.ClientKeyID = ssh.FingerprintSHA256(k)
+	}
 	var ctl *runCtl
 	r.submitMu.Lock()
 	prev, found, err := r.store.FindByIdempotencyKey(req.IdempotencyKey)
@@ -625,7 +690,9 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 // runs, and when it is under its floor tells every one of them to stop. One
 // reading signals them all, so that stopping the first, which frees its
 // space, cannot spare the rest; and it needs no answer from the warden, so a
-// stuck status call cannot hide a filling disk. It ends with the runner.
+// stuck status call cannot hide a filling disk. Unfetched artifacts go
+// first: runs are stopped only if deleting them was not enough. It ends
+// with the runner.
 func (r *Runner) guardDisk() {
 	defer r.monitors.Done()
 	tick := time.NewTicker(r.poll)
@@ -645,7 +712,7 @@ func (r *Runner) guardDisk() {
 		if len(owned) == 0 {
 			continue
 		}
-		low, free, floor := r.diskLow()
+		low, free, floor := r.relieveFloor()
 		if !low {
 			continue
 		}
@@ -704,9 +771,23 @@ func (r *Runner) diskLow() (low bool, free, floor uint64) {
 	return free < floor, free, floor
 }
 
-// checkDiskFloor refuses a new run while the data filesystem is under its floor.
+// relieveFloor reads the data filesystem and, when it is under its floor,
+// deletes unfetched artifacts and reads it again. Its answer is always the
+// last reading, taken after any freeing, its own or another caller's, so a
+// run is refused or stopped only for a shortfall that freeing did not
+// mend.
+func (r *Runner) relieveFloor() (low bool, free, floor uint64) {
+	if low, free, floor = r.diskLow(); !low {
+		return low, free, floor
+	}
+	r.freeArtifactsForFloor()
+	return r.diskLow()
+}
+
+// checkDiskFloor refuses a new run while the data filesystem is under its
+// floor, once deleting unfetched artifacts has not lifted it above.
 func (r *Runner) checkDiskFloor() error {
-	if low, free, floor := r.diskLow(); low {
+	if low, free, floor := r.relieveFloor(); low {
 		return diskNearlyFullError(free, floor)
 	}
 	return nil
@@ -796,6 +877,17 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		r.endUnstarted(ctl, id, o)
 		return err
 	}
+	// A native guest makes its own artifacts directory. A Linux run's is
+	// staged here; one that can't be is logged and the job runs without
+	// it, so it keeps no artifacts.
+	artifactsDir := ctl.native
+	if !ctl.native && rec.ClientKey != "" {
+		if err := r.stageArtifactsDir(id); err != nil {
+			r.log.Error("prepare the artifacts directory; the run keeps no artifacts", "run_id", id, "err", err)
+		} else {
+			artifactsDir = true
+		}
+	}
 	if ctl.cancelRequested() {
 		r.endUnstarted(ctl, id, outcomeCancelled)
 		return nil
@@ -815,7 +907,8 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 			return failure
 		}
 	}
-	resp, err := r.sandbox(ctl.native).Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job})
+	resp, err := r.sandbox(ctl.native).Create(ctl.createCtx, warden.CreateRequest{RunID: id, Job: rec.Job, Artifacts: artifactsDir})
+	ctl.created = err == nil
 	// From here a sandbox may exist, so every way out goes through a Stop.
 	// The Create call has returned, so no Stop below can be overtaken by it.
 	if ctl.cancelRequested() {
@@ -1013,7 +1106,7 @@ func (r *Runner) publishPads(e *ending, jobStarted *bool) []PadResult {
 // staged workspace. If the record can't be written it stays Starting, and
 // Reconcile finishes it after a restart.
 func (r *Runner) endUnstarted(ctl *runCtl, runID string, o outcome) {
-	if err := r.recordFinalEnd(runID, o, nil, false); err != nil {
+	if err := r.recordFinalEnd(runID, o, nil, nil, false); err != nil {
 		r.log.Error("record run that did not start", "run_id", runID, "err", err)
 	}
 	r.cleanup(runID, "")
@@ -1048,7 +1141,7 @@ func (r *Runner) launch(ctl *runCtl, runID, podIP string, limit time.Duration, e
 		if end != nil {
 			o = *end
 		}
-		if err := r.endStep(&ending{native: ctl.native, runID: runID, podIP: podIP, o: o}); err != nil {
+		if err := r.endStep(&ending{native: ctl.native, runID: runID, podIP: podIP, o: o, unstarted: !ctl.created}); err != nil {
 			r.log.Error("could not end run while shutting down; Reconcile will stop it", "run_id", runID, "err", err)
 		}
 		r.releaseCtl(ctl, runID)
@@ -1092,6 +1185,19 @@ type ending struct {
 	// stopSaid is what the warden's Stops have said of whether the job's
 	// container started, nil while none could tell (see warden.StopResponse).
 	stopSaid *bool
+	// unstarted marks a run whose sandbox the backend never made (its
+	// Create failed or was abandoned): no job ran, so it has no artifacts.
+	unstarted bool
+	// artifactsDone is set once keepArtifacts has settled the run's
+	// artifacts, and artifacts is what became of them.
+	artifactsDone bool
+	artifacts     *ArtifactsResult
+	// cleaned is set once the run's pads are published and its staged
+	// files removed.
+	cleaned bool
+	// ctx, if set, is the context of whoever drives the ending besides
+	// the runner (Reconcile's): archiving its artifacts ends with it too.
+	ctx context.Context
 }
 
 // heard merges what a Stop said of whether the job's container started
@@ -1107,9 +1213,11 @@ func (e *ending) heard(jobStarted *bool) {
 
 // endStep makes one attempt at what is left of ending the run. The outcome
 // is recorded first, so attach never waits on a slow teardown to learn it;
-// then the sandbox is stopped, the run's pads published, the staged
+// then the run's artifacts are archived (a native run's before its Stop,
+// which deletes its guest; any other's after it, once its job can no longer
+// write them), the sandbox is stopped, the run's pads published, the staged
 // workspace removed, and the record told the teardown is done, along with
-// what became of the pads.
+// what became of the pads and the artifacts.
 func (r *Runner) endStep(e *ending) error {
 	if e.probe || e.damaged {
 		if !e.stopped {
@@ -1117,6 +1225,11 @@ func (r *Runner) endStep(e *ending) error {
 				return fmt.Errorf("stop sandbox: %w", err)
 			}
 			e.stopped = true
+			// A damaged record holds no client key to archive to. A probe
+			// asked for no artifacts directory.
+			if e.damaged {
+				r.discardArtifacts(e.runID, false)
+			}
 			r.cleanup(e.runID, e.podIP)
 		}
 		if e.probe {
@@ -1130,14 +1243,29 @@ func (r *Runner) endStep(e *ending) error {
 			errs = append(errs, fmt.Errorf("record run end: %w", err))
 		}
 		r.learnLogPath(e)
+		if e.native && !e.artifactsDone {
+			_ = r.keepArtifacts(e) // a native run's never fails: its guest goes next
+		}
 		use, err := r.stopSandbox(e)
 		r.usage.stopped(e.runID, use) // a failed Stop may still have read the usage
 		if err != nil {
+			r.stopFailed.Store(e.runID, struct{}{})
 			return errors.Join(append(errs, fmt.Errorf("stop sandbox: %w", err))...)
 		}
+		r.stopFailed.Delete(e.runID)
 		e.stopped = true
+	}
+	// Retried on every attempt until done: the staged directory it needs
+	// is removed only below.
+	if !e.native && !e.artifactsDone {
+		if err := r.keepArtifacts(e); err != nil {
+			return errors.Join(append(errs, fmt.Errorf("keep artifacts: %w", err))...)
+		}
+	}
+	if !e.cleaned {
 		e.pads = r.publishPads(e, e.stopSaid)
 		r.cleanup(e.runID, e.podIP)
+		e.cleaned = true
 	}
 	r.recordPendingLogPath(e)
 	if e.unrecordedLogPath != "" {
@@ -1145,8 +1273,10 @@ func (r *Runner) endStep(e *ending) error {
 		// sees an ended run that is missing its output.
 		return errors.Join(append(errs, errors.New("record log path: not written yet"))...)
 	}
-	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.stopSaid != nil && *e.stopSaid); err != nil {
+	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.artifacts, e.stopSaid != nil && *e.stopSaid); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
+	} else {
+		r.noArtifacts.Delete(e.runID) // the record says the teardown is done
 	}
 	return errors.Join(errs...)
 }
@@ -1263,8 +1393,9 @@ func (r *Runner) stopOnce(runID string) (warden.StopResponse, error) {
 // warden's root, which the runner and jobs can't change), and without
 // needing read permission on it, which a job can take away too. The run's
 // pads, each at <WorkspaceRoot>/<runID>.pad-<name> while its sandbox
-// exists, are owned and moved the same way, so each is restored too. It
-// reports whether it changed anything.
+// exists, are owned and moved the same way, so each is restored too, as is
+// its artifacts directory, <WorkspaceRoot>/<runID>.artifacts. It reports
+// whether it changed anything.
 // A Mac runner has no WorkspaceRoot: its warden removes the VM's copy of a
 // workspace at Stop, and nothing comes back.
 func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
@@ -1276,7 +1407,7 @@ func (r *Runner) restoreWorkspaceAccess(runID string) (bool, error) {
 		return false, err
 	}
 	gid := staging.Sys().(*syscall.Stat_t).Gid
-	dirs := []string{filepath.Join(r.cfg.WorkspaceRoot, runID)}
+	dirs := []string{filepath.Join(r.cfg.WorkspaceRoot, runID), filepath.Join(r.cfg.WorkspaceRoot, runID+job.ArtifactsStagingSuffix)}
 	rec, err := r.store.Get(runID)
 	switch {
 	case err == nil:
@@ -1310,16 +1441,21 @@ func (r *Runner) cleanup(runID, podIP string) {
 	r.unregisterPod(podIP, runID)
 }
 
-// removeStaged removes the run's staged workspace and pads (those not
-// published). A job may have left directories it can't be removed from, so
-// each gets u+rwx first. A failure is logged: it leaves only files behind.
+// removeStaged removes the run's staged workspace, pads (those not
+// published) and artifacts directory, and any artifacts archive its backend
+// left in staging: one keepArtifacts stored is gone from there, so what is
+// left was never recorded finished, and is never served. A job may have
+// left directories it can't be removed from, so each gets u+rwx first. A
+// failure is logged: it leaves only files behind.
 func (r *Runner) removeStaged(runID string) {
-	dirs := []string{filepath.Join(r.cfg.StagingRoot, runID), r.padsDir(runID)}
+	dirs := []string{filepath.Join(r.cfg.StagingRoot, runID), r.padsDir(runID), r.artifactsDir(runID)}
+	r.removeStagedArchive(runID, false)
 	if r.cfg.Backend == BackendLima {
 		// Native support may have been disabled since the last run. Avoid
 		// following a replacement symlink while cleaning an old workspace.
 		if info, err := os.Lstat(r.nativeRoot()); err == nil && info.IsDir() {
 			dirs = append(dirs, filepath.Join(r.nativeRoot(), runID))
+			r.removeStagedArchive(runID, true)
 		}
 	}
 	for _, dir := range dirs {
@@ -1395,7 +1531,7 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 			end = r.watch(ctl, runID, deadline.C)
 		}
 	}
-	r.retryEnd(&ending{native: ctl.native, runID: runID, podIP: podIP, o: *end})
+	r.retryEnd(&ending{native: ctl.native, runID: runID, podIP: podIP, o: *end, unstarted: !ctl.created})
 }
 
 // watch polls a running run's status until it ends, runs out of time (when
@@ -1535,16 +1671,18 @@ func exitReason(st warden.StatusResponse) string {
 const StillStopping = "the runner keeps trying"
 
 // Cancel stops a run and waits (up to stopWait) for it to be stopped.
-// Cancelling a run that has already ended does nothing. If the sandbox cannot
-// be stopped yet, Cancel says so, with StillStopping, and the runner keeps
-// trying.
+// Cancelling a run that has already ended does nothing. A run whose job is
+// stopped and whose artifacts are being archived counts as stopped: the
+// archive, bounded by artifactsTimeout, is all that is left. If the sandbox
+// cannot be stopped yet, Cancel says so, with StillStopping, and the runner
+// keeps trying.
 func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	rec, err := r.getRun(runID)
 	if err != nil {
 		return err
 	}
 	if !active(rec.State) {
-		if rec.TeardownPending {
+		if rec.TeardownPending && !r.isArchiving(runID) {
 			return fmt.Errorf("run %s has ended (%s), but its sandbox is not stopped yet; %s (details in the runner's log)", runID, rec.Reason, StillStopping)
 		}
 		return nil
@@ -1558,7 +1696,8 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 		if rec.Job.Target == job.TargetMacOS && r.native == nil {
 			return errors.New("native macOS backend unavailable for cancellation")
 		}
-		if err := r.endStep(&ending{native: rec.Job.Target == job.TargetMacOS, runID: runID, podIP: rec.PodIP, o: outcomeCancelled}); err != nil {
+		e := &ending{native: rec.Job.Target == job.TargetMacOS, runID: runID, podIP: rec.PodIP, o: outcomeCancelled, unstarted: jobNeverRan(rec)}
+		if err := r.endStep(e); err != nil {
 			r.log.Error("cancel run", "run_id", runID, "err", err)
 			return fmt.Errorf("failed to cancel run %s: the warden could not stop it (details in the runner's log)", runID)
 		}
@@ -1580,10 +1719,16 @@ func (r *Runner) Cancel(ctx context.Context, runID string) error {
 	if rec, err = r.getRun(runID); err != nil {
 		return err
 	}
-	if active(rec.State) || rec.TeardownPending {
+	if active(rec.State) || (rec.TeardownPending && !r.isArchiving(runID)) {
 		return fmt.Errorf("run %s is not stopped yet: the warden could not stop it, and %s (details in the runner's log)", runID, StillStopping)
 	}
 	return nil
+}
+
+// isArchiving reports whether the run's artifacts are being archived.
+func (r *Runner) isArchiving(runID string) bool {
+	_, ok := r.archiving.Load(runID)
+	return ok
 }
 
 // getRun returns a run's record, with errors fit for a client.
@@ -1608,8 +1753,10 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // teardown was still pending get another Stop, as do egress probes still
 // tracked (see TrackProbe); and it
 // removes staged workspaces and pads of runs that have ended, repos left
-// half-made, what unfinished pad publishes left, and any pod files (see
-// Config.PodMapDir) left from before. A run it cannot stop is recorded all
+// half-made, what unfinished pad publishes left, artifacts archives no
+// record keeps (see removeOrphanArchives), and any pod files (see
+// Config.PodMapDir) left from before. It then starts deleting archives as
+// they expire. A run it cannot stop is recorded all
 // the same, logged, and retried in the background, and a leftover file is
 // logged: neither keeps the runner from starting. Only a store it cannot
 // list is an error.
@@ -1648,7 +1795,7 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.removeStaged(rec.RunID)
 			continue
 		}
-		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted}
+		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted, unstarted: jobNeverRan(rec), ctx: ctx}
 		if rec.Job.Target == job.TargetMacOS {
 			// The Mac runner reaps all native clones before Reconcile.
 			if rec.LogPath == "" {
@@ -1660,10 +1807,22 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 				}
 			}
 			e.stopped = true
+			// Its guest went with the reaping, and any artifacts with it.
+			e.artifactsDone = true
+			if !e.unstarted && rec.ClientKey != "" {
+				e.artifacts = &ArtifactsResult{NotKept: notKeptRestarted}
+			}
 			r.removeStaged(rec.RunID)
+			e.cleaned = true
 		}
-		if err := r.endStep(e); err != nil {
+		if err := r.endStep(e); errors.Is(err, errArtifactsShutdown) {
+			// Its sandbox is stopped and the runner is shutting down, so
+			// no retry here could archive its artifacts (see keepArtifacts).
+			r.log.Warn("shut down while archiving a run's artifacts; its ending is left for the next start", "run_id", rec.RunID)
+			continue
+		} else if err != nil {
 			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
+			e.ctx = nil // the retries are the runner's, bounded by its own context
 			r.retryInBackground(e)
 			continue
 		}
@@ -1680,8 +1839,15 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.log.Error("remove what unfinished pad publishes left", "err", err)
 		}
 	}
+	r.removeOrphanArchives()
+	r.startArtifactSweeper()
 	return nil
 }
+
+// jobNeverRan reports whether a run's record says its job never ran: its
+// start failed. A run still Starting may have had its sandbox made before
+// the runner stopped, so it is not taken to have no artifacts.
+func jobNeverRan(rec Record) bool { return rec.Reason == outcomeStartFailed.reason }
 
 // reconcileProbes stops the egress probes a runner that died mid-check left
 // behind, as Reconcile does runs.

@@ -65,6 +65,46 @@ func TestRevocationClosesOpenConnection(t *testing.T) {
 	}
 }
 
+func TestOnRevokedGetsAddedKeys(t *testing.T) {
+	var mu sync.Mutex
+	var calls [][]ssh.PublicKey
+	r := newRigConfig(t, func(_ *rig, cfg *Config) {
+		cfg.OnRevoked = func(keys []ssh.PublicKey) {
+			mu.Lock()
+			defer mu.Unlock()
+			calls = append(calls, keys)
+		}
+	}, nil)
+	_, first := r.client()
+	_, second := r.client()
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(first)}); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	calls = nil
+	mu.Unlock()
+
+	added, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(first), r.revocation(second)})
+	if err != nil || added != 1 {
+		t.Fatalf("AddRevocations = %d, %v", added, err)
+	}
+	mu.Lock()
+	if len(calls) != 1 || len(calls[0]) != 1 || !bytes.Equal(calls[0][0].Marshal(), second.Marshal()) {
+		t.Errorf("OnRevoked calls = %v, want one call with only the new key", calls)
+	}
+	calls = nil
+	mu.Unlock()
+
+	if added, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(second)}); err != nil || added != 0 {
+		t.Fatalf("re-adding: %d, %v", added, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(calls) != 0 {
+		t.Errorf("OnRevoked called %d times for nothing added", len(calls))
+	}
+}
+
 func TestRevocationLeavesOtherConnections(t *testing.T) {
 	r := newRig(t)
 	auth, _ := r.client()

@@ -25,7 +25,8 @@ type dirSpec struct {
 // warden's namespace (the units' ReadWritePaths= names the data directory
 // whole): the warden moves a run's workspace between them with rename(2),
 // which fails with EXDEV across mounts. The runner's unit has the same single
-// entry: it renames a published pad from staging into runner/pads.
+// entry: it renames a published pad from staging into runner/pads, and a
+// run's artifacts archive from staging into runner/artifacts.
 func ensureRunnerDirs(dataDir string) error {
 	if dataDir != libDir {
 		if err := ensureDataRoot(dataDir); err != nil {
@@ -112,6 +113,7 @@ func runnerDirs(dataDir string) []dirSpec {
 	}
 	d = append(d,
 		dirSpec{dataDir + "/runner/pads", "allmyram-runner", "allmyram-runner", 0o700},
+		dirSpec{dataDir + "/runner/artifacts", "allmyram-runner", "allmyram-runner", 0o700},
 		dirSpec{dataDir + "/staging", "allmyram-runner", "allmyram-stage", 0o770 | os.ModeSetgid},
 		dirSpec{dataDir + "/warden", "allmyram-warden", "allmyram-warden", 0o755},
 		// 0711: the runner and containerd reach a run's directory by name,

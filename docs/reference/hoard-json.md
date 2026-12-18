@@ -58,6 +58,20 @@ watching the run, and the sink does not record it. `runs` writes the
 sink's ending to the ledger, and does not ask the sink about that run
 again.
 
+An ending has `end.artifacts` when `run` or `attach` on this laptop saw
+the run end with artifacts, or with the runner's reason for keeping none.
+It is what the runner kept then, and stays as it was after a fetch or
+expiry has deleted them; the sink's ending has none, and a run whose
+ending is the sink's keeps the laptop's `artifacts`.
+
+| Field | Meaning |
+|---|---|
+| `files` | how many files the archive holds; `0` when none were kept |
+| `bytes` | the encrypted archive's size; `0` when none were kept |
+| `skipped` | entries the runner left out: links, special files, and files it could not read. Left out when none were |
+| `expires` | when the runner deletes the archive unfetched. Left out when none were kept |
+| `not_kept` | why none were kept, such as `artifacts over 1 GiB, not kept`. Left out when they were |
+
 A run is in one of five states:
 
 | State | Meaning |
@@ -332,6 +346,7 @@ it is interrupted.
 {"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
 {"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
+{"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"key":"k-0000000000000002","run_id":"r-0000000000000002","runner":"alpha","state":"ended","submitted":"2026-12-15T13:59:58.125000000Z","started":"2026-12-15T14:00:00.500000000Z","ended":"2026-12-15T14:05:00.750000000Z","submit":{"repo_path":"/home/me/src/proj","repo_key":"0123456789abcdef0123456789abcdef01234567","branch":"main","snapshot":"89abcdef0123456789abcdef0123456789abcdef","image":"docker.io/library/golang:1.27","command":["go","test","./..."],"limits":{"memory_bytes":4294967296,"cpu_millis":4000,"pids":4096},"client_version":"v0.1.2"},"end":{"state":"Exited","reason":"Error","exit_code":1,"artifacts":{"files":3,"bytes":20480,"skipped":1,"expires":"2026-12-15T16:05:01.000000250Z"},"from":"client"},"duration_seconds":300.25}}
 {"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}
 {"type":"connected","time":"2026-12-15T14:07:00.250000000Z"}
 ```

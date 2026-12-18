@@ -3,6 +3,7 @@
   "state_dir": "/var/lib/allmyram/runner/state",
   "repo_dir": "/var/lib/allmyram/runner/repos",
   "pads_root": "/var/lib/allmyram/runner/pads",
+  "artifacts_root": "/var/lib/allmyram/runner/artifacts",
   "staging_root": "/var/lib/allmyram/staging",
   "workspace_root": "/var/lib/allmyram/warden/workspaces",
   "warden_socket": "/run/allmyram-warden/warden.sock",

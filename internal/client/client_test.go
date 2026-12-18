@@ -14,12 +14,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,6 +31,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
@@ -93,6 +96,16 @@ type fakeBackend struct {
 	// onStop, if set, runs at the start of each Stop, as a job that writes
 	// while it is being stopped.
 	onStop func()
+	// artifacts, if set, is what every run's job writes to its artifacts
+	// directory: Artifacts archives it to the run's client key, as the warden
+	// does, into stagingRoot. artifactsNotKept, if set, is the warden keeping
+	// none. artifactsSkipped is how many entries the archive leaves out.
+	// onArtifacts, if set, runs first, as an archive that takes time.
+	artifacts        map[string]string
+	artifactsNotKept string
+	artifactsSkipped int
+	onArtifacts      func(ctx context.Context) error
+	stagingRoot      string
 }
 
 func (f *fakeBackend) Create(ctx context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
@@ -134,6 +147,56 @@ func (f *fakeBackend) Healthcheck(ctx context.Context, r warden.HealthcheckReque
 
 func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
 	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
+}
+
+func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	f.mu.Lock()
+	files, notKept, skipped, hook, root := maps.Clone(f.artifacts), f.artifactsNotKept, f.artifactsSkipped, f.onArtifacts, f.stagingRoot
+	f.mu.Unlock()
+	if r.Discard {
+		return warden.ArtifactsResponse{}, nil
+	}
+	if hook != nil {
+		if err := hook(ctx); err != nil {
+			return warden.ArtifactsResponse{}, err
+		}
+	}
+	switch {
+	case notKept != "":
+		return warden.ArtifactsResponse{NotKept: notKept}, nil
+	case len(files) == 0:
+		return warden.ArtifactsResponse{}, nil
+	}
+	out, err := os.OpenFile(filepath.Join(root, r.RunID+job.ArtifactsArchiveSuffix), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	defer out.Close()
+	w, err := artifacts.NewWriter(out, r.Recipient)
+	if err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := w.File(name, 0o644, int64(len(files[name])), strings.NewReader(files[name])); err != nil {
+			return warden.ArtifactsResponse{}, err
+		}
+	}
+	for range skipped {
+		w.Skip()
+	}
+	sum, err := w.Close()
+	if err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	return warden.ArtifactsResponse{Files: sum.Files, PlaintextBytes: sum.PlaintextBytes, Skipped: sum.Skipped}, out.Close()
+}
+
+// setArtifacts makes files what every run's job writes to its artifacts
+// directory.
+func (f *fakeBackend) setArtifacts(files map[string]string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.artifacts = files
 }
 
 func (f *fakeBackend) setStatus(st warden.StatusResponse) {
@@ -215,9 +278,10 @@ func newRig(t *testing.T) *rig {
 			RepoDir:          filepath.Join(dir, "repos"),
 			StagingRoot:      filepath.Join(dir, "staging"),
 			PadsRoot:         filepath.Join(dir, "pads"), // beside staging: the same filesystem
+			ArtifactsRoot:    filepath.Join(dir, "artifacts"),
 			DefaultTimeLimit: 2 * time.Hour,
 		},
-		backend: &fakeBackend{},
+		backend: &fakeBackend{stagingRoot: filepath.Join(dir, "staging")},
 		logPath: filepath.Join(dir, "main.log"),
 		store:   &recordingStore{},
 	}
@@ -321,6 +385,7 @@ func (g *rig) start(r *runner.Runner) {
 		Commands:    commands,
 		Now:         g.srvNow,
 		ClockOffset: g.srvOffset,
+		OnRevoked:   r.DropArtifactsOf,
 	}
 	if !g.srvNoSinkRecord {
 		cfg.SinkRecord = g.srvSinkRecord
@@ -1592,7 +1657,7 @@ func TestMissingTailcatKeyHintQuotesTheConfig(t *testing.T) {
 func TestConcludeWarnsOfIncompleteOutput(t *testing.T) {
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
-	code := f.conclude(finalLine{State: runner.Exited, ExitCode: -1, Reason: "TimedOut", OutputMayBeIncomplete: true})
+	code := f.conclude(context.Background(), finalLine{State: runner.Exited, ExitCode: -1, Reason: "TimedOut", OutputMayBeIncomplete: true})
 	if code != ExitTimedOut || !strings.Contains(stderr.String(), "output may be incomplete") {
 		t.Errorf("exit %d, stderr %q; want 124 and a warning that output may be incomplete", code, stderr.String())
 	}
@@ -2098,7 +2163,7 @@ func TestPadWarnings(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		f := &follower{c: &Client{name: runnerName}, runID: run, stderr: &stderr}
-		code := f.conclude(finalLine{State: exited, Reason: "Completed", Pads: tc.pads, PadsPending: tc.pending})
+		code := f.conclude(context.Background(), finalLine{State: exited, Reason: "Completed", Pads: tc.pads, PadsPending: tc.pending})
 		if code != 0 {
 			t.Errorf("%s: exit %d", name, code)
 		}
@@ -2125,7 +2190,7 @@ func TestPadsPendingHintNamesTheConfig(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		f := &follower{c: &Client{name: runnerName, configPath: tc.configPath}, runID: "r-1", stderr: &stderr}
-		f.conclude(finalLine{State: runner.Exited, Reason: "Completed", PadsPending: true})
+		f.conclude(context.Background(), finalLine{State: runner.Exited, Reason: "Completed", PadsPending: true})
 		if !strings.HasSuffix(stderr.String(), tc.want) {
 			t.Errorf("%s: stderr %q, want it to end %q", name, stderr.String(), tc.want)
 		}

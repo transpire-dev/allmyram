@@ -55,6 +55,8 @@ func TestRequestCount(t *testing.T) {
 		{request{Healthcheck: &HealthcheckRequest{}}, 1},
 		{request{Start: &StartRequest{}, Healthcheck: &HealthcheckRequest{}}, 2},
 		{request{Create: &CreateRequest{}, Stop: &StopRequest{}, Status: &StatusRequest{}, Start: &StartRequest{}, Healthcheck: &HealthcheckRequest{}}, 5},
+		{request{Artifacts: &ArtifactsRequest{}}, 1},
+		{request{Stop: &StopRequest{}, Artifacts: &ArtifactsRequest{}}, 2},
 	} {
 		if got := tc.req.count(); got != tc.want {
 			t.Errorf("%+v: count %d, want %d", tc.req, got, tc.want)
@@ -119,5 +121,32 @@ func TestClientStartAndHealthcheckRefusals(t *testing.T) {
 	client, _ = answerOnce(t, HealthcheckResponse{Output: "no response", Healthy: false})
 	if resp, err := client.Healthcheck(context.Background(), HealthcheckRequest{RunID: "r-1", Service: "db"}); err != nil || resp.Output != "no response" {
 		t.Errorf("an unhealthy check: %+v, %v; want no error", resp, err)
+	}
+}
+
+// Artifacts sends one ArtifactsRequest and returns the warden's response; a
+// refusal comes back as an *Error with the warden's detail beside it.
+func TestArtifactsRoundTrip(t *testing.T) {
+	want := ArtifactsResponse{Files: 3, PlaintextBytes: 1234, Skipped: 1}
+	client, sent := answerOnce(t, want)
+	r := ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: "ssh-ed25519 AAAA test"}
+	got, err := client.Artifacts(context.Background(), r)
+	if err != nil || got != want {
+		t.Errorf("Artifacts = %+v, %v; want %+v", got, err, want)
+	}
+	if req := <-sent; req.Artifacts == nil || *req.Artifacts != r || req.count() != 1 {
+		t.Errorf("Artifacts sent %+v", req)
+	}
+
+	client, _ = answerOnce(t, ArtifactsResponse{NotKept: "artifacts over 1 GiB, not kept"})
+	if got, err := client.Artifacts(context.Background(), r); err != nil || got.NotKept != "artifacts over 1 GiB, not kept" {
+		t.Errorf("Artifacts not kept = %+v, %v; want NotKept and no error", got, err)
+	}
+
+	client, _ = answerOnce(t, ArtifactsResponse{Error: "warden: run r-1 has no artifacts directory", Detail: "the run's artifacts directory is gone"})
+	_, err = client.Artifacts(context.Background(), ArtifactsRequest{RunID: "r-1", Discard: true})
+	var werr *Error
+	if !errors.As(err, &werr) || werr.Error() != "warden: run r-1 has no artifacts directory" || werr.Detail != "the run's artifacts directory is gone" {
+		t.Errorf("Artifacts refusal: err = %#v", err)
 	}
 }

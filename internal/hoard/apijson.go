@@ -73,14 +73,24 @@ type runJSON struct {
 
 // endJSON is a ledger.End's JSON in the API.
 type endJSON struct {
-	State           string        `json:"state,omitempty"` // "" for an ending only the sink gave
-	Reason          string        `json:"reason"`
-	ExitCode        int           `json:"exit_code"`
-	Detail          string        `json:"detail,omitempty"`
-	DetailTruncated bool          `json:"detail_truncated,omitempty"`
-	Usage           *ledger.Usage `json:"usage,omitempty"`
-	From            string        `json:"from"`
-	Sink            *sinkEndJSON  `json:"sink,omitempty"`
+	State           string         `json:"state,omitempty"` // "" for an ending only the sink gave
+	Reason          string         `json:"reason"`
+	ExitCode        int            `json:"exit_code"`
+	Detail          string         `json:"detail,omitempty"`
+	DetailTruncated bool           `json:"detail_truncated,omitempty"`
+	Usage           *ledger.Usage  `json:"usage,omitempty"`
+	Artifacts       *artifactsJSON `json:"artifacts,omitempty"`
+	From            string         `json:"from"`
+	Sink            *sinkEndJSON   `json:"sink,omitempty"`
+}
+
+// artifactsJSON is a ledger.Artifacts's JSON in the API.
+type artifactsJSON struct {
+	Files   int    `json:"files"`
+	Bytes   int64  `json:"bytes"`
+	Skipped int    `json:"skipped,omitempty"`
+	Expires *Time  `json:"expires,omitempty"`
+	NotKept string `json:"not_kept,omitempty"`
 }
 
 func endJSONOf(e *ledger.End) *endJSON {
@@ -90,6 +100,9 @@ func endJSONOf(e *ledger.End) *endJSON {
 	j := &endJSON{
 		State: e.State, Reason: e.Reason, ExitCode: e.ExitCode, Detail: e.Detail,
 		DetailTruncated: e.DetailTruncated, Usage: e.Usage, From: e.From,
+	}
+	if a := e.Artifacts; a != nil {
+		j.Artifacts = &artifactsJSON{Files: a.Files, Bytes: a.Bytes, Skipped: a.Skipped, Expires: apiTimeUnlessZero(a.Expires), NotKept: a.NotKept}
 	}
 	if s := e.Sink; s != nil {
 		j.Sink = &sinkEndJSON{

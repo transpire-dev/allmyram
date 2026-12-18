@@ -116,6 +116,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}
+	r.DropArtifactsOf(revokedKeys(id.revs))
 
 	proxy := &egress.Proxy{
 		Listen:   proxyAddr,
@@ -216,6 +217,17 @@ type runnerIdentity struct {
 	allowed  []key.NodePublic
 }
 
+// revokedKeys returns the client keys revs revokes, so that the runner
+// deletes their runs' artifacts at start: a revocation that arrived while
+// a run was ending, or before a restart, finds them then.
+func revokedKeys(revs *trust.Revocations) []ssh.PublicKey {
+	var keys []ssh.PublicKey
+	for _, r := range revs.List() {
+		keys = append(keys, r.Key)
+	}
+	return keys
+}
+
 // loadRunnerIdentity reads the runner's identity from cfg and its state
 // directory.
 func loadRunnerIdentity(cfg runner.Config) (runnerIdentity, error) {
@@ -258,6 +270,7 @@ func listenForClients(ctx, lnCtx context.Context, cfg runner.Config, r *runner.R
 		OnSkewedRefusal: clock.Disagreed,
 		SinkRecord:      sinkRecord,
 		OnSinkRecord:    tel.Apply,
+		OnRevoked:       r.DropArtifactsOf,
 	})
 	if err != nil {
 		return err
@@ -521,6 +534,7 @@ func serveMacRunner(ctx context.Context, cfg runner.Config, id runnerIdentity, r
 	if err := r.Reconcile(ctx); err != nil {
 		return fmt.Errorf("reconcile runs left from before the restart: %w", err)
 	}
+	r.DropArtifactsOf(revokedKeys(id.revs))
 	// Lima checks egress on each boot. A native guest checks its own
 	// isolation before it receives a snapshot and never opens the Linux gate.
 	if linux != nil {

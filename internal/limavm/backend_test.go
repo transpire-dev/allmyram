@@ -132,6 +132,9 @@ type wardenServer struct {
 	m      *machine
 	mu     sync.Mutex
 	status map[string]warden.StatusResponse
+	// artifactsGate, if set, holds each Artifacts call until it is
+	// closed; artifactsEntered is closed when one arrives.
+	artifactsGate, artifactsEntered chan struct{}
 }
 
 func startWardenServer(t *testing.T, ev *events, m *machine) *wardenServer {
@@ -175,6 +178,7 @@ func (s *wardenServer) serve(conn net.Conn) {
 		Start       *warden.StartRequest
 		Healthcheck *warden.HealthcheckRequest
 		Probe       *warden.ProbeRequest
+		Artifacts   *warden.ArtifactsRequest
 	}
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return
@@ -208,6 +212,19 @@ func (s *wardenServer) serve(conn net.Conn) {
 	case req.Probe != nil:
 		s.ev.add(fmt.Sprintf("warden.Probe %s walk=%v (VM %s)", req.Probe.RunID, req.Probe.Walk, s.m.state()))
 		resp = testProbe
+	case req.Artifacts != nil:
+		s.ev.add(fmt.Sprintf("warden.Artifacts %s discard=%v (VM %s)", req.Artifacts.RunID, req.Artifacts.Discard, s.m.state()))
+		s.mu.Lock()
+		gate, entered := s.artifactsGate, s.artifactsEntered
+		s.mu.Unlock()
+		if gate != nil {
+			close(entered)
+			<-gate
+		}
+		resp = testArtifacts
+		if req.Artifacts.Discard {
+			resp = testArtifactsRefusal
+		}
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
@@ -217,6 +234,14 @@ var testHealthcheck = warden.HealthcheckResponse{Output: "no response", LogTail:
 
 // testProbe is what the fake warden answers to every Probe.
 var testProbe = warden.ProbeResponse{TmpBytes: 7, OverlayBytes: 9, Largest: []warden.ProbeDir{{Path: "/tmp/x", Bytes: 7}}}
+
+// testArtifacts is the fake warden's answer to an Artifacts call that
+// archives.
+var testArtifacts = warden.ArtifactsResponse{Files: 2, PlaintextBytes: 11, Skipped: 1}
+
+// testArtifactsRefusal is the fake warden's answer to an Artifacts call
+// that discards: a refusal, so the passthrough's handling of one is seen.
+var testArtifactsRefusal = warden.ArtifactsResponse{Error: "warden: run r-0000000000000001: artifacts already archived"}
 
 // testStartRefusal is the fake warden's answer to a Start of the container
 // "refused".
@@ -839,4 +864,95 @@ func TestLimaForwardsStartAndHealthcheck(t *testing.T) {
 			t.Errorf("VM %s after Start, Healthcheck and Probe, want it left %s", s, st)
 		}
 	}
+}
+
+// TestArtifactsNeedsRunningVM: Backend and WardenView pass Artifacts
+// straight to the warden while the VM is up, its refusals included, and
+// Backend refuses it while the VM is down, as the run's artifacts went with
+// the VM, without starting it.
+func TestArtifactsNeedsRunningVM(t *testing.T) {
+	type archiver interface {
+		Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
+	}
+	f := newFixture(t, Stopped, time.Hour)
+	f.create(t, run1)
+	f.ev.take()
+	ctx := context.Background()
+	for name, a := range map[string]archiver{
+		"Backend":    f.b,
+		"WardenView": NewWardenView(warden.Client{Socket: f.h.socket}, testShareMac, testShareVM),
+	} {
+		resp, err := a.Artifacts(ctx, warden.ArtifactsRequest{RunID: run1, Recipient: "ssh-ed25519 AAAA"})
+		if err != nil || resp != testArtifacts {
+			t.Errorf("%s: Artifacts = %+v, %v; want the warden's %+v", name, resp, err, testArtifacts)
+		}
+		_, err = a.Artifacts(ctx, warden.ArtifactsRequest{RunID: run1, Discard: true})
+		var werr *warden.Error
+		if !errors.As(err, &werr) || werr.Message != testArtifactsRefusal.Error {
+			t.Errorf("%s: refused Artifacts = %v, want the warden's refusal", name, err)
+		}
+		assertEvents(t, f.ev.take(), "warden.Artifacts "+run1+" discard=false (VM running)",
+			"warden.Artifacts "+run1+" discard=true (VM running)")
+	}
+
+	for _, st := range []State{Stopped, Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		_, err := f.b.Artifacts(ctx, warden.ArtifactsRequest{RunID: run1, Recipient: "ssh-ed25519 AAAA"})
+		var werr *warden.Error
+		if !errors.As(err, &werr) || werr.Detail != warden.SandboxGoneDetail || !strings.Contains(werr.Message, "the VM is not running") {
+			t.Errorf("Artifacts with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
+		}
+		assertEvents(t, f.ev.take())
+		if s := f.m.state(); s != st {
+			t.Errorf("VM %s after Artifacts, want it left %s", s, st)
+		}
+	}
+}
+
+// An archive comes after the run's Stop, which stops counting the run: the
+// VM stays in use while it runs, so neither the idle stop nor a native
+// job's Pause takes the run's files from under it.
+func TestArtifactsHoldsTheVM(t *testing.T) {
+	f := newFixture(t, Stopped, 50*time.Millisecond)
+	f.create(t, run1)
+	f.create(t, run2)
+	// run1 ends as the warden requires before its archive; run2 keeps the
+	// VM counted until the archive holds it.
+	f.stop(t, run1)
+	gate, entered := make(chan struct{}), make(chan struct{})
+	var open sync.Once
+	t.Cleanup(func() { open.Do(func() { close(gate) }) })
+	f.h.mu.Lock()
+	f.h.artifactsGate, f.h.artifactsEntered = gate, entered
+	f.h.mu.Unlock()
+	type result struct {
+		resp warden.ArtifactsResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp, err := f.b.Artifacts(context.Background(), warden.ArtifactsRequest{RunID: run1, Recipient: "ssh-ed25519 AAAA"})
+		done <- result{resp, err}
+	}()
+	select {
+	case <-entered:
+	case res := <-done:
+		t.Fatalf("Artifacts settled before reaching the warden: %+v, %v", res.resp, res.err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Artifacts never reached the warden")
+	}
+	f.stop(t, run2)                    // from here only the archive holds the VM
+	time.Sleep(200 * time.Millisecond) // four idle periods
+	if s := f.m.state(); s != Running {
+		t.Fatalf("VM %s during an archive, want running", s)
+	}
+	if err := f.b.Pause(context.Background()); err == nil {
+		t.Fatal("a native job paused the VM during an archive")
+	}
+	open.Do(func() { close(gate) })
+	if res := <-done; res.err != nil || res.resp != testArtifacts {
+		t.Fatalf("Artifacts = %+v, %v", res.resp, res.err)
+	}
+	// Once it settles the VM is idle again and stops.
+	waitForState(t, f.m, Stopped, time.Second)
 }

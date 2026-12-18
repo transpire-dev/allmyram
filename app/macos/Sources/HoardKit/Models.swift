@@ -250,6 +250,20 @@ public struct End: Codable, Hashable, Sendable {
     /// `client`, or `sink` for an ending the sink gave.
     public var from: String
     public var sink: SinkEnd?
+    /// What the run left in `$ALLMYRAM_ARTIFACTS`; nil for a run that
+    /// predates artifacts.
+    public var artifacts: EndArtifacts?
+}
+
+public struct EndArtifacts: Codable, Hashable, Sendable {
+    public var files: Int
+    public var bytes: Int64
+    /// Files the runner could not read and left out.
+    public var skipped: Int?
+    /// When the runner deletes the archive.
+    public var expires: APITime?
+    /// Why nothing was kept.
+    public var notKept: String?
 }
 
 public struct Usage: Codable, Hashable, Sendable {

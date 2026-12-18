@@ -33,6 +33,8 @@ type Run struct {
 // may come in any order. Where a kind repeats for a run, the earliest line wins;
 // for ended lines that is the earliest from the sink and the earliest from
 // anything else, and when both exist the sink's ending takes precedence.
+// Artifacts missing from that ending (still being archived when it was
+// seen) come from the earliest later ending this laptop recorded with them.
 func Runs(lines []Line) []Run {
 	byKey := map[string]*Run{}
 	byRunID := map[string]*Run{}
@@ -86,8 +88,13 @@ func Runs(lines []Line) []Run {
 		}
 	}
 	// An end is the earliest from the sink and the earliest from anything
-	// else; mergeEnds joins them.
-	type ends struct{ sink, other *Line }
+	// else; mergeEnds joins them. A run whose artifacts were still being
+	// archived at its first ending takes them from the earliest later one
+	// that has them.
+	type ends struct {
+		sink, other *Line
+		artifacts   *Line // the earliest non-sink ending with artifacts
+	}
 	endsOf := map[*Run]*ends{}
 	for i, l := range lines {
 		if l.Kind != KindEnded {
@@ -106,8 +113,18 @@ func Runs(lines []Line) []Run {
 		if *slot == nil || l.Time.Before((*slot).Time) {
 			*slot = &lines[i]
 		}
+		if slot == &e.other && l.End != nil && l.End.Artifacts != nil && (e.artifacts == nil || l.Time.Before(e.artifacts.Time)) {
+			e.artifacts = &lines[i]
+		}
 	}
 	for r, e := range endsOf {
+		if e.other != nil && e.other.End != nil && e.other.End.Artifacts == nil && e.artifacts != nil {
+			end := *e.other.End
+			end.Artifacts = e.artifacts.End.Artifacts
+			other := *e.other
+			other.End = &end
+			e.other = &other
+		}
 		switch {
 		case e.sink == nil:
 			r.Ended, r.End = &e.other.Time, e.other.End
@@ -153,13 +170,15 @@ func (r Run) Earliest() time.Time {
 }
 
 // mergeEnds is the sink's ending with what only this laptop saw: the state,
-// detail and the largest discarded directories. It works on copies.
+// detail, artifacts and the largest discarded directories. It works on
+// copies.
 func mergeEnds(sink, client *End) *End {
 	if sink == nil || client == nil {
 		return cmp.Or(sink, client)
 	}
 	merged := *sink
 	merged.State, merged.Detail, merged.DetailTruncated = client.State, client.Detail, client.DetailTruncated
+	merged.Artifacts = client.Artifacts
 	if client.Usage == nil {
 		return &merged
 	}

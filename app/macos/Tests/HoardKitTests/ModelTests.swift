@@ -62,6 +62,27 @@ import Testing
         #expect(noReply.end == nil)
     }
 
+    @Test func decodesAnEndingsArtifacts() throws {
+        let kept = try Fixture.decode(Run.self, #"""
+        {"run_id":"r-1","state":"ended","end":{"reason":"Exited","exit_code":0,"from":"client",
+         "artifacts":{"files":3,"bytes":1024,"skipped":2,"expires":"2026-12-16T13:10:01.000000000Z"}}}
+        """#)
+        let a = try #require(kept.end?.artifacts)
+        #expect(a.files == 3 && a.bytes == 1024 && a.skipped == 2)
+        #expect(a.expires?.text == "2026-12-16T13:10:01.000000000Z")
+        #expect(a.notKept == nil)
+
+        let notKept = try Fixture.decode(Run.self, #"""
+        {"run_id":"r-2","state":"ended","end":{"reason":"Exited","exit_code":0,"from":"client",
+         "artifacts":{"files":0,"bytes":0,"not_kept":"artifacts over 1 GiB, not kept"}}}
+        """#)
+        #expect(notKept.end?.artifacts?.notKept == "artifacts over 1 GiB, not kept")
+        #expect(notKept.end?.artifacts?.expires == nil)
+
+        let older = try Fixture.decode(Run.self, Fixture.endedRun)
+        #expect(older.end?.artifacts == nil)
+    }
+
     @Test func keepsAStateItDoesNotKnow() throws {
         let run = try Fixture.decode(Run.self, #"{"run_id":"r-1","state":"paused"}"#)
         #expect(run.state.rawValue == "paused")

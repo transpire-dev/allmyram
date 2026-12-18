@@ -21,6 +21,9 @@ import (
 type CreateRequest struct {
 	RunID string
 	Job   job.Job
+	// Artifacts asks for the run's artifacts directory. Off for the egress
+	// self-check's probe (internal/selfcheck), which stages no directory.
+	Artifacts bool `json:",omitempty"`
 }
 
 // CreateResponse reports the started pod's IP address.
@@ -168,6 +171,26 @@ type ProbeResponse struct {
 	Detail    string `json:",omitempty"` // as in CreateResponse
 }
 
+// ArtifactsRequest asks the warden, after the run's Stop, to archive the
+// run's artifacts directory to Recipient (one authorized_keys line,
+// ssh-ed25519), leaving the ciphertext at <StagingRoot>/<RunID>.artifacts.age,
+// or with Discard to drop it unread.
+type ArtifactsRequest struct {
+	RunID     string
+	Recipient string `json:",omitempty"`
+	Discard   bool   `json:",omitempty"`
+}
+
+// ArtifactsResponse reports what the warden archived.
+type ArtifactsResponse struct {
+	Files          int // 0: no archive was written
+	PlaintextBytes int64
+	Skipped        int
+	NotKept        string `json:",omitempty"` // why nothing was kept, fit for the client
+	Error          string `json:",omitempty"`
+	Detail         string `json:",omitempty"` // as in CreateResponse
+}
+
 // Error is a failure the warden reported for an operation whose client
 // method returns only an error. Detail says why in words fit for the client,
 // as CreateResponse.Detail does, and is empty when the reason lies with the
@@ -192,12 +215,13 @@ type request struct {
 	Start       *StartRequest       `json:",omitempty"`
 	Healthcheck *HealthcheckRequest `json:",omitempty"`
 	Probe       *ProbeRequest       `json:",omitempty"`
+	Artifacts   *ArtifactsRequest   `json:",omitempty"`
 }
 
 // count is how many operations the request names.
 func (r request) count() int {
 	n := 0
-	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil} {
+	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil, r.Artifacts != nil} {
 		if set {
 			n++
 		}
@@ -296,6 +320,19 @@ func (c Client) Probe(ctx context.Context, r ProbeRequest) (ProbeResponse, error
 	}
 	if resp.Error != "" {
 		return ProbeResponse{}, &Error{Message: resp.Error, Detail: resp.Detail}
+	}
+	return resp, nil
+}
+
+// Artifacts archives a stopped run's artifacts directory. A refusal is an
+// *Error, returned beside the response.
+func (c Client) Artifacts(ctx context.Context, r ArtifactsRequest) (ArtifactsResponse, error) {
+	var resp ArtifactsResponse
+	if err := c.call(ctx, request{Artifacts: &r}, &resp); err != nil {
+		return ArtifactsResponse{}, err
+	}
+	if resp.Error != "" {
+		return resp, &Error{Message: resp.Error, Detail: resp.Detail}
 	}
 	return resp, nil
 }

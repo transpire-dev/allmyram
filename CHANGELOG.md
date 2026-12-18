@@ -121,6 +121,59 @@ number means anything else.
   buffers.
   [The tunnel's acceptance record](docs/acceptance/client-tunnel.md) has
   the details.
+- **`ALLMYRAM_ARTIFACTS` is reserved**: a job or service that sets it, in
+  any case, is refused, as one that sets a proxy variable is, and no pad
+  can be mounted at or under `/.allmyram-artifacts`. The runner sets it in
+  the job's own container, naming the directory for the job's artifacts:
+  files the job writes there come back to the laptop when the run ends
+  (below).
+  A native macOS job finds it in its command's environment, naming a
+  directory beside its workspace in the guest; before the guest is deleted
+  the Mac reads it as a tar stream and writes it only encrypted, under
+  `macos-staging/`.
+- **The runner keeps a run's artifacts** when the run ends, whatever its
+  outcome, unless it never started: the warden (or, for a native macOS
+  job, the Mac) archives the directory encrypted to the client key of the
+  laptop that submitted the run, and the runner moves the archive into its
+  artifacts store (`artifacts_root` in `runner.json`; install writes
+  `<data dir>/runner/artifacts` on Linux, and a Mac runner uses
+  `artifacts/` in its state directory). The run records the file count,
+  the archive's size and when it expires, 24 times the run's duration, at
+  least an hour and at most a week; or why none were kept: over 1 GiB,
+  lost with the sandbox or a restart, or a failure whose details are only
+  in the runner's log. No artifact failure changes the job's result.
+- **The runner serves a run's artifacts to the laptop that submitted it,
+  and to no other**, through two new SSH commands: `artifacts RUN` sends
+  the encrypted archive, and `artifacts-done RUN` confirms the fetch, after
+  which the runner deletes it. Any other laptop's request is answered as
+  for a run with none. `status` and `attach`'s final line show that laptop
+  what became of the artifacts, and `attach` waits for the archive to be
+  made, up to ten and a half minutes, before it says they are still to
+  come. A cancel no longer reports a run whose job is stopped and whose
+  artifacts are being archived as still stopping.
+- **The runner deletes kept artifacts it no longer needs**: at expiry
+  (checked each minute, and at every fetch); below the free-space floor,
+  unfetched archives nearest their expiry first, before it refuses a new
+  run or stops a running one; and, when it learns a client key was
+  revoked, the archives of that key's runs, including runs that end
+  later. The run records why and when, and a later fetch by the
+  submitting laptop reports it (a revoked laptop can no longer ask). At
+  start it removes any archive no run record keeps, such as one a crash
+  left half stored, and leaves other files in the store alone.
+- **`run` and `attach` bring a job's artifacts back**: when the run ends
+  they fetch, decrypt and unpack the files the job left in
+  `$ALLMYRAM_ARTIFACTS` into `./allmyram-artifacts/RUN`, or
+  `--artifacts-dir DIR/RUN`, and say where, without changing the exit
+  status. An existing `RUN` directory is never overwritten, and a fetch
+  that fails leaves nothing there. A directory the client makes gets a
+  `.gitignore` that ignores everything in it, and each run's snapshot
+  leaves the artifacts directory out, tracked files included, so fetched
+  files never travel with the next job; `run` refuses an
+  `--artifacts-dir` that is the repo's top level or holds it.
+  **`allmyram artifacts RUN`** fetches them later, until they expire, from
+  the runner the ledger records for the run or the one `--runner` names.
+  `runs` shows them in a new `ARTIFACTS` column, and `runs --json` and
+  `watch` in `end.artifacts`.
 
 ### The sink
 
@@ -129,6 +182,11 @@ number means anything else.
   place), and collects as before without it.
 - An older sink keeps working: the laptop says it cannot answer queries
   and shows what it knows without it.
+- **The sink counts each run's artifacts.** A run ending carries how many
+  files its kept archive holds and the archive's size, never a name or a
+  byte of content. The `runs` query and `follow`'s run endings gain
+  `artifact_files` and `artifact_bytes`, null when no archive was kept or
+  the runner is older.
 - **The sink streams what it hears with `follow`**, for `allmyram watch`:
   a snapshot of the runners, then each heartbeat and run ending as it
   arrives. It takes at most 8 followers at once and drops one that falls

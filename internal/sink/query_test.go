@@ -213,6 +213,7 @@ func TestQueryRuns(t *testing.T) {
 		MemoryPeak: 3 << 30, MemoryLimit: 4 << 30,
 		UsedGiBMinutes: 4.5, ReservedGiBMinutes: 6, CoreMinutes: 2.25,
 		Discarded: &telemetry.DiscardedPeaks{Tmp: 5 << 20, Overlay: 7 << 20},
+		Artifacts: &telemetry.ArtifactCounts{Files: 3, Bytes: 4096},
 	}
 	d.runEnd("alpha", one)
 	d.runEnd("alpha", one)
@@ -225,13 +226,14 @@ func TestQueryRuns(t *testing.T) {
 		t.Fatalf("rows = %+v, want runs 1 and 2 once each", rows)
 	}
 	byID := map[string]sinkquery.RunEnd{rows[0].RunID: rows[0], rows[1].RunID: rows[1]}
-	tmp, overlay := int64(5<<20), int64(7<<20)
+	tmp, overlay, files, size := int64(5<<20), int64(7<<20), int64(3), int64(4096)
 	want := sinkquery.RunEnd{
 		Runner: "alpha", RunID: runID(1), Reason: "oom", ExitCode: 137,
 		Created: rowTimep(one.Created), Finished: rowTimep(one.Finished),
 		MemoryPeakBytes: 3 << 30, MemoryLimitBytes: 4 << 30,
 		UsedGiBMinutes: 4.5, ReservedGiBMinutes: 6, CoreMinutes: 2.25,
 		TmpPeakBytes: &tmp, OverlayPeakBytes: &overlay,
+		ArtifactFiles: &files, ArtifactBytes: &size,
 	}
 	if got := byID[runID(1)]; !reflect.DeepEqual(got, want) {
 		t.Errorf("run 1 = %+v\nwant    %+v", got, want)
@@ -242,6 +244,9 @@ func TestQueryRuns(t *testing.T) {
 	}
 	if two.TmpPeakBytes != nil || two.OverlayPeakBytes != nil {
 		t.Errorf("run 2 peaks = %v, %v, want null", two.TmpPeakBytes, two.OverlayPeakBytes)
+	}
+	if two.ArtifactFiles != nil || two.ArtifactBytes != nil {
+		t.Errorf("run 2 artifacts = %v, %v, want null", two.ArtifactFiles, two.ArtifactBytes)
 	}
 }
 

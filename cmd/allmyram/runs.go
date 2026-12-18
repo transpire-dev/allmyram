@@ -132,7 +132,7 @@ func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "WHEN\tRUNNER\tSTATE\tRUN\tTIME\tMEMORY\tREPO\tCOMMAND")
+	fmt.Fprintln(tw, "WHEN\tRUNNER\tSTATE\tRUN\tTIME\tMEMORY\tARTIFACTS\tREPO\tCOMMAND")
 	for _, r := range list.Runs {
 		repo, command := repoName(r.Submit), "-"
 		switch {
@@ -151,7 +151,7 @@ func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
 		}
 		cells := []string{
 			runWhenText(r), orDash(r.Runner), runStateText(r), runIDText(r.Run),
-			durationText(r.DurationSeconds), memory, repo, shortCommand(command),
+			durationText(r.DurationSeconds), memory, artifactsText(r.End), repo, shortCommand(command),
 		}
 		for i := range cells {
 			cells[i] = displayText(cells[i])
@@ -314,4 +314,18 @@ func shortCommand(s string) string {
 		return string(r[:maxCommandColumn-1]) + "…"
 	}
 	return s
+}
+
+// artifactsText is the table's ARTIFACTS: "3 files, 2.0 KiB, until
+// 2006-01-02 15:04" (the archive's size, and when the runner deletes it,
+// whether or not it was fetched since), "none kept", or "-".
+func artifactsText(end *ledger.End) string {
+	switch {
+	case end == nil || end.Artifacts == nil:
+		return "-"
+	case end.Artifacts.NotKept != "":
+		return "none kept"
+	}
+	a := end.Artifacts
+	return fmt.Sprintf("%d files, %s, until %s", a.Files, client.FormatBytes(a.Bytes), a.Expires.Local().Format("2006-01-02 15:04"))
 }

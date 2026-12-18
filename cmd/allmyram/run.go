@@ -12,17 +12,21 @@ import (
 	"io"
 	"math"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/term"
 
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/owner"
 	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/trust"
@@ -259,6 +263,9 @@ type runOptions struct {
 	// is the flags' alone.
 	service      string
 	composeFiles []string
+	// artifactsDir is where the run's artifacts are fetched to, absolute;
+	// "" for client.DefaultArtifactsDir in the current directory.
+	artifactsDir string
 }
 
 // parseRunFlags parses `allmyram run`'s arguments and builds the job from
@@ -304,6 +311,10 @@ is required and COMMAND runs through the image's entrypoint. --entrypoint
 EXE runs COMMAND as EXE's arguments; --entrypoint "" runs COMMAND directly.
 --dry-run prints the job as JSON instead of running it.
 
+Files the job writes to the directory $ALLMYRAM_ARTIFACTS names are fetched
+when it ends, decrypted, into --artifacts-dir/RUN (default
+./allmyram-artifacts/RUN), and the run's snapshot leaves that directory out.
+
 flags:
 `)
 		fs.PrintDefaults()
@@ -327,6 +338,7 @@ flags:
 	noCompose := fs.Bool("no-compose", false, "ignore the repo's Compose files")
 	service := fs.String("service", compose.DefaultService, "the Compose service to run COMMAND in")
 	dryRun := fs.Bool("dry-run", false, "print the job as JSON on stdout instead of running it")
+	artifactsDir := artifactsDirFlag(fs)
 
 	var pads []padFlag
 	var padErr error // the first bad pad value, reported after parsing like the other run errors
@@ -382,6 +394,18 @@ flags:
 	if err != nil {
 		return usage("%v", err)
 	}
+	arts, err := absUnlessEmpty(*artifactsDir)
+	if err != nil {
+		return usage("--artifacts-dir: %v", err)
+	}
+	if arts != "" {
+		// The snapshot leaves the artifacts directory out, which here would
+		// be the whole tree. Any other failure to place it is git's, and
+		// the snapshot reports it.
+		if _, err := snapshot.TreePath(context.Background(), dir, arts); errors.Is(err, snapshot.ErrHoldsTree) {
+			return usage("--artifacts-dir %s: %v, and the snapshot leaves it out; name a directory inside the tree or outside it", *artifactsDir, err)
+		}
+	}
 	if given["target"] {
 		if *target != job.TargetMacOS {
 			return usage("unknown --target %q (expected macos)", *target)
@@ -395,7 +419,7 @@ flags:
 		if err := j.Validate(); err != nil {
 			return usage("%v", err)
 		}
-		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}, 0, true
+		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j, artifactsDir: arts}, 0, true
 	}
 	mem, err := job.ParseBytes(*memory)
 	if err != nil {
@@ -463,7 +487,7 @@ flags:
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j}
+	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j, artifactsDir: arts}
 	if fromCompose {
 		opts.service, opts.composeFiles = res.Service, res.Files
 	}
@@ -550,6 +574,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 		return client.ExitFailed
 	}
+	c.SetArtifactsDir(opts.artifactsDir)
 	self, err := os.Executable()
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram run: find this executable for git: %v\n", err)
@@ -573,9 +598,10 @@ func printNotices(j job.Job, stderr io.Writer) {
 }
 
 // runCommandFlags parses the flags of attach, status and cancel, which all
-// take --runner and one run ID. ok is false when the caller should return
-// code: 0 after -h, usageCode for bad usage.
-func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCode int) (config, runner, runID string, verbose bool, code int, ok bool) {
+// take --runner and one run ID; extra, if not nil, adds a command's own
+// flags. ok is false when the caller should return code: 0 after -h,
+// usageCode for bad usage.
+func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCode int, extra func(*flag.FlagSet)) (config, runner, runID string, verbose bool, code int, ok bool) {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -585,6 +611,9 @@ func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCo
 	configPath := configFlag(fs)
 	runnerName := runnerFlag(fs)
 	verboseOn := verboseFlag(fs)
+	if extra != nil {
+		extra(fs)
+	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return "", "", "", false, 0, false
@@ -603,18 +632,31 @@ func runCommandFlags(name, when string, args []string, stderr io.Writer, usageCo
 	return *configPath, *runnerName, fs.Arg(0), *verboseOn, 0, true
 }
 
+// artifactsDirFlag adds --artifacts-dir, where run and attach fetch a run's
+// artifacts to, to fs.
+func artifactsDirFlag(fs *flag.FlagSet) *string {
+	return fs.String("artifacts-dir", "", "fetch the artifacts the job leaves into `DIR`/RUN (default ./"+client.DefaultArtifactsDir+"/RUN)")
+}
+
 func runAttach(args []string, stdout, stderr io.Writer) int {
+	var artifactsDir *string
 	config, runner, runID, verbose, code, ok := runCommandFlags("attach",
-		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run). Ctrl-C or SIGTERM cancels the run, as for run.",
-		args, stderr, client.ExitFailed)
+		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run). Ctrl-C or SIGTERM cancels the run, as for run. When the run ends, its artifacts are fetched as run fetches them.",
+		args, stderr, client.ExitFailed, func(fs *flag.FlagSet) { artifactsDir = artifactsDirFlag(fs) })
 	if !ok {
 		return code
+	}
+	arts, err := absUnlessEmpty(*artifactsDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram attach: --artifacts-dir: %v\n", err)
+		return client.ExitFailed
 	}
 	c, err := loadClient(config, runner, verbose, stdinIsTerminal(), true, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram attach: %v\n", err)
 		return client.ExitFailed
 	}
+	c.SetArtifactsDir(arts)
 	intr := client.NotifyInterrupts()
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
@@ -623,8 +665,8 @@ func runAttach(args []string, stdout, stderr io.Writer) int {
 
 func runStatus(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("status",
-		"to print a run's state as JSON: run_id, state (Starting, WaitingForServices, Running, Exited or Stopped), exit_code, reason, detail (why a run failed to start), waiting_for (the services whose health a WaitingForServices run still waits on), created, finished, teardown_pending (the run ended but its sandbox is not stopped yet), pads (what became of its scratch pads) and usage (the memory peak, CPU time, and the most /tmp held and the disk outside /workspace and pads had written, so far for a run that is going, from a runner that measures them).",
-		args, stderr, 2)
+		"to print a run's state as JSON: run_id, state (Starting, WaitingForServices, Running, Exited or Stopped), exit_code, reason, detail (why a run failed to start), waiting_for (the services whose health a WaitingForServices run still waits on), created, finished, teardown_pending (the run ended but its sandbox is not stopped yet), pads (what became of its scratch pads), usage (the memory peak, CPU time, and the most /tmp held and the disk outside /workspace and pads had written, so far for a run that is going, from a runner that measures them) and artifacts (what became of the files the job left in $ALLMYRAM_ARTIFACTS, shown only to the laptop that submitted the run).",
+		args, stderr, 2, nil)
 	if !ok {
 		return code
 	}
@@ -642,7 +684,7 @@ func runStatus(args []string, stdout, stderr io.Writer) int {
 func runCancel(args []string, stdout, stderr io.Writer) int {
 	config, runner, runID, verbose, code, ok := runCommandFlags("cancel",
 		"to stop a run. Cancelling a run that has already ended does nothing, unless the\nrunner is still stopping its sandbox: then it says so and exits 1.",
-		args, stderr, 2)
+		args, stderr, 2, nil)
 	if !ok {
 		return code
 	}
@@ -655,4 +697,90 @@ func runCancel(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// absUnlessEmpty is path made absolute, or "" for "".
+func absUnlessEmpty(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	return filepath.Abs(path)
+}
+
+func runArtifacts(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSetWithArgs("artifacts", "RUN", "to fetch a run's artifacts, the files its job left in $ALLMYRAM_ARTIFACTS, when run or attach did not: they go into DIR/RUN, and the runner deletes its copy. Only the laptop that submitted the run can fetch them, until they expire. Exits 0 when they were fetched, 1 when the run has none, they are gone, or the fetch failed.", stderr)
+	configPath := configFlag(fs)
+	runnerName := fs.String("runner", "", "the runner, by its name in the client config (default: the run's runner, from this laptop's ledger)")
+	dir := fs.String("dir", "", "fetch them into `DIR`/RUN (default ./"+client.DefaultArtifactsDir+"/RUN)")
+	verbose := verboseFlag(fs)
+	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
+	if !ok {
+		return code
+	}
+	runID := operands[0]
+	arts, err := absUnlessEmpty(*dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram artifacts: --dir: %v\n", err)
+		return 2
+	}
+	name := *runnerName
+	if name == "" {
+		if name, err = ledgerRunner(*configPath, runID); err != nil {
+			fmt.Fprintf(stderr, "allmyram artifacts: %v; name its runner with --runner\n", err)
+			if errors.Is(err, errNotInLedger) {
+				return 2
+			}
+			return 1
+		}
+	}
+	c, err := loadClient(*configPath, name, *verbose, stdinIsTerminal(), true, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram artifacts: %v\n", err)
+		return 1
+	}
+	c.SetArtifactsDir(arts)
+	// An interrupt ends the fetch through ctx, so that what it unpacked so
+	// far is removed.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return c.Artifacts(ctx, runID, stdout, stderr)
+}
+
+// errNotInLedger: the ledger, read whole, does not hold the run.
+var errNotInLedger = errors.New("is not in this laptop's ledger")
+
+// ledgerRunner is the runner this laptop's ledger records run runID on;
+// errNotInLedger when the ledger, read whole, has none.
+func ledgerRunner(configPath, runID string) (string, error) {
+	if configPath == "" {
+		var err error
+		if configPath, err = laptopdir.DefaultConfigPath(); err != nil {
+			return "", err
+		}
+	}
+	d, err := laptopdir.Open(configPath)
+	if err != nil {
+		return "", err
+	}
+	lines, skipped, unread, err := ledger.Open(d).Read(time.Time{})
+	if err != nil {
+		return "", fmt.Errorf("could not read the ledger: %w", err)
+	}
+	for _, r := range ledger.Runs(lines) {
+		if r.RunID == runID && r.Runner != "" {
+			return r.Runner, nil
+		}
+	}
+	// The run may be in what could not be read.
+	var missed []string
+	if len(unread) > 0 {
+		missed = append(missed, "could not read "+strings.Join(unread, ", "))
+	}
+	if skipped > 0 {
+		missed = append(missed, fmt.Sprintf("skipped %d unreadable lines", skipped))
+	}
+	if len(missed) > 0 {
+		return "", fmt.Errorf("run %q is not in the part of this laptop's ledger that could be read (%s)", runID, strings.Join(missed, "; "))
+	}
+	return "", fmt.Errorf("run %q %w", runID, errNotInLedger)
 }

@@ -21,6 +21,7 @@ commands:
   attach             follow a run's output until it ends
   status             print a run's state
   cancel             stop a run
+  artifacts          fetch a run's artifacts, when run or attach did not
   runs               list the runs this laptop submitted
   hoard              show the health of every runner, the sink and this laptop's keys
   watch              print the hoard as it changes, one JSON event a line
@@ -74,6 +75,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runStatus(args[1:], stdout, stderr)
 	case "cancel":
 		return runCancel(args[1:], stdout, stderr)
+	case "artifacts":
+		return runArtifacts(args[1:], stdout, stderr)
 	case "runs":
 		return runRuns(args[1:], stdout, stderr)
 	case "hoard":

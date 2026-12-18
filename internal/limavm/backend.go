@@ -242,6 +242,42 @@ func (b *Backend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.Prob
 	return b.h.Probe(ctx, r)
 }
 
+// Artifacts asks the warden to archive a stopped run's artifacts
+// directory. A VM that isn't running holds no run's files, so there is
+// nothing to archive. A transport error is returned as it is, never
+// retried: a second call finds the first one's archive and answers
+// "already archived". It comes after the run's Stop, which stopped
+// counting the run, so the call counts as a run of its own while it runs:
+// neither the idle stop nor a native job's Pause takes the VM, and the
+// run's files, from under it.
+func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	defer b.hold("artifacts " + r.RunID)()
+	if err := b.needRunning(ctx, r.RunID); err != nil {
+		return warden.ArtifactsResponse{}, err
+	}
+	return b.h.Artifacts(ctx, r)
+}
+
+// hold counts key as a run until the function it returns is called, which
+// arms the idle timer if nothing else is counted. It takes the transition
+// mutex, so an idle stop or a Pause already under way finishes first, and
+// one that comes after finds the VM in use. key must not be a run ID: a
+// run's own count belongs to its Create and Stop.
+func (b *Backend) hold(key string) (release func()) {
+	b.mu.Lock()
+	b.disarmIdle()
+	b.runsMu.Lock()
+	b.runs[key] = struct{}{}
+	b.runsMu.Unlock()
+	b.mu.Unlock()
+	return func() {
+		b.runsMu.Lock()
+		delete(b.runs, key)
+		b.runsMu.Unlock()
+		b.armIdleIfUnused()
+	}
+}
+
 // needRunning refuses a call that needs the run's sandbox while the VM is not
 // running. It never starts the VM: a run's sandbox can't outlive it, so the
 // refusal is the warden's own for a run whose sandbox is gone.
@@ -260,9 +296,9 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start, Healthcheck and Probe go straight to the warden, and Status's LogPath is
-// rewritten from the VM's share path to the Mac's. It does nothing to the VM
-// and counts no runs.
+// Start, Healthcheck, Probe and Artifacts go straight to the warden, and
+// Status's LogPath is rewritten from the VM's share path to the Mac's. It
+// does nothing to the VM and counts no runs.
 //
 // It is for callers that already hold the VM up. The egress self-check is
 // one: Backend's Create runs the check while holding its transition lock, so
@@ -318,6 +354,11 @@ func (v WardenView) Healthcheck(ctx context.Context, r warden.HealthcheckRequest
 // written to its root filesystem.
 func (v WardenView) Probe(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
 	return v.h.Probe(ctx, r)
+}
+
+// Artifacts asks the warden to archive a stopped run's artifacts directory.
+func (v WardenView) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
+	return v.h.Artifacts(ctx, r)
 }
 
 // translateLogPath maps a path under the share in the VM to the same file on
