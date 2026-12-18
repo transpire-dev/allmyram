@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/pem"
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,18 +98,50 @@ func TestUnpackStopsAtLimit(t *testing.T) {
 	assertEmpty(t, parent)
 }
 
+// Whatever went wrong, and however much was unpacked before it, nothing is
+// left beside the destination: not the destination, not the files already
+// written, not a temporary directory.
 func TestUnpackLeavesNothingOnError(t *testing.T) {
 	k := newKey(t)
-	data, _ := archive(t, k, func(w *Writer) {
+	// Incompressible, so the archive spans several age chunks and a cut
+	// past the first leaves the small file before it already written.
+	big := make([]byte, 512<<10)
+	rand.NewChaCha8([32]byte{}).Read(big)
+	whole, _ := archive(t, k, func(w *Writer) {
 		must(t, w.Dir("d"))
 		must(t, w.File("d/f", 0o644, 5, strings.NewReader("hello")))
+		must(t, w.File("d/big", 0o644, int64(len(big)), bytes.NewReader(big)))
 	})
-	parent := t.TempDir()
-	dst := filepath.Join(parent, "out")
-	if _, err := Unpack(bytes.NewReader(data[:len(data)-1]), k.identity, dst); err == nil {
-		t.Fatal("unpack of a truncated archive succeeded")
+	cases := map[string]struct {
+		data    []byte
+		wantErr string
+	}{
+		"truncated at the end":      {data: whole[:len(whole)-1]},
+		"cut off after a good file": {data: whole[:len(whole)/2]},
+		"refused entry after a good file": {
+			data: rawArchive(t, k.recipient, func(tw *tar.Writer) {
+				must(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: "good", Mode: 0o644, Size: 5}))
+				_, err := tw.Write([]byte("hello"))
+				must(t, err)
+				must(t, tw.WriteHeader(&tar.Header{Typeflag: tar.TypeSymlink, Name: "l", Linkname: "/etc"}))
+			}),
+			wantErr: `"l"`,
+		},
 	}
-	assertEmpty(t, parent)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			parent := t.TempDir()
+			dst := filepath.Join(parent, "out")
+			_, err := Unpack(bytes.NewReader(c.data), k.identity, dst)
+			if err == nil {
+				t.Fatal("unpack succeeded")
+			}
+			if c.wantErr != "" && !strings.Contains(err.Error(), c.wantErr) {
+				t.Errorf("err = %v, want one about %s", err, c.wantErr)
+			}
+			assertEmpty(t, parent)
+		})
+	}
 }
 
 func TestUnpackRefusesExistingDst(t *testing.T) {
