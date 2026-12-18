@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -288,5 +289,107 @@ func TestReconcileLogsTheEffectiveFloor(t *testing.T) {
 		if !strings.Contains(logs.String(), "free-space floor") || !strings.Contains(logs.String(), tc.want) {
 			t.Errorf("floor %d: log lacks %q:\n%s", tc.set, tc.want, logs)
 		}
+	}
+}
+
+// floorByArchives replaces the floor's reading before any run starts the
+// guard that reads it: the data filesystem reads as under its floor while
+// the artifacts store holds more archives than the returned value, which
+// starts as no limit (never low); -1 makes it always low.
+func (g *testRig) floorByArchives() *atomic.Int64 {
+	g.t.Helper()
+	root := g.r.cfg.ArtifactsRoot
+	var keep atomic.Int64
+	keep.Store(math.MaxInt64)
+	g.r.dataFloor = func() (uint64, error) {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			return 0, err
+		}
+		if int64(len(entries)) > keep.Load() {
+			return aboveFilesystem, nil
+		}
+		return 1, nil
+	}
+	return &keep
+}
+
+func TestFloorDeletesNearestExpiryFirst(t *testing.T) {
+	g := newTestRig(t)
+	keep := g.floorByArchives()
+	pub, _ := testClientKey(t)
+	now := time.Now().UTC()
+	var ids []string
+	for i, in := range []time.Duration{2 * time.Hour, time.Hour, 3 * time.Hour} {
+		id, _ := g.artifactsRun(pub, map[string]string{"out.txt": strconv.Itoa(i)}, exitedOK)
+		g.setExpires(id, now.Add(in))
+		ids = append(ids, id)
+	}
+	keep.Store(2)
+	before := time.Now().UTC()
+	if n := g.r.freeArtifactsForFloor(); n != 1 {
+		t.Errorf("freeArtifactsForFloor deleted %d, want 1", n)
+	}
+	if a := g.record(ids[1]).Artifacts; a == nil || a.Gone != GoneDisk || a.GoneAt.Before(before) || a.GoneAt.After(time.Now()) {
+		t.Errorf("nearest expiry's artifacts %+v, want gone disk at about now", a)
+	}
+	g.assertArchiveKept(ids[0])
+	g.assertArchiveKept(ids[2])
+	g.waitLog("data disk")
+
+	// Above the floor nothing goes; under it, whatever it takes.
+	if n := g.r.freeArtifactsForFloor(); n != 0 {
+		t.Errorf("above the floor freeArtifactsForFloor deleted %d", n)
+	}
+	keep.Store(-1)
+	if n := g.r.freeArtifactsForFloor(); n != 2 {
+		t.Errorf("under the floor with two archives left, deleted %d, want 2", n)
+	}
+}
+
+func TestGuardFreesArchivesBeforeStoppingRuns(t *testing.T) {
+	g := newTestRig(t)
+	keep := g.floorByArchives()
+	pub, _ := testClientKey(t)
+	kept, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	id, err := g.r.Submit(context.Background(), submitRequest(g))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep.Store(0)
+	deadline := time.Now().Add(5 * time.Second)
+	for g.record(kept).Artifacts.Available() {
+		if time.Now().After(deadline) {
+			t.Fatal("the guard never freed the archive")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Several of the guard's readings later, the run still runs.
+	time.Sleep(10 * g.r.poll)
+	if rec := g.record(id); rec.State != Running {
+		t.Errorf("run %s %q %q, want still Running: deleting the archive freed enough", id, rec.State, rec.Reason)
+	}
+	if a := g.record(kept).Artifacts; a.Gone != GoneDisk {
+		t.Errorf("artifacts %+v, want gone disk", a)
+	}
+}
+
+func TestSubmitFreesArchivesBeforeRefusing(t *testing.T) {
+	g := newTestRig(t)
+	keep := g.floorByArchives()
+	pub, _ := testClientKey(t)
+	kept, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	req := submitRequest(g)
+	keep.Store(0)
+	if _, err := g.r.Submit(context.Background(), req); err != nil {
+		t.Fatalf("Submit with an archive to free: %v", err)
+	}
+	if a := g.record(kept).Artifacts; a == nil || a.Gone != GoneDisk {
+		t.Errorf("artifacts %+v, want gone disk", a)
+	}
+	// With nothing left to free it refuses as before.
+	keep.Store(-1)
+	if _, err := g.r.Submit(context.Background(), req); err == nil || !strings.Contains(err.Error(), "the runner's disk is nearly full") {
+		t.Errorf("Submit with nothing to free: %v", err)
 	}
 }

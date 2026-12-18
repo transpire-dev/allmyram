@@ -11,10 +11,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/google/renameio/v2"
+	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/warden"
@@ -350,4 +353,255 @@ func moveArchive(rename func(oldpath, newpath string) error, src, dst string) er
 	}
 	_ = os.Remove(src)
 	return nil
+}
+
+// A kept archive goes when its laptop confirms the fetch, when it expires,
+// when the data filesystem falls under its floor (nearest expiry first),
+// and when its submitter's key is revoked. Each records why on the run
+// before the file is deleted.
+
+// defaultArtifactSweepEvery is how often the runner deletes archives past
+// their expiry.
+const defaultArtifactSweepEvery = time.Minute
+
+// dropArchive records the run's archive gone, for why, when its record
+// still says it is available and drop, given what the record holds, agrees
+// and says at what time; then it deletes the file. The record is written
+// first: a file no record calls available is never served, and one a crash
+// leaves behind is removed with the orphans. A file already gone is no
+// error, and the record is marked all the same. It reports whether it
+// recorded the archive gone.
+func (r *Runner) dropArchive(runID, why string, drop func(*ArtifactsResult) (time.Time, bool)) (bool, error) {
+	dropped, err := r.update(runID, func(cur *Record) bool {
+		if !cur.Artifacts.Available() {
+			return false
+		}
+		at, ok := drop(cur.Artifacts)
+		if !ok {
+			return false
+		}
+		a := *cur.Artifacts
+		a.Gone, a.GoneAt = why, at.UTC()
+		cur.Artifacts = &a
+		return true
+	})
+	if err != nil || !dropped {
+		return false, err
+	}
+	if err := os.Remove(r.artifactPath(runID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		r.log.Error("delete the run's artifacts archive", "run_id", runID, "err", err)
+	}
+	return true, nil
+}
+
+// dropArchiveNow is dropArchive for a reason that holds whatever the
+// record says, recorded at the time of the change.
+func (r *Runner) dropArchiveNow(runID, why string) (bool, error) {
+	return r.dropArchive(runID, why, func(*ArtifactsResult) (time.Time, bool) { return time.Now(), true })
+}
+
+// keptArchives returns the records, read afresh, of the runs whose
+// archives are in the store and available. It lists the store rather than
+// every record, which are never pruned. A file whose record can't be read
+// or doesn't call it available is passed over: the orphan sweep at the
+// next start removes it.
+func (r *Runner) keptArchives() []Record {
+	entries, err := os.ReadDir(r.cfg.ArtifactsRoot)
+	if err != nil {
+		// A store New could not make was logged then.
+		if !errors.Is(err, fs.ErrNotExist) {
+			r.log.Error("list the artifacts store", "err", err)
+		}
+		return nil
+	}
+	var recs []Record
+	for _, ent := range entries {
+		id, ok := strings.CutSuffix(ent.Name(), ".age")
+		if !ok || !runIDPattern.MatchString(id) {
+			continue
+		}
+		if rec, err := r.store.Get(id); err == nil && rec.Artifacts.Available() {
+			recs = append(recs, rec)
+		}
+	}
+	return recs
+}
+
+// expireArchive deletes the run's archive if it is past its expiry at now,
+// recording it gone at its expiry, and reports whether it did.
+func (r *Runner) expireArchive(runID string, now time.Time) (bool, error) {
+	expired, err := r.dropArchive(runID, GoneExpired, func(a *ArtifactsResult) (time.Time, bool) {
+		return a.Expires, !now.Before(a.Expires)
+	})
+	if err != nil {
+		r.log.Error("record the run's artifacts expired", "run_id", runID, "err", err)
+	} else if expired {
+		r.log.Info("deleted the run's expired artifacts", "run_id", runID)
+	}
+	return expired, err
+}
+
+// sweepArtifacts deletes every archive past its Expires (Gone: GoneExpired,
+// GoneAt: Expires).
+func (r *Runner) sweepArtifacts(now time.Time) {
+	for _, rec := range r.keptArchives() {
+		if !now.Before(rec.Artifacts.Expires) {
+			_, _ = r.expireArchive(rec.RunID, now)
+		}
+	}
+}
+
+// startArtifactSweeper calls sweepArtifacts every artifactSweepEvery until
+// the runner shuts down.
+func (r *Runner) startArtifactSweeper() {
+	r.closeMu.Lock()
+	defer r.closeMu.Unlock()
+	if r.closed {
+		return
+	}
+	r.monitors.Add(1)
+	go func() {
+		defer r.monitors.Done()
+		tick := time.NewTicker(r.artifactSweepEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-tick.C:
+				r.sweepArtifacts(time.Now())
+			}
+		}
+	}()
+}
+
+// freeArtifactsForFloor deletes unfetched archives, nearest expiry first,
+// while the data filesystem is under its floor (Gone: GoneDisk, GoneAt:
+// now), and reports how many it deleted.
+func (r *Runner) freeArtifactsForFloor() int {
+	low, free, floor := r.diskLow()
+	if !low {
+		return 0
+	}
+	kept := r.keptArchives()
+	slices.SortFunc(kept, func(a, b Record) int { return a.Artifacts.Expires.Compare(b.Artifacts.Expires) })
+	n := 0
+	for _, rec := range kept {
+		dropped, err := r.dropArchiveNow(rec.RunID, GoneDisk)
+		if err != nil {
+			r.log.Error("record the run's artifacts deleted for disk space", "run_id", rec.RunID, "err", err)
+			continue
+		}
+		if !dropped {
+			continue
+		}
+		n++
+		r.log.Info("deleted the run's artifacts for disk space", "run_id", rec.RunID)
+		if low, _, _ = r.diskLow(); !low {
+			break
+		}
+	}
+	if n > 0 {
+		r.log.Warn("the data disk is nearly full: deleted unfetched artifacts", "runs", n, "free_bytes", free, "floor_bytes", floor)
+	}
+	return n
+}
+
+// DropArtifactsOf deletes the archives of runs submitted by any of keys
+// (Gone: GoneRevoked): the sshsrv server's OnRevoked, and called at start
+// with every key the runner holds revoked.
+func (r *Runner) DropArtifactsOf(keys []ssh.PublicKey) {
+	if len(keys) == 0 {
+		return
+	}
+	revoked := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		revoked[ssh.FingerprintSHA256(k)] = true
+	}
+	for _, rec := range r.keptArchives() {
+		if !revoked[rec.ClientKeyID] {
+			continue
+		}
+		dropped, err := r.dropArchiveNow(rec.RunID, GoneRevoked)
+		if err != nil {
+			r.log.Error("record the run's artifacts deleted for a revoked key", "run_id", rec.RunID, "err", err)
+		} else if dropped {
+			r.log.Info("deleted the artifacts of a run whose submitter's key is revoked", "run_id", rec.RunID, "client", rec.ClientKeyID)
+		}
+	}
+}
+
+// removeOrphanArchives deletes files in ArtifactsRoot that no record says
+// are available, and archives left in staging: a crash between moving an
+// archive into the store and recording it, between artifacts-done's record
+// and its remove, mid-copy, or mid-collect leaves one. It runs at the end
+// of Reconcile, before any request; endings it left to retry in the
+// background may still be storing an archive, so a run still being ended
+// keeps its files. Names go only to the local log.
+func (r *Runner) removeOrphanArchives() {
+	removed := 0
+	remove := func(path string) {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.localLog.Error("remove an orphaned artifacts archive", "err", err)
+			r.log.Error("could not remove an orphaned artifacts archive (details in the local log)")
+			return
+		}
+		r.localLog.Info("removed an artifacts archive no record keeps", "file", path)
+		removed++
+	}
+	// orphan reports whether nothing of the run's ending may still need
+	// one of its files: it has no record, or its ending is over. A record
+	// that can't be read now may be later, so its files stay.
+	orphan := func(runID string) (Record, bool) {
+		if !runIDPattern.MatchString(runID) {
+			return Record{}, true
+		}
+		rec, err := r.store.Get(runID)
+		switch {
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, errRecordDamaged):
+			return Record{}, true
+		case err != nil:
+			return Record{}, false
+		}
+		return rec, !active(rec.State) && !rec.TeardownPending
+	}
+	if entries, err := os.ReadDir(r.cfg.ArtifactsRoot); err == nil {
+		for _, ent := range entries {
+			name := ent.Name()
+			// <id>.age, or renameio's .<id>.age<n> for a copy in flight.
+			id, _, _ := strings.Cut(strings.TrimPrefix(name, "."), ".")
+			rec, ok := orphan(id)
+			if !ok || (name == id+".age" && rec.Artifacts.Available()) {
+				continue
+			}
+			remove(filepath.Join(r.cfg.ArtifactsRoot, name))
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		r.log.Error("list the artifacts store", "err", err)
+	}
+	roots := []string{r.cfg.StagingRoot}
+	if info, err := os.Lstat(r.nativeRoot()); err == nil && info.IsDir() {
+		roots = append(roots, r.nativeRoot())
+	}
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				r.log.Error("list staging for orphaned artifacts archives", "err", err)
+			}
+			continue
+		}
+		for _, ent := range entries {
+			id, ok := strings.CutSuffix(ent.Name(), job.ArtifactsArchiveSuffix)
+			if !ok {
+				continue
+			}
+			if _, ok := orphan(id); ok {
+				remove(filepath.Join(root, ent.Name()))
+			}
+		}
+	}
+	if removed > 0 {
+		r.log.Info("removed orphaned artifacts archives", "files", removed)
+	}
 }

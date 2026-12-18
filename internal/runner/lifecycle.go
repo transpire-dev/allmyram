@@ -81,6 +81,9 @@ type Runner struct {
 	// artifactsWait bounds how long attach waits, after a run's output,
 	// for what became of its artifacts.
 	artifactsWait time.Duration
+	// artifactSweepEvery is how often archives past their expiry are
+	// deleted.
+	artifactSweepEvery time.Duration
 	// archiving holds the IDs of runs whose artifacts are being archived,
 	// each with whether the run is native (see keepArtifacts).
 	archiving sync.Map
@@ -209,27 +212,28 @@ func New(cfg Config, b Backend) *Runner {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Runner{
-		cfg:              cfg,
-		backend:          b,
-		store:            &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
-		log:              slog.Default(),
-		localLog:         slog.Default(),
-		poll:             time.Second,
-		probeEvery:       defaultProbeEvery,
-		walkEvery:        defaultWalkEvery,
-		stopTimeout:      defaultStopTimeout,
-		stopWait:         defaultStopWait,
-		teardownReminder: defaultTeardownReminder,
-		outputWait:       defaultStopWait,
-		padResultWait:    defaultPadResultWait,
-		logPathWait:      defaultLogPathWait,
-		artifactsTimeout: defaultArtifactsTimeout,
-		artifactsWait:    defaultArtifactsWait,
-		pods:             map[netip.Addr]string{},
-		ctls:             map[string]*runCtl{},
-		ctx:              ctx,
-		cancel:           cancel,
-		dataFloor:        func() (uint64, error) { return floorFor(cfg.StagingRoot, uint64(cfg.DataFreeFloorBytes)) },
+		cfg:                cfg,
+		backend:            b,
+		store:              &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
+		log:                slog.Default(),
+		localLog:           slog.Default(),
+		poll:               time.Second,
+		probeEvery:         defaultProbeEvery,
+		walkEvery:          defaultWalkEvery,
+		stopTimeout:        defaultStopTimeout,
+		stopWait:           defaultStopWait,
+		teardownReminder:   defaultTeardownReminder,
+		outputWait:         defaultStopWait,
+		padResultWait:      defaultPadResultWait,
+		logPathWait:        defaultLogPathWait,
+		artifactsTimeout:   defaultArtifactsTimeout,
+		artifactsWait:      defaultArtifactsWait,
+		artifactSweepEvery: defaultArtifactSweepEvery,
+		pods:               map[netip.Addr]string{},
+		ctls:               map[string]*runCtl{},
+		ctx:                ctx,
+		cancel:             cancel,
+		dataFloor:          func() (uint64, error) { return floorFor(cfg.StagingRoot, uint64(cfg.DataFreeFloorBytes)) },
 	}
 	// Without the store each run that kept files records that they could
 	// not be stored; jobs still run.
@@ -668,7 +672,9 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 // runs, and when it is under its floor tells every one of them to stop. One
 // reading signals them all, so that stopping the first, which frees its
 // space, cannot spare the rest; and it needs no answer from the warden, so a
-// stuck status call cannot hide a filling disk. It ends with the runner.
+// stuck status call cannot hide a filling disk. Unfetched artifacts go
+// first: runs are stopped only if deleting them was not enough. It ends
+// with the runner.
 func (r *Runner) guardDisk() {
 	defer r.monitors.Done()
 	tick := time.NewTicker(r.poll)
@@ -689,6 +695,9 @@ func (r *Runner) guardDisk() {
 			continue
 		}
 		low, free, floor := r.diskLow()
+		if low && r.freeArtifactsForFloor() > 0 {
+			low, free, floor = r.diskLow()
+		}
 		if !low {
 			continue
 		}
@@ -747,9 +756,14 @@ func (r *Runner) diskLow() (low bool, free, floor uint64) {
 	return free < floor, free, floor
 }
 
-// checkDiskFloor refuses a new run while the data filesystem is under its floor.
+// checkDiskFloor refuses a new run while the data filesystem is under its
+// floor, once deleting unfetched artifacts has not lifted it above.
 func (r *Runner) checkDiskFloor() error {
-	if low, free, floor := r.diskLow(); low {
+	low, free, floor := r.diskLow()
+	if low && r.freeArtifactsForFloor() > 0 {
+		low, free, floor = r.diskLow()
+	}
+	if low {
 		return diskNearlyFullError(free, floor)
 	}
 	return nil
@@ -1713,8 +1727,10 @@ func (r *Runner) getRun(runID string) (Record, error) {
 // teardown was still pending get another Stop, as do egress probes still
 // tracked (see TrackProbe); and it
 // removes staged workspaces and pads of runs that have ended, repos left
-// half-made, what unfinished pad publishes left, and any pod files (see
-// Config.PodMapDir) left from before. A run it cannot stop is recorded all
+// half-made, what unfinished pad publishes left, artifacts archives no
+// record keeps (see removeOrphanArchives), and any pod files (see
+// Config.PodMapDir) left from before. It then starts deleting archives as
+// they expire. A run it cannot stop is recorded all
 // the same, logged, and retried in the background, and a leftover file is
 // logged: neither keeps the runner from starting. Only a store it cannot
 // list is an error.
@@ -1797,6 +1813,8 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.log.Error("remove what unfinished pad publishes left", "err", err)
 		}
 	}
+	r.removeOrphanArchives()
+	r.startArtifactSweeper()
 	return nil
 }
 

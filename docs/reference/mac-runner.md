@@ -34,7 +34,7 @@ The state directory is `~/Library/Application Support/allmyram`.
 | `lima/` | the VM's `LIMA_HOME`, including the job data disk |
 | `vm-share/` | the share: the one Mac directory the VM sees |
 | `macos-staging/` | a native job's staged snapshot, and its artifacts archive `<run>.artifacts.age`, encrypted to the submitting laptop's key, until the run ends (see [Native macOS jobs](#native-macos-jobs)) |
-| `artifacts/` | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from `macos-staging/` or the share's `staging/` when the run ends |
+| `artifacts/` | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from `macos-staging/` or the share's `staging/` when the run ends, and deleted as on Linux (see the [Linux runner's files](linux-runner.md#files)) |
 | `~/Library/LaunchAgents/name.allmyram.runner.plist` | the agent: `KeepAlive`, `ExitTimeOut` 150 s so the runner can stop its jobs and the VM on the way down, and `PATH` (see [Host tools](#host-tools)) |
 | `~/Library/Logs/allmyram/runner.log` | the runner's stdout and stderr |
 

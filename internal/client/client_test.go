@@ -325,6 +325,7 @@ func (g *rig) start(r *runner.Runner) {
 		Commands:    commands,
 		Now:         g.srvNow,
 		ClockOffset: g.srvOffset,
+		OnRevoked:   r.DropArtifactsOf,
 	}
 	if !g.srvNoSinkRecord {
 		cfg.SinkRecord = g.srvSinkRecord

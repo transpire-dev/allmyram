@@ -121,6 +121,13 @@ number means anything else.
   made, up to ten and a half minutes, before it says they are still to
   come. A cancel no longer reports a run whose job is stopped and whose
   artifacts are being archived as still stopping.
+- **The runner deletes kept artifacts it no longer needs**: at expiry
+  (checked each minute, and at every fetch); below the free-space floor,
+  unfetched archives nearest their expiry first, before it refuses a new
+  run or stops a running one; and, when it learns a client key was
+  revoked, the archives of that key's runs. The run records why and when,
+  which a later fetch reports. At start it removes any archive no run
+  record keeps, such as one a crash left half stored.
 
 ### The sink
 

@@ -59,7 +59,7 @@ reconfigure the host's own.
 | `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `<data dir>/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
-| `<data dir>/runner/artifacts` | allmyram-runner, 0700 | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from staging when the run ends |
+| `<data dir>/runner/artifacts` | allmyram-runner, 0700 | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from staging when the run ends. Deleted when that laptop confirms its fetch, when it expires (checked each minute), below the [free-space floor](#the-free-space-floor), or when the laptop's key is revoked; a file no run record keeps is removed when the runner starts |
 | `<data dir>/staging` | allmyram-runner:allmyram-stage, 2770 | the runner prepares each run's workspace here, and its artifacts directory, `<run>.artifacts`; the warden leaves a run's encrypted archive here, `<run>.artifacts.age`, for the runner to take |
 | `<data dir>/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
 | `<data dir>/warden/overlay` | root, 0700 | [where gVisor keeps each container's root overlay](#the-data-directory): one unlinked file per running container, so it never lists anything |
@@ -150,6 +150,7 @@ holding `staging_root`) above a floor.
 | Measured | `statfs`: bytes available to unprivileged users |
 | Default | the smaller of 10% of the filesystem and 40 GiB |
 | Setting | `allmyram-warden install --data-free-floor-bytes N`, which writes `data_free_floor_bytes` to `runner.json`; 0 or none is the default |
+| Unfetched artifacts | below the floor, at submit or at a reading while a run goes, the runner first deletes unfetched [artifacts](../explanation/how-allmyram-runs.md#artifacts) archives, nearest expiry first, reading again after each, until it is above the floor; each such run records its artifacts gone, `disk`. Only if that was not enough is a submit refused or a run stopped |
 | At submit | below the floor, a new run is refused before any record is made; a repeated idempotency key still returns its run |
 | While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that exited between two readings may still be reported `DiskFull` |
 | Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings |

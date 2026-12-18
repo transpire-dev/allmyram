@@ -1381,7 +1381,9 @@ func TestFetchMissingArchive(t *testing.T) {
 
 func TestCancelWhileArchivingSucceeds(t *testing.T) {
 	s := newSSHRig(t)
-	s.r.stopWait = 100 * time.Millisecond
+	// Long enough that the archive, which this Cancel's stop sets off,
+	// has begun when the wait runs out; the archive is held past it.
+	s.r.stopWait = time.Second
 	s.r.outputWait = 100 * time.Millisecond
 	s.r.artifactsWait = 300 * time.Millisecond
 	entered, release := holdArtifacts(t, s.backend)
@@ -1393,10 +1395,16 @@ func TestCancelWhileArchivingSucceeds(t *testing.T) {
 	s.backend.setArtifacts(id, map[string]string{"out.txt": "hello\n"})
 	// The job is stopped and its artifacts are being archived when the
 	// cancel's wait runs out: the cancel has done its work.
-	if err := s.r.Cancel(context.Background(), id); err != nil {
+	cancelled := make(chan error, 1)
+	go func() { cancelled <- s.r.Cancel(context.Background(), id) }()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the cancel never set off the archive")
+	}
+	if err := <-cancelled; err != nil {
 		t.Errorf("Cancel while the artifacts are archived: %v", err)
 	}
-	<-entered
 	if err := s.r.Cancel(context.Background(), id); err != nil {
 		t.Errorf("a second Cancel while the artifacts are archived: %v", err)
 	}
@@ -1535,5 +1543,237 @@ func TestTeardownWaitResumesArtifactsDeadlineAfterStopRetry(t *testing.T) {
 	got, err := g.r.waitForTeardownResults(context.Background(), rec, true)
 	if err != nil || got.TeardownPending || got.Artifacts == nil {
 		t.Errorf("waitForTeardownResults = TeardownPending %v, artifacts %+v, %v; want the teardown done with artifacts", got.TeardownPending, got.Artifacts, err)
+	}
+}
+
+// setExpires makes the run's kept archive expire at at.
+func (g *testRig) setExpires(id string, at time.Time) {
+	g.t.Helper()
+	if _, err := g.r.update(id, func(rec *Record) bool {
+		rec.Artifacts.Expires = at
+		return true
+	}); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+// assertArchiveGone checks that the run's archive file is gone and its
+// record says why and when.
+func (g *testRig) assertArchiveGone(id, why string, at time.Time) {
+	g.t.Helper()
+	if _, err := os.Lstat(g.r.artifactPath(id)); !errors.Is(err, fs.ErrNotExist) {
+		g.t.Errorf("run %s's archive: %v, want it gone", id, err)
+	}
+	if a := g.record(id).Artifacts; a == nil || a.Gone != why || !a.GoneAt.Equal(at) || a.GoneAt.Location() != time.UTC {
+		g.t.Errorf("run %s's artifacts %+v, want gone %q at %v, UTC", id, a, why, at)
+	}
+}
+
+// assertArchiveKept checks that the run's archive is still there to fetch.
+func (g *testRig) assertArchiveKept(id string) {
+	g.t.Helper()
+	if _, err := os.Lstat(g.r.artifactPath(id)); err != nil {
+		g.t.Errorf("run %s's archive: %v, want it kept", id, err)
+	}
+	if a := g.record(id).Artifacts; !a.Available() {
+		g.t.Errorf("run %s's artifacts %+v, want available", id, a)
+	}
+}
+
+func TestSweepDeletesExpired(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	old, _ := g.artifactsRun(pub, map[string]string{"out.txt": "old"}, exitedOK)
+	fresh, _ := g.artifactsRun(pub, map[string]string{"out.txt": "fresh"}, exitedOK)
+	now := time.Now().UTC()
+	expired := now.Add(-time.Nanosecond)
+	g.setExpires(old, expired)
+	g.setExpires(fresh, now.Add(time.Hour))
+
+	g.r.sweepArtifacts(now)
+	g.assertArchiveGone(old, GoneExpired, expired)
+	g.assertArchiveKept(fresh)
+	if logs := g.logs.String(); !strings.Contains(logs, "expired") || !strings.Contains(logs, old) {
+		t.Errorf("no log of the expired archive in %q", logs)
+	}
+}
+
+// A record whose archive went without it saying so is marked all the
+// same: the record is what is served from.
+func TestSweepMarksAnArchiveAlreadyGone(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	at := time.Now().UTC().Add(-time.Minute)
+	g.setExpires(id, at)
+	// Removed by hand after the sweep listed it, as a race would.
+	path := g.r.artifactPath(id)
+	removed, err := g.r.dropArchive(id, GoneExpired, func(a *ArtifactsResult) (time.Time, bool) {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return a.Expires, true
+	})
+	if err != nil || !removed {
+		t.Fatalf("dropArchive = %v, %v", removed, err)
+	}
+	g.assertArchiveGone(id, GoneExpired, at)
+	if logs := g.logs.String(); strings.Contains(logs, "level=ERROR") {
+		t.Errorf("an archive already gone was logged as an error:\n%s", logs)
+	}
+}
+
+func TestReconcileStartsTheSweeper(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	at := time.Now().UTC().Add(-time.Second)
+	g.setExpires(id, at)
+	g.r.artifactSweepEvery = 10 * time.Millisecond
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for g.record(id).Artifacts.Available() {
+		if time.Now().After(deadline) {
+			t.Fatal("the sweeper never deleted the expired archive")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	g.assertArchiveGone(id, GoneExpired, at)
+}
+
+func TestDefaultArtifactSweepEvery(t *testing.T) {
+	if defaultArtifactSweepEvery != time.Minute {
+		t.Errorf("defaultArtifactSweepEvery %v, want a minute", defaultArtifactSweepEvery)
+	}
+	if r := New(newTestRig(t).cfg, &fakeBackend{}); r.artifactSweepEvery != defaultArtifactSweepEvery {
+		t.Errorf("New's artifactSweepEvery %v", r.artifactSweepEvery)
+	}
+}
+
+func TestDropArtifactsOfRevokedKey(t *testing.T) {
+	g := newTestRig(t)
+	a, _ := testClientKey(t)
+	b, _ := testClientKey(t)
+	ofA, _ := g.artifactsRun(a, map[string]string{"out.txt": "a"}, exitedOK)
+	ofB, _ := g.artifactsRun(b, map[string]string{"out.txt": "b"}, exitedOK)
+
+	before := time.Now().UTC()
+	g.r.DropArtifactsOf([]ssh.PublicKey{a})
+	if _, err := os.Lstat(g.r.artifactPath(ofA)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("A's archive: %v, want it gone", err)
+	}
+	if got := g.record(ofA).Artifacts; got == nil || got.Gone != GoneRevoked || got.GoneAt.Before(before) || got.GoneAt.After(time.Now()) {
+		t.Errorf("A's artifacts %+v, want gone revoked at about now", got)
+	}
+	g.assertArchiveKept(ofB)
+	// No keys, or keys with nothing kept, change nothing.
+	g.r.DropArtifactsOf(nil)
+	g.r.DropArtifactsOf([]ssh.PublicKey{a})
+	g.assertArchiveKept(ofB)
+}
+
+func TestReconcileRemovesOrphanArchives(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	kept, _ := g.artifactsRun(pub, map[string]string{"out.txt": "kept"}, exitedOK)
+	fetched, _ := g.artifactsRun(pub, map[string]string{"out.txt": "fetched"}, exitedOK)
+	// A crash between artifacts-done's record write and its remove.
+	if _, err := g.r.update(fetched, func(rec *Record) bool {
+		rec.Artifacts.Gone, rec.Artifacts.GoneAt = GoneFetched, time.Now().UTC()
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// A crash between the move into the store and the record's write.
+	unrecorded, _ := g.artifactsRun(pub, nil, exitedOK)
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("age-encryption.org/v1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(g.r.artifactPath(unrecorded))
+	write(g.r.artifactPath("r-00000000000000aa")) // no record at all
+	// What a copy across filesystems left half done.
+	write(filepath.Join(g.r.cfg.ArtifactsRoot, "."+unrecorded+".age123"))
+	write(filepath.Join(g.r.cfg.ArtifactsRoot, "stray"))
+	// Truncated archives a crash mid-collect left in staging.
+	write(g.r.stagedArchive("r-00000000000000ab", false))
+	if err := os.MkdirAll(g.r.nativeRoot(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(g.r.stagedArchive("r-00000000000000ac", true))
+
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(g.r.cfg.ArtifactsRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != kept+".age" {
+		t.Errorf("artifacts store holds %v, want only %s.age", entries, kept)
+	}
+	g.assertArchiveKept(kept)
+	assertEmpty(t, g.cfg.StagingRoot)
+	assertEmpty(t, g.r.nativeRoot())
+}
+
+// An archive whose run is still being ended may be on its way into the
+// store, its record not yet written: the sweep leaves it.
+func TestOrphanSweepLeavesRunsBeingEnded(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	key := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	now := time.Now().UTC()
+	ending := Record{RunID: "r-00000000000000ad", State: Exited, Reason: "Completed", Job: testJob(),
+		Created: now, Finished: now, ClientKey: key, TeardownPending: true}
+	if err := g.r.store.Put(ending); err != nil {
+		t.Fatal(err)
+	}
+	path := g.r.artifactPath(ending.RunID)
+	if err := os.WriteFile(path, []byte("age-encryption.org/v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.r.removeOrphanArchives()
+	if _, err := os.Lstat(path); err != nil {
+		t.Errorf("the archive of a run being ended: %v, want it left", err)
+	}
+}
+
+func TestFetchRefusesExpiredArchive(t *testing.T) {
+	s := newSSHRig(t)
+	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
+	at := time.Now().UTC().Add(-time.Second)
+	s.setExpires(id, at)
+	header, body := s.fetch(s.client, id)
+	got := fields(t, header)
+	if string(got["available"]) != "false" || string(got["gone"]) != `"expired"` || body != "" {
+		t.Errorf("fetch of an expired archive: %s then %d bytes", header, len(body))
+	}
+	var h ArtifactsHeader
+	if err := json.Unmarshal([]byte(header), &h); err != nil || !h.GoneAt.Equal(at) {
+		t.Errorf("gone_at in %s, want %v", header, at)
+	}
+	s.assertArchiveGone(id, GoneExpired, at)
+}
+
+// A record no longer available by the time the fetch finds its file gone
+// (an expiry got there first) is not logged as a missing archive.
+func TestArtifactsMissingLogsOnlyWhatItRecords(t *testing.T) {
+	g := newTestRig(t)
+	pub, _ := testClientKey(t)
+	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
+	at := time.Now().UTC().Add(-time.Second)
+	g.setExpires(id, at)
+	g.r.sweepArtifacts(time.Now())
+	rec := g.r.artifactsMissing(id)
+	if a := rec.Artifacts; a == nil || a.Gone != GoneExpired || !a.GoneAt.Equal(at) {
+		t.Errorf("artifacts %+v, want still gone expired", a)
+	}
+	if strings.Contains(g.logs.String(), "missing") {
+		t.Errorf("logged a missing archive for one that expired:\n%s", g.logs)
 	}
 }

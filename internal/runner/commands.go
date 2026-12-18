@@ -165,6 +165,16 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 	if !rec.Artifacts.Available() {
 		return enc.Encode(artifactsHeader(rec))
 	}
+	// One past its expiry that the sweep has yet to reach is not served.
+	if now := time.Now(); !now.Before(rec.Artifacts.Expires) {
+		if _, err := r.expireArchive(rec.RunID, now); err != nil {
+			return fmt.Errorf("could not read run %s's artifacts (details in the runner's log)", rec.RunID)
+		}
+		if rec, err = r.getRun(rec.RunID); err != nil {
+			return err
+		}
+		return enc.Encode(artifactsHeader(rec))
+	}
 	f, err := os.Open(r.artifactPath(rec.RunID))
 	if errors.Is(err, fs.ErrNotExist) {
 		return enc.Encode(artifactsHeader(r.artifactsMissing(rec.RunID)))
@@ -209,7 +219,7 @@ func artifactsHeader(rec Record) ArtifactsHeader {
 // available, is not in the store, and returns the record as it then stands.
 func (r *Runner) artifactsMissing(runID string) Record {
 	var rec Record
-	_, err := r.update(runID, func(cur *Record) bool {
+	recorded, err := r.update(runID, func(cur *Record) bool {
 		defer func() { rec = *cur }()
 		if !cur.Artifacts.Available() {
 			return false
@@ -219,7 +229,11 @@ func (r *Runner) artifactsMissing(runID string) Record {
 		cur.Artifacts = &a
 		return true
 	})
-	r.log.Error("the run's artifacts archive missing from the store", "run_id", runID)
+	// One no longer available went another way (an expiry, say) between
+	// reading the record and opening the file: nothing is missing.
+	if recorded {
+		r.log.Error("the run's artifacts archive missing from the store", "run_id", runID)
+	}
 	if err != nil {
 		r.log.Error("record the run's artifacts missing", "run_id", runID, "err", err)
 		rec.Artifacts = &ArtifactsResult{Gone: GoneMissing, GoneAt: time.Now().UTC()}
@@ -242,26 +256,13 @@ func (r *Runner) cmdArtifactsDone(ctx context.Context, s sshsrv.Session) error {
 	if !ownsRun(rec, s) {
 		return nil
 	}
-	// The record is written first: a file it no longer calls available is
-	// never served, and one left behind is removed with the orphans.
-	fetched, err := r.update(rec.RunID, func(cur *Record) bool {
-		if !cur.Artifacts.Available() {
-			return false
-		}
-		a := *cur.Artifacts
-		a.Gone, a.GoneAt = GoneFetched, time.Now().UTC()
-		cur.Artifacts = &a
-		return true
-	})
+	fetched, err := r.dropArchiveNow(rec.RunID, GoneFetched)
 	if err != nil {
 		r.log.Error("record the run's artifacts fetched", "run_id", rec.RunID, "err", err)
 		return fmt.Errorf("could not record that run %s's artifacts were fetched (details in the runner's log)", rec.RunID)
 	}
 	if !fetched {
 		return nil
-	}
-	if err := os.Remove(r.artifactPath(rec.RunID)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		r.log.Error("remove the run's fetched artifacts", "run_id", rec.RunID, "err", err)
 	}
 	r.log.Info("artifacts fetched", "client", s.KeyID(), "run_id", rec.RunID)
 	return nil
