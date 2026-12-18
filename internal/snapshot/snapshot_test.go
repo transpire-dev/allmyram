@@ -4,7 +4,9 @@
 package snapshot
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -589,5 +591,148 @@ func TestGitKeepsTheAnswerOfAWrapperThatLeavesAChild(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(pids); len(strings.Fields(string(b))) == 0 {
 		t.Error("the fake git's child never started")
+	}
+}
+
+// treeFiles lists the files in sha's tree.
+func treeFiles(t *testing.T, repo, sha string) []string {
+	t.Helper()
+	return strings.Split(runGit(t, repo, "ls-tree", "-r", "--name-only", sha), "\n")
+}
+
+// A left-out directory's files, untracked or tracked, are not in the
+// snapshot; a sibling whose name is a glob that would match it is, and the
+// user's index is as it was.
+func TestTakeLeavesOutAPath(t *testing.T) {
+	repo := newRepo(t)
+	arts := filepath.Join(repo, "allmyram-artifacts")
+	if err := os.MkdirAll(filepath.Join(arts, "r-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, arts, "tracked.txt", "tracked\n")
+	runGit(t, repo, "add", "allmyram-artifacts/tracked.txt")
+	runGit(t, repo, "commit", "-q", "-m", "track one")
+	writeFile(t, arts, "tracked.txt", "changed\n")
+	writeFile(t, arts, "r-1/out.txt", "out\n")
+	writeFile(t, repo, "a*", "glob-like\n")
+	writeFile(t, repo, "allmyram-artifacts.txt", "beside\n")
+	index, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sha, err := Take(context.Background(), repo, "snap", arts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"a*", "allmyram-artifacts.txt", "committed.txt", "modified.txt"}
+	if got := treeFiles(t, repo, sha); !reflect.DeepEqual(got, want) {
+		t.Errorf("snapshot holds %q, want %q", got, want)
+	}
+	after, err := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(index, after) {
+		t.Error("the user's index changed")
+	}
+}
+
+// A path is placed in the tree after resolving symlinks, and Take run from a
+// subdirectory leaves it out all the same.
+func TestTakeLeavesOutAPathByWhereItLeads(t *testing.T) {
+	repo := newRepo(t)
+	if err := os.MkdirAll(filepath.Join(repo, "sub", "arts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "sub/arts/out.txt", "out\n")
+	writeFile(t, repo, "sub/kept.txt", "kept\n")
+	link := filepath.Join(t.TempDir(), "link") // unresolved: macOS's /var is /private/var
+	if err := os.Symlink(filepath.Join(repo, "sub"), link); err != nil {
+		t.Fatal(err)
+	}
+	sha, err := Take(context.Background(), filepath.Join(repo, "sub"), "snap", filepath.Join(link, "arts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"committed.txt", "modified.txt", "sub/kept.txt"}
+	if got := treeFiles(t, repo, sha); !reflect.DeepEqual(got, want) {
+		t.Errorf("snapshot holds %q, want %q", got, want)
+	}
+}
+
+// A path outside the working tree leaves nothing out.
+func TestTakeLeavesOutNothingOutsideTheTree(t *testing.T) {
+	repo := newRepo(t)
+	writeFile(t, repo, "untracked.txt", "new\n")
+	sha, err := Take(context.Background(), repo, "snap", filepath.Join(t.TempDir(), "elsewhere"), filepath.Dir(repo)+"/repo-sibling")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"committed.txt", "modified.txt", "untracked.txt"}
+	if got := treeFiles(t, repo, sha); !reflect.DeepEqual(got, want) {
+		t.Errorf("snapshot holds %q, want %q", got, want)
+	}
+}
+
+// Leaving out the top level, or a directory that holds it, would leave out
+// everything: it is refused.
+func TestTakeRefusesToLeaveOutTheTree(t *testing.T) {
+	repo := newRepo(t)
+	for _, p := range []string{repo, filepath.Dir(repo), repo + "/."} {
+		if _, err := Take(context.Background(), repo, "snap", p); !errors.Is(err, ErrHoldsTree) {
+			t.Errorf("leaving out %s: err %v, want ErrHoldsTree", p, err)
+		}
+	}
+}
+
+func TestTreePath(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	links := t.TempDir()
+	if err := os.Symlink(filepath.Join(repo, "sub"), filepath.Join(links, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{
+		filepath.Join(repo, "x"):           "x",
+		filepath.Join(repo, "x", "y*"):     "x/y*",
+		filepath.Join(t.TempDir(), "x"):    "",
+		filepath.Join(repo, "..", "other"): "",
+		// Not there yet: placed by its nearest parent that is.
+		filepath.Join(links, "link", "new", "deeper"): "sub/new/deeper",
+	} {
+		if got, err := TreePath(ctx, repo, p); err != nil || got != want {
+			t.Errorf("TreePath(%s) = %q, %v; want %q", p, got, err, want)
+		}
+	}
+	if _, err := TreePath(ctx, repo, filepath.Dir(repo)); !errors.Is(err, ErrHoldsTree) {
+		t.Errorf("the tree's parent: err %v, want ErrHoldsTree", err)
+	}
+}
+
+// An ambient setting that changes how git reads pathspecs does not reach
+// the ones Take gives it.
+func TestTakeLeavesOutWhateverThePathspecSettings(t *testing.T) {
+	for _, v := range []string{"GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"} {
+		t.Run(v, func(t *testing.T) {
+			repo := newRepo(t)
+			if err := os.Mkdir(filepath.Join(repo, "arts"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, repo, "arts/out.txt", "out\n")
+			writeFile(t, repo, "ARTS.txt", "kept\n")
+			t.Setenv(v, "1")
+			sha, err := Take(context.Background(), repo, "snap", filepath.Join(repo, "arts"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"ARTS.txt", "committed.txt", "modified.txt"}
+			if got := treeFiles(t, repo, sha); !reflect.DeepEqual(got, want) {
+				t.Errorf("snapshot holds %q, want %q", got, want)
+			}
+		})
 	}
 }
