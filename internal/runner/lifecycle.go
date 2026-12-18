@@ -1753,8 +1753,14 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.removeStaged(rec.RunID)
 			e.cleaned = true
 		}
-		if err := r.endStep(e); err != nil {
+		if err := r.endStep(e); errors.Is(err, errArtifactsShutdown) {
+			// Its sandbox is stopped and its files are in staging; the
+			// runner is shutting down, so no retry here could archive them.
+			r.log.Warn("shut down while archiving a run's artifacts; its ending is left for the next start", "run_id", rec.RunID)
+			continue
+		} else if err != nil {
 			r.log.Error("could not stop run left from before the restart; retrying in the background", "run_id", rec.RunID, "err", err)
+			e.ctx = nil // the retries are the runner's, bounded by its own context
 			r.retryInBackground(e)
 			continue
 		}

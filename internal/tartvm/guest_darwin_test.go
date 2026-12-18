@@ -538,7 +538,8 @@ func newLaptopKey(t *testing.T) laptopKey {
 
 // startGuestJob runs runScript on this host as the guest would, with argv
 // as the job, and returns its command, whose Stderr is a *bytes.Buffer,
-// once the job's group is recorded.
+// once the job's group is recorded and the job has made the file ready in
+// its working directory, to say it has set itself up.
 func startGuestJob(t *testing.T, dest string, argv ...string) (*exec.Cmd, int) {
 	t.Helper()
 	cmd := exec.Command("/bin/bash", append([]string{"-ec", runScript, "run", dest}, argv...)...)
@@ -551,6 +552,9 @@ func startGuestJob(t *testing.T, dest string, argv ...string) (*exec.Cmd, int) {
 		_ = cmd.Wait()
 	})
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dest, "work", "ready")); err != nil {
+			continue // the job has not set itself up yet
+		}
 		b, err := os.ReadFile(filepath.Join(dest, "job.pgid"))
 		if err != nil {
 			continue
@@ -575,7 +579,7 @@ func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) == nil }
 // process group of its own, children included, and records its id.
 func TestGuestJobRunsInItsOwnGroup(t *testing.T) {
 	dest := unpackEmpty(t)
-	_, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & sleep 30")
+	_, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & touch ready; sleep 30")
 	if pgid <= 1 || pgid == syscall.Getpgrp() {
 		t.Fatalf("job group %d, want one of its own", pgid)
 	}
@@ -588,7 +592,7 @@ func TestGuestJobRunsInItsOwnGroup(t *testing.T) {
 // records it ended by a signal, and the job's log gets no notice from bash.
 func TestGuestStopJob(t *testing.T) {
 	dest := unpackEmpty(t)
-	run, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & sleep 30")
+	run, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & touch ready; sleep 30")
 	stop := exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "50")
 	if out, err := stop.CombinedOutput(); err != nil {
 		t.Fatalf("stop the job: %v: %s", err, out)
@@ -611,7 +615,7 @@ func TestGuestStopJob(t *testing.T) {
 // once the grace runs out.
 func TestGuestStopJobKillsOneIgnoringTerm(t *testing.T) {
 	dest := unpackEmpty(t)
-	_, pgid := startGuestJob(t, dest, "sh", "-c", `trap "" TERM; while :; do sleep 0.05; done`)
+	_, pgid := startGuestJob(t, dest, "sh", "-c", `trap "" TERM; touch ready; while :; do sleep 0.05; done`)
 	stop := exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3")
 	if out, err := stop.CombinedOutput(); err != nil {
 		t.Fatalf("stop the job: %v: %s", err, out)
@@ -621,22 +625,62 @@ func TestGuestStopJobKillsOneIgnoringTerm(t *testing.T) {
 	}
 }
 
-// TestGuestStopJobWithNoGroup: a job whose group is gone, or that never
-// started, needs no stopping; a group id that is not one is refused.
+func stopGuestJob(t *testing.T, dest string) error {
+	return exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3").Run()
+}
+
+// TestGuestStopJobBeforeItStarts: a stop that comes before the job starts
+// keeps it from starting, and it ends as one stopped by TERM would.
+func TestGuestStopJobBeforeItStarts(t *testing.T) {
+	dest := unpackEmpty(t)
+	if err := stopGuestJob(t, dest); err != nil {
+		t.Fatalf("stop before the start: %v", err)
+	}
+	run := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest, "touch", "ran")
+	if err := run.Run(); err != nil {
+		t.Fatal(err)
+	}
+	assertNoFile(t, filepath.Join(dest, "work", "ran"))
+	if b, err := os.ReadFile(filepath.Join(dest, "status")); err != nil || string(b) != "143" {
+		t.Errorf("status %q %v, want 143", b, err)
+	}
+}
+
+// TestGuestStopJobBeforeTheWorkspace: a stop that comes before even the
+// workspace keeps it from being unpacked, so no job runs, and leaves an
+// empty artifacts directory for the archive.
+func TestGuestStopJobBeforeTheWorkspace(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "guest")
+	if err := stopGuestJob(t, dest); err != nil {
+		t.Fatalf("stop before the workspace: %v", err)
+	}
+	unpack := exec.CommandContext(t.Context(), "/bin/bash", "-ec", unpackScript, "unpack", dest)
+	if err := transfer(unpack, t.TempDir()); err == nil {
+		t.Error("the workspace was unpacked after the job was stopped")
+	}
+	if entries, err := os.ReadDir(filepath.Join(dest, "artifacts")); err != nil || len(entries) != 0 {
+		t.Errorf("artifacts directory %v, %v; want it empty", entries, err)
+	}
+}
+
+// TestGuestStopJobWithNoGroup: a job whose group is gone needs no
+// stopping. A started job whose group was not recorded, or whose record is
+// not a group id, can't be stopped.
 func TestGuestStopJobWithNoGroup(t *testing.T) {
 	dest := unpackEmpty(t)
-	stop := func() error {
-		return exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3").Run()
-	}
-	if err := stop(); err != nil {
-		t.Fatalf("no job recorded: %v", err)
-	}
-	run, _ := startGuestJob(t, dest, "true")
+	stop := func() error { return stopGuestJob(t, dest) }
+	run, _ := startGuestJob(t, dest, "touch", "ready")
 	if err := run.Wait(); err != nil {
 		t.Fatal(err)
 	}
 	if err := stop(); err != nil {
 		t.Fatalf("job already ended: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dest, "job.pgid")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stop(); err == nil {
+		t.Error("a started job with no recorded group counted as stopped")
 	}
 	for _, bad := range []string{"1", "0", "-1", "x", ""} {
 		if err := os.WriteFile(filepath.Join(dest, "job.pgid"), []byte(bad), 0o600); err != nil {
@@ -658,6 +702,7 @@ func fakeTart(t *testing.T, fail string) (tart, log string) {
 [ "$1" = exec ] || exit 64
 echo "$6" >> "$FAKE_TART_LOG"
 [ "$6" = "$FAKE_TART_FAIL" ] && exit 1
+[ "$6" = "$FAKE_TART_HANG" ] && exec /bin/sleep 30
 shift 2
 exec "$@"
 `
@@ -666,6 +711,7 @@ exec "$@"
 	}
 	t.Setenv("FAKE_TART_LOG", log)
 	t.Setenv("FAKE_TART_FAIL", fail)
+	t.Setenv("FAKE_TART_HANG", "")
 	return tart, log
 }
 
@@ -685,7 +731,7 @@ func nativeBackend(t *testing.T, tart, dest string) *Backend {
 func TestArtifactsStopsTheJobFirst(t *testing.T) {
 	tart, calls := fakeTart(t, "")
 	dest := unpackEmpty(t)
-	_, pgid := startGuestJob(t, dest, "sh", "-c", `echo kept > "$ALLMYRAM_ARTIFACTS/out"; sleep 30`)
+	_, pgid := startGuestJob(t, dest, "sh", "-c", `echo kept > "$ALLMYRAM_ARTIFACTS/out"; touch ready; sleep 30`)
 	b := nativeBackend(t, tart, dest)
 	key := newLaptopKey(t)
 	resp, err := b.Artifacts(t.Context(), warden.ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: key.recipient})
@@ -724,4 +770,34 @@ func TestArtifactsJobNotStopped(t *testing.T) {
 		t.Errorf("guest commands %q, want no archive", got)
 	}
 	assertNoFile(t, filepath.Join(b.root, "macos-staging", "r-0123456789abcdef"+job.ArtifactsArchiveSuffix))
+}
+
+// TestArtifactsStopOutlivesItsDeadline: a job stop that runs out the
+// call's deadline is a job not stopped; one cut short by the runner
+// shutting down is an interrupted call, which the runner settles itself.
+func TestArtifactsStopOutlivesItsDeadline(t *testing.T) {
+	tart, _ := fakeTart(t, "")
+	t.Setenv("FAKE_TART_HANG", "stopjob")
+	b := nativeBackend(t, tart, unpackEmpty(t))
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	req := warden.ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: newLaptopKey(t).recipient}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	resp, err := b.Artifacts(ctx, req)
+	if err != nil || resp.NotKept != artifacts.NotKeptJobNotStopped {
+		t.Errorf("past the deadline: %+v, %v; want the job not stopped", resp, err)
+	}
+	if strings.Count(logs.String(), "could not stop the native job") != 1 {
+		t.Errorf("log:\n%s", &logs)
+	}
+
+	ctx, cancel = context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	if _, err := b.Artifacts(ctx, req); !errors.Is(err, context.Canceled) {
+		t.Errorf("cancelled: %v, want the call interrupted", err)
+	}
 }

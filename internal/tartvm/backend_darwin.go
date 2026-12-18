@@ -300,7 +300,9 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 	var said guestStderr
 	stop.Stderr, stop.WaitDelay = &said, guestWaitDelay
 	if err := stop.Run(); err != nil {
-		if ctx.Err() != nil {
+		// Cancelled is the runner shutting down, which settles the run
+		// itself; a deadline that passed is a job that was not stopped.
+		if errors.Is(ctx.Err(), context.Canceled) {
 			return resp, fmt.Errorf("stop the job: %w", ctx.Err())
 		}
 		slog.Error("could not stop the native job to archive its artifacts", "run_id", r.RunID, "err", err, "guest_said", said.String())

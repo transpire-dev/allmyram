@@ -36,30 +36,47 @@ cd "$1/work"
 // The job runs in a process group of its own (set -m gives each
 // background job one, led by $!), whose id goes in job.pgid, so that
 // stopJobScript can end it and its children before the artifacts are
-// archived. wait's stderr is hidden: with job control on, bash reports a
-// job ended by a signal there, and it would read as the job's own output.
+// archived. Making the started directory claims the start; if
+// stopJobScript claimed it first, the job never runs, and ends as one
+// stopped by TERM would. wait's stderr is hidden: with job control on,
+// bash reports a job ended by a signal there, and it would read as the
+// job's own output.
 const runScript = `
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 dir=$1
 shift
 export ALLMYRAM_ARTIFACTS="$dir/artifacts"
 cd "$dir/work"
+/bin/mkdir "$dir/started" 2>/dev/null || { printf 143 > "$dir/status"; exit 0; }
 set -m
 (exec -- "$@") </dev/null &
 job=$!
 set +m
-printf '%d' "$job" > "$dir/job.pgid"
+printf '%d' "$job" > "$dir/job.pgid.new"
+/bin/mv -f "$dir/job.pgid.new" "$dir/job.pgid"
 status=0
 wait "$job" 2>/dev/null || status=$?
 printf '%d' "$status" > "$dir/status"
 `
 
 // stopJobScript ends the job's process group: TERM, then, after $2 tenths
-// of a second, KILL. A job not yet recorded, or whose group is gone, needs
-// nothing. The job can rewrite job.pgid, so only a group id other than 0
-// and 1 is used (kill -- -1 signals every process the user may).
+// of a second, KILL. A job whose group is gone needs nothing. One not yet
+// started never will be: making the run's directory keeps the workspace
+// from being unpacked (unpackScript's mkdir fails), and making started
+// keeps runScript from starting the job; an empty artifacts directory is
+// left for the archive. A job that has started has its group recorded
+// moments later. The job can rewrite job.pgid, so only a group id other
+// than 0 and 1 is used (kill -- -1 signals every process the user may);
+// one it removed means a job that can't be stopped.
 const stopJobScript = `
-pgid=$(/bin/cat "$1/job.pgid" 2>/dev/null) || exit 0
+umask 077
+if /bin/mkdir "$1" 2>/dev/null; then /bin/mkdir "$1/artifacts" "$1/started"; exit 0; fi
+/bin/mkdir "$1/started" 2>/dev/null && exit 0
+for ((i = 0; i < 50; i++)); do
+  [ -e "$1/job.pgid" ] && break
+  /bin/sleep 0.1
+done
+pgid=$(/bin/cat "$1/job.pgid") || { echo "the job's process group was not recorded" >&2; exit 1; }
 [[ $pgid =~ ^[0-9]+$ ]] && [ "$pgid" -gt 1 ] || { echo "job.pgid holds no process group" >&2; exit 1; }
 kill -TERM -- "-$pgid" 2>/dev/null || exit 0
 for ((i = 0; i < $2; i++)); do

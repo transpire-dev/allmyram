@@ -1067,4 +1067,7 @@ func TestReconcileArchiveEndsWithItsContext(t *testing.T) {
 	if rec := g.record(e.runID); !rec.TeardownPending || rec.Artifacts != nil {
 		t.Errorf("record %+v, want the ending left for the next start", rec)
 	}
+	if logs := g.logs.String(); strings.Contains(logs, "could not stop run") || !strings.Contains(logs, "left for the next start") {
+		t.Errorf("log does not say the ending was left for the next start:\n%s", logs)
+	}
 }
