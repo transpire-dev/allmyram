@@ -184,7 +184,7 @@ allmyram run --runner bravo --target macos -- /bin/bash -ec 'echo hi > "$ALLMYRA
   `allmyram revoke`, which asks for Touch ID. With it in place: the
   second client runs a job on `alpha` that leaves its artifacts
   unfetched (`allmyram run --config DIR/client.json --runner alpha
-  --artifacts-dir` a read-only directory `...`); the owner's client
+  --artifacts-dir RO ...`, with `RO` a read-only directory); the owner's client
   revokes the second client's key with `allmyram revoke` and its default
   config (`init` writes no `client.pub`; `ssh-keygen -y -f
   DIR/client` gives the authorized-key line `revoke` takes); a command from the
