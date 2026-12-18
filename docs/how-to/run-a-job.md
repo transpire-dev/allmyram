@@ -206,6 +206,47 @@ the run's duration (at least an hour, at most a week). Over 1 GiB, none
 are kept. `allmyram runs` shows what each run kept, in `ARTIFACTS`. The
 [reference](../reference/cli.md#allmyram-artifacts) has the details.
 
+### Example: the pictures in these docs
+
+The pictures of Hoard, the Mac app, on this site are artifacts. The job that
+takes them runs the app's UI tests in a throwaway macOS guest, so they take
+over the guest's screen and leave yours alone. At its core it is this script,
+`take-pictures`:
+
+```sh
+#!/bin/bash
+set -e
+# If the tests fail, hand back Xcode's result bundle instead.
+trap 'cp -R build/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/"' ERR
+
+xcodebuild test -project Hoard.xcodeproj -scheme Hoard \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build
+xcrun xcresulttool export attachments --path build/Logs/Test/*.xcresult \
+  --output-path "$ALLMYRAM_ARTIFACTS/pictures"
+```
+
+Send it to a runner that takes [native macOS
+jobs](../reference/mac-runner.md#native-macos-jobs):
+
+```sh
+allmyram run --runner alpha --target macos --artifacts-dir build/pictures -- \
+  /bin/bash take-pictures
+```
+
+The pictures the tests attached come back when the run ends:
+
+```text
+allmyram: run r-b9323f39f291d115's artifacts (10 files, 1.0 MiB) are in build/pictures/r-b9323f39f291d115
+```
+
+![Hoard's window on the Runs tab, with a failed run selected](../images/hoard/runs-light.png#only-light){ width="1024" height="678" }
+![Hoard's window on the Runs tab, with a failed run selected](../images/hoard/runs-dark.png#only-dark){ width="1024" height="678" }
+
+When a test fails, the result bundle comes back the same way, and you can
+open it in Xcode to see what was on the guest's screen. In allmyram's own
+repo the recipes are `just app-screenshots` and `just app-e2e`, and the whole
+script is `app/macos/UITests/run-ui`.
+
 ## If a command cannot reach the runner
 
 Commands reach runners through a small background process, `allmyram
