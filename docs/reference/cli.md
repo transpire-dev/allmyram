@@ -379,8 +379,8 @@ of.
 | Exit | Meaning |
 |---|---|
 | 0 | fetched, also when the runner could not be told (a warning says it then keeps its copy until it expires) |
-| 1 | none, gone, or the fetch failed |
-| 2 | a usage error, or a run the ledger does not hold without `--runner` |
+| 1 | none, gone, or the fetch failed; or, without `--runner`, the ledger could not be read whole and the run is not in what was read |
+| 2 | a usage error, or without `--runner` a run the ledger, read whole, does not hold |
 
 ## `allmyram runs`
 

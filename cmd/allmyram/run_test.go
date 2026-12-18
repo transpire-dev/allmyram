@@ -1203,7 +1203,8 @@ func TestArtifactsCommandFindsTheRunnerInTheLedger(t *testing.T) {
 }
 
 // A run missing from a ledger that could not be read whole may be in the
-// part that was not: artifacts says so, and names what it could not read.
+// part that was not: artifacts says so, names what it could not read, and
+// exits 1, as for a lookup that failed.
 func TestArtifactsCommandSaysTheLedgerWasNotReadWhole(t *testing.T) {
 	config := ledgerConfig(t)
 	appendLines(t, config, submitted(time.Hour, "k1", "alpha", "rk", "good"))
@@ -1217,7 +1218,7 @@ func TestArtifactsCommandSaysTheLedgerWasNotReadWhole(t *testing.T) {
 	}
 	code, out, errs := runCmd(t, "artifacts", "--config", config, "r-0123456789abcdef")
 	want := `allmyram artifacts: run "r-0123456789abcdef" is not in the part of this laptop's ledger that could be read (could not read ` + bad + "); name its runner with --runner\n"
-	if code != 2 || out != "" || errs != want {
-		t.Errorf("code=%d stdout=%q stderr=%q; want 2 and %q", code, out, errs, want)
+	if code != 1 || out != "" || errs != want {
+		t.Errorf("code=%d stdout=%q stderr=%q; want 1 and %q", code, out, errs, want)
 	}
 }

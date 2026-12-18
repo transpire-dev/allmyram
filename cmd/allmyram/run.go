@@ -727,7 +727,10 @@ func runArtifacts(args []string, stdout, stderr io.Writer) int {
 	if name == "" {
 		if name, err = ledgerRunner(*configPath, runID); err != nil {
 			fmt.Fprintf(stderr, "allmyram artifacts: %v; name its runner with --runner\n", err)
-			return 2
+			if errors.Is(err, errNotInLedger) {
+				return 2
+			}
+			return 1
 		}
 	}
 	c, err := loadClient(*configPath, name, *verbose, stdinIsTerminal(), true, stderr)
@@ -743,7 +746,11 @@ func runArtifacts(args []string, stdout, stderr io.Writer) int {
 	return c.Artifacts(ctx, runID, stdout, stderr)
 }
 
-// ledgerRunner is the runner this laptop's ledger records run runID on.
+// errNotInLedger: the ledger, read whole, does not hold the run.
+var errNotInLedger = errors.New("is not in this laptop's ledger")
+
+// ledgerRunner is the runner this laptop's ledger records run runID on;
+// errNotInLedger when the ledger, read whole, has none.
 func ledgerRunner(configPath, runID string) (string, error) {
 	if configPath == "" {
 		var err error
@@ -775,5 +782,5 @@ func ledgerRunner(configPath, runID string) (string, error) {
 	if len(missed) > 0 {
 		return "", fmt.Errorf("run %q is not in the part of this laptop's ledger that could be read (%s)", runID, strings.Join(missed, "; "))
 	}
-	return "", fmt.Errorf("run %q is not in this laptop's ledger", runID)
+	return "", fmt.Errorf("run %q %w", runID, errNotInLedger)
 }
