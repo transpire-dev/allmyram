@@ -127,8 +127,13 @@ func ownsRun(rec Record, s sshsrv.Session) bool {
 
 // artifactsToCome reports whether the run may yet record what became of its
 // artifacts: it holds a key to archive them to, it is going or its ending
-// is under way, and that has not settled them yet.
-func artifactsToCome(rec Record) bool {
+// is under way, and that has not settled them yet. A run that left none
+// records nothing, so its ending notes that in noArtifacts until the
+// teardown is done.
+func (r *Runner) artifactsToCome(rec Record) bool {
+	if _, none := r.noArtifacts.Load(rec.RunID); none {
+		return false
+	}
 	return rec.ClientKey != "" && rec.Reason != "StartFailed" && rec.Artifacts == nil &&
 		(active(rec.State) || rec.TeardownPending)
 }
@@ -163,7 +168,7 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 		return enc.Encode(ArtifactsHeader{})
 	}
 	if !rec.Artifacts.Available() {
-		return enc.Encode(artifactsHeader(rec))
+		return enc.Encode(r.artifactsHeader(rec))
 	}
 	// One past its expiry that the sweep has yet to reach is not served.
 	if now := time.Now(); !now.Before(rec.Artifacts.Expires) {
@@ -173,11 +178,11 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 		if rec, err = r.getRun(rec.RunID); err != nil {
 			return err
 		}
-		return enc.Encode(artifactsHeader(rec))
+		return enc.Encode(r.artifactsHeader(rec))
 	}
 	f, err := os.Open(r.artifactPath(rec.RunID))
 	if errors.Is(err, fs.ErrNotExist) {
-		return enc.Encode(artifactsHeader(r.artifactsMissing(rec.RunID)))
+		return enc.Encode(r.artifactsHeader(r.artifactsMissing(rec.RunID)))
 	}
 	var fi os.FileInfo
 	if err == nil {
@@ -205,14 +210,14 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 
 // artifactsHeader is the header of a fetch of a run whose archive is not
 // available: why, or that it is still to come.
-func artifactsHeader(rec Record) ArtifactsHeader {
+func (r *Runner) artifactsHeader(rec Record) ArtifactsHeader {
 	if a := rec.Artifacts; a != nil {
 		if a.Gone != "" {
 			return ArtifactsHeader{Gone: a.Gone, GoneAt: a.GoneAt}
 		}
 		return ArtifactsHeader{NotKept: a.NotKept, Skipped: a.Skipped}
 	}
-	return ArtifactsHeader{Pending: artifactsToCome(rec)}
+	return ArtifactsHeader{Pending: r.artifactsToCome(rec)}
 }
 
 // artifactsMissing records that the run's archive, which its record says is
@@ -336,7 +341,7 @@ func publishesPads(rec Record) bool {
 func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner bool) (Record, error) {
 	awaitsArchive := func(rec Record) bool {
 		_, stopFailed := r.stopFailed.Load(rec.RunID)
-		return owner && artifactsToCome(rec) && !stopFailed
+		return owner && r.artifactsToCome(rec) && !stopFailed
 	}
 	awaited := func(rec Record) bool {
 		return rec.TeardownPending && (publishesPads(rec) || awaitsArchive(rec))
@@ -464,7 +469,7 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec), Usage: rec.Usage,
 	}
 	if owner {
-		line.Artifacts, line.ArtifactsPending = rec.Artifacts, artifactsToCome(rec)
+		line.Artifacts, line.ArtifactsPending = rec.Artifacts, r.artifactsToCome(rec)
 	}
 	return json.NewEncoder(s.Stdout()).Encode(line)
 }

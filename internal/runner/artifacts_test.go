@@ -1459,6 +1459,63 @@ func TestAttachDoesNotWaitForArtifactsBehindAFailingStop(t *testing.T) {
 	}
 }
 
+// A run that left no artifacts records none, so once the backend has said
+// so, the submitter's attach gives its final line without waiting for the
+// rest of the teardown. The teardown here is held after the archive by a
+// final record write that fails until the test lets it through.
+func TestAttachDoesNotWaitForTeardownWhenNoArtifacts(t *testing.T) {
+	skipIfRoot(t)
+	s := newSSHRig(t)
+	s.r.artifactsWait = time.Minute
+	runs := filepath.Join(s.cfg.StateDir, "runs")
+	t.Cleanup(func() { os.Chmod(runs, 0o755) })
+	archived := make(chan struct{})
+	s.backend.mu.Lock()
+	s.backend.onArtifacts = func(_ context.Context, r warden.ArtifactsRequest) error {
+		if !r.Discard {
+			if err := os.Chmod(runs, 0o555); err != nil {
+				t.Error(err)
+			}
+			close(archived)
+		}
+		return nil
+	}
+	s.backend.mu.Unlock()
+	id := s.submitArtifactsRun(s.clientKey, nil)
+	select {
+	case <-archived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the run's artifacts were never asked for")
+	}
+	type result struct {
+		out    string
+		status int
+	}
+	done := make(chan result, 1)
+	go func() {
+		out, _, status := s.run("attach "+id, "")
+		done <- result{out, status}
+	}()
+	select {
+	case r := <-done:
+		got := fields(t, lastLine(r.out))
+		if r.status != 0 || got["artifacts"] != nil || got["artifacts_pending"] != nil {
+			t.Errorf("attach: status %d final line %s, want no artifacts and none pending", r.status, lastLine(r.out))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("attach waited for the teardown of a run that left no artifacts")
+	}
+	if header, _ := s.fetch(s.client, id); header != `{"available":false}` {
+		t.Errorf("fetch while the teardown is pending: %s, want none and none pending", header)
+	}
+	if err := os.Chmod(runs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.waitFor(id, tornDown); rec.Artifacts != nil {
+		t.Errorf("artifacts %+v, want none", rec.Artifacts)
+	}
+}
+
 // Once a Stop fails, attach stops waiting for the artifacts and keeps only
 // the pads' shorter wait.
 func TestTeardownWaitDropsArtifactsWhenStopFails(t *testing.T) {

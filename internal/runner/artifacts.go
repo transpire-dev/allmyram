@@ -152,6 +152,7 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		// No job ran, so it wrote nothing. A Create the runner abandoned
 		// may still have made a VM's directory, which a Discard removes.
 		e.artifactsDone = true
+		r.noArtifacts.Store(e.runID, struct{}{})
 		if !e.native {
 			r.discardArtifacts(e.runID, false)
 		}
@@ -207,6 +208,9 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		var werr *warden.Error
 		if err == nil || errors.As(err, &werr) || !stopping() {
 			e.artifactsDone, e.artifacts = true, r.artifactsResult(e, rec, resp, err)
+			if e.artifacts == nil {
+				r.noArtifacts.Store(e.runID, struct{}{})
+			}
 			r.recordArtifacts(e.runID, e.artifacts)
 			r.dropIfRevoked(e.runID, rec.ClientKeyID)
 			return nil

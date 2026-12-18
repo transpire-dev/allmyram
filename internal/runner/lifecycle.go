@@ -90,6 +90,11 @@ type Runner struct {
 	// stopFailed holds the IDs of runs whose last Stop failed, so attach
 	// does not wait for an archive that comes only after a Stop that works.
 	stopFailed sync.Map
+	// noArtifacts holds the IDs of runs whose ending has found they left
+	// no artifacts, until their teardown is done. None is recorded as
+	// nothing, so without it attach would wait for the whole teardown to
+	// learn there is nothing to wait for.
+	noArtifacts sync.Map
 
 	egressReady atomic.Bool
 
@@ -1270,6 +1275,8 @@ func (r *Runner) endStep(e *ending) error {
 	}
 	if err := r.recordFinalEnd(e.runID, e.o, e.pads, e.artifacts, e.stopSaid != nil && *e.stopSaid); err != nil {
 		errs = append(errs, fmt.Errorf("record run end: %w", err))
+	} else {
+		r.noArtifacts.Delete(e.runID) // the record says the teardown is done
 	}
 	return errors.Join(errs...)
 }
