@@ -63,8 +63,9 @@ what they know without it.
   `.gitignore` that ignores everything in it, and each run's snapshot
   leaves out the artifacts directory that run uses, tracked files included.
   If you fetch into a directory of your own inside the repo, use the same
-  one each time or have git ignore it, or a later run that uses another
-  sends those files with its snapshot; `run` refuses an
+  one each time, or have git ignore it and never add its files; otherwise a
+  later run that uses another directory sends them with its snapshot. `run`
+  refuses an
   `--artifacts-dir` that is the repo's top level or holds it.
   **`allmyram artifacts RUN`** fetches them later, until they expire, from
   the runner the ledger records for the run or the one `--runner` names.
@@ -116,15 +117,16 @@ what they know without it.
 ### Native macOS jobs
 
 - **`allmyram run --runner NAME --target macos -- COMMAND`** runs a command
-  on the Mac runner NAME, at the root of the snapshot in a fresh macOS VM, which is deleted when the run ends.
+  on the Mac runner NAME, at the root of the snapshot in a fresh macOS VM,
+  which is deleted when the run ends.
   It needs an Apple-silicon Mac runner set up for it, with Tart and a base
   VM you choose, such as one with Xcode. Linux stays the default target.
 - **The guest is offline.** It has no network, host mount, clipboard or
   signing identity, so the base must hold every tool and dependency the job
   needs. It has 4 virtual CPUs and 6 GiB of memory.
 - **`allmyram install --tart PATH`** turns native jobs on for a Mac runner,
-  and `--tart=` turns them off on one that also runs Linux jobs. The runner keeps its VMs in a Tart home of
-  its own, apart from yours.
+  and `--tart=` turns them off on one that also runs Linux jobs. The runner
+  keeps its VMs in a Tart home of its own, apart from yours.
 - **`allmyram install --macos-only`** sets up a Mac runner for native jobs
   alone, with no Lima and no Linux image.
 - [Native macOS jobs](docs/reference/mac-runner.md#native-macos-jobs) has
