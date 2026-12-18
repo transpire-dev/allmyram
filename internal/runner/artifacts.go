@@ -142,14 +142,17 @@ var errArtifactsShutdown = errors.New("the runner is shutting down; what became 
 // keepArtifacts asks the backend to archive the run's artifacts and
 // stores the result in e, and on the record at once: from the moment the
 // archive is in the store, a restart must find it recorded, as a second
-// call would find nothing left to archive. It returns an error only when
-// the runner is shutting down, so the ending is retried at the next start.
-// What that start finds depends on the backend: on a Linux host the run's
-// directory stays in staging and is archived then; on a Lima runner the
-// VM's warden removes it as the cut-off call ends and the VM stops with
-// the runner, so the next start records them lost with the sandbox. A
-// native run's guest goes at the Stop that follows, so for one the
-// shutdown records them lost at once.
+// call would find nothing left to archive.
+//
+// A non-native run's ending is retried when its record could not be read
+// for a reason that may pass, and, with errArtifactsShutdown, at the next
+// start when the runner is shutting down. What that start finds depends on
+// the backend: on a Linux host the run's directory stays in staging and is
+// archived then; on a Lima runner the VM stops with the runner, so the
+// next start records them lost with the sandbox, and a directory left on
+// the VM's disk goes at its warden's next start. A native run's guest goes
+// at the Stop that follows, so for one the shutdown records them lost at
+// once.
 func (r *Runner) keepArtifacts(e *ending) error {
 	if e.unstarted {
 		// No job ran, so it wrote nothing. A Create the runner abandoned
