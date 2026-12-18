@@ -178,8 +178,11 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 	if !ownsRun(rec, s) {
 		return enc.Encode(ArtifactsHeader{})
 	}
+	// A record read as the run's ending settles its artifacts may be read
+	// again (see artifactsToCome): every answer below is from that one.
+	rec, toCome := r.artifactsToCome(rec)
 	if !rec.Artifacts.Available() {
-		return enc.Encode(r.artifactsHeader(rec))
+		return enc.Encode(artifactsHeader(rec, toCome))
 	}
 	// One past its expiry that the sweep has yet to reach is not served.
 	if now := time.Now(); !now.Before(rec.Artifacts.Expires) {
@@ -189,11 +192,11 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 		if rec, err = r.getRun(rec.RunID); err != nil {
 			return err
 		}
-		return enc.Encode(r.artifactsHeader(rec))
+		return enc.Encode(artifactsHeader(rec, false))
 	}
 	f, err := os.Open(r.artifactPath(rec.RunID))
 	if errors.Is(err, fs.ErrNotExist) {
-		return enc.Encode(r.artifactsHeader(r.artifactsMissing(rec.RunID)))
+		return enc.Encode(artifactsHeader(r.artifactsMissing(rec.RunID), false))
 	}
 	var fi os.FileInfo
 	if err == nil {
@@ -220,16 +223,16 @@ func (r *Runner) cmdArtifacts(ctx context.Context, s sshsrv.Session) error {
 }
 
 // artifactsHeader is the header of a fetch of a run whose archive is not
-// available: why, or that it is still to come.
-func (r *Runner) artifactsHeader(rec Record) ArtifactsHeader {
+// available: why, or, when it records nothing yet, whether it is still to
+// come, as artifactsToCome said of the same record.
+func artifactsHeader(rec Record, toCome bool) ArtifactsHeader {
 	if a := rec.Artifacts; a != nil {
 		if a.Gone != "" {
 			return ArtifactsHeader{Gone: a.Gone, GoneAt: a.GoneAt}
 		}
 		return ArtifactsHeader{NotKept: a.NotKept, Skipped: a.Skipped}
 	}
-	_, pending := r.artifactsToCome(rec)
-	return ArtifactsHeader{Pending: pending}
+	return ArtifactsHeader{Pending: toCome}
 }
 
 // artifactsMissing records that the run's archive, which its record says is
@@ -351,44 +354,41 @@ func publishesPads(rec Record) bool {
 // only once its Stop has worked, so once a Stop has failed its artifacts
 // are not waited for.
 func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner bool) (Record, error) {
-	// archiveState looks once at whether the run's artifacts are still to
-	// come and whether the session waits for them.
-	archiveState := func(rec Record) (toCome, awaits bool) {
-		_, toCome = r.artifactsToCome(rec)
-		_, stopFailed := r.stopFailed.Load(rec.RunID)
-		return toCome, owner && toCome && !stopFailed
-	}
-	awaited := func(rec Record) bool {
-		if !rec.TeardownPending {
-			return false
-		}
-		_, awaits := archiveState(rec)
-		return publishesPads(rec) || awaits
-	}
-	if active(rec.State) || !awaited(rec) {
+	if active(rec.State) {
 		return rec, nil
 	}
 	// What is awaited can shrink (a Stop fails), so the deadline is
-	// worked out again on each look. Artifacts settled while waiting for
-	// them (on any look), whether recorded or found to be none, keep
-	// their deadline for the pads published after them.
+	// worked out again on each look, from one look at the artifacts.
+	// Artifacts settled while waiting for them (on any look), whether
+	// recorded or found to be none, keep their deadline for the pads
+	// published after them.
 	start := time.Now()
 	awaitedArchive := false
-	waitFor := func(rec Record) time.Duration {
+	tick := time.NewTicker(r.poll)
+	defer tick.Stop()
+	for {
+		if !rec.TeardownPending {
+			return rec, nil
+		}
+		var toCome bool
+		rec, toCome = r.artifactsToCome(rec)
+		_, stopFailed := r.stopFailed.Load(rec.RunID)
+		archive := owner && toCome && !stopFailed
+		pads := rec.TeardownPending && publishesPads(rec)
+		if !pads && !archive {
+			return rec, nil
+		}
+		awaitedArchive = awaitedArchive || archive
 		var wait time.Duration
-		if publishesPads(rec) {
+		if pads {
 			wait = r.padResultWait
 		}
-		toCome, archive := archiveState(rec)
-		awaitedArchive = awaitedArchive || archive
 		if archive || (awaitedArchive && !toCome) {
 			wait = max(wait, r.artifactsWait)
 		}
-		return wait
-	}
-	tick := time.NewTicker(r.poll)
-	defer tick.Stop()
-	for awaited(rec) && time.Since(start) < waitFor(rec) {
+		if time.Since(start) >= wait {
+			return rec, nil
+		}
 		select {
 		case <-ctx.Done():
 			return rec, ctx.Err()
@@ -399,7 +399,6 @@ func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner b
 			return rec, err
 		}
 	}
-	return rec, nil
 }
 
 // cmdAttach streams a run's output from the given offsets, following it until
