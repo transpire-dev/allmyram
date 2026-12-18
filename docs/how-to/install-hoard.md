@@ -6,6 +6,9 @@ signed, notarized zip. It also carries its own copy of `allmyram`, so it
 runs with nothing else installed, and it can put that copy on your `PATH`
 for Terminal.
 
+![Hoard's window on the Runs tab: eight runs, with a failed go test selected and its details and output beside the list](../images/hoard/runs-light.png#only-light)
+![Hoard's window on the Runs tab: eight runs, with a failed go test selected and its details and output beside the list](../images/hoard/runs-dark.png#only-dark)
+
 You need an Apple-silicon Mac with macOS 15 or later. Hoard shows what the
 laptop's `allmyram serve` shows, so it has runs to show once the laptop is
 [set up](set-up-the-laptop.md) with `allmyram init`. You can install Hoard
@@ -29,7 +32,17 @@ set-up.
    launch, and Hoard refuses to install the command-line tool below from
    it; move Hoard to Applications and open it from there.
 
-3. Open Hoard. A menu bar item appears, and the window opens.
+3. Open Hoard. A menu bar item appears, and the window opens. The menu shows
+   the runners and what is running now:
+
+    ![Hoard's menu: all well, three runners, and three runs under way](../images/hoard/menu-light.png#only-light){ width="441" }
+    ![Hoard's menu: all well, three runners, and three runs under way](../images/hoard/menu-dark.png#only-dark){ width="441" }
+
+    The window's Hoard tab says more about each runner, the sink and the
+    laptop's keys:
+
+    ![Hoard's window on the Hoard tab: runners, sink, and this laptop's day key and certificate](../images/hoard/hoard-light.png#only-light)
+    ![Hoard's window on the Hoard tab: runners, sink, and this laptop's day key and certificate](../images/hoard/hoard-dark.png#only-dark)
 
 ## Install the command-line tool
 
@@ -39,6 +52,9 @@ Settings. To use `allmyram` in Terminal as well:
 1. Open Settings, and find the Command-Line Tool section. It says what is
    at `~/.local/bin/allmyram` now, for instance that the command is not
    installed.
+
+    ![Hoard's Settings: using the allmyram inside Hoard, and the Install Command-Line Tool button](../images/hoard/settings-light.png#only-light){ width="540" }
+    ![Hoard's Settings: using the allmyram inside Hoard, and the Install Command-Line Tool button](../images/hoard/settings-dark.png#only-dark){ width="540" }
 
 2. Choose Install Command-Line Tool. Hoard makes `~/.local/bin/allmyram` a
    link to the copy inside Hoard, creating the directory if needed. When a

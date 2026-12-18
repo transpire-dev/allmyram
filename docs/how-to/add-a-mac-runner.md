@@ -429,8 +429,10 @@ in Xcode.
 
 `just app-screenshots` uses the same runner to take pictures of Hoard,
 light and dark, on the guest's screen, and fetches them to
-`build/app-screenshots/`, in a directory for each run. They show a made-up hoard, the one
-`just app-previews` draws.
+`build/app-screenshots/`, in a directory for each run. They show a made-up
+hoard, the one `just app-previews` draws. The docs' pictures, in
+`docs/images/hoard/`, are copies of them: after changing a view, look over
+a new set and copy it there.
 
 CI runs the same tests with `just app-e2e-local` on GitHub's macOS
 runner, which is itself a VM. That recipe builds and tests in the
