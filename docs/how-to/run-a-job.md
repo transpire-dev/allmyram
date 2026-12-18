@@ -208,44 +208,44 @@ are kept. `allmyram runs` shows what each run kept, in `ARTIFACTS`. The
 
 ### Example: the pictures in these docs
 
-The pictures of Hoard, the Mac app, on this site are artifacts. The job that
-takes them runs the app's UI tests in a throwaway macOS guest, so they take
-over the guest's screen and leave yours alone. At its core it is this script,
-`take-pictures`:
+The pictures of Hoard, the Mac app, on this site are artifacts. In a clone of
+allmyram, with a Mac runner [set up for
+it](add-a-mac-runner.md#run-hoard-ui-tests-in-the-vm), one recipe takes them:
 
 ```sh
-#!/bin/bash
-set -e
-# If the tests fail, hand back Xcode's result bundle instead.
-trap 'cp -R build/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/"' ERR
-
-xcodebuild test -project Hoard.xcodeproj -scheme Hoard \
-  -destination 'platform=macOS,arch=arm64' -derivedDataPath build
-xcrun xcresulttool export attachments --path build/Logs/Test/*.xcresult \
-  --output-path "$ALLMYRAM_ARTIFACTS/pictures"
+just app-screenshots
 ```
 
-Send it to a runner that takes [native macOS
-jobs](../reference/mac-runner.md#native-macos-jobs):
+It builds what the job needs, then submits a [native macOS
+job](../reference/mac-runner.md#native-macos-jobs) with this command, where
+`alpha` is the runner:
 
 ```sh
-allmyram run --runner alpha --target macos --artifacts-dir build/pictures -- \
-  /bin/bash take-pictures
+allmyram run --runner alpha --target macos \
+  --artifacts-dir build/app-screenshots -- \
+  /bin/bash app/macos/UITests/run-ui guest-screenshots
 ```
 
-The pictures the tests attached come back when the run ends:
+In the guest, `run-ui` runs the app's UI tests, which take over the guest's
+screen and leave yours alone. Then it writes each picture the tests took to
+the artifacts directory:
+
+```sh
+sips -s format png "$out/$file" --out "$ALLMYRAM_ARTIFACTS/$name.png"
+```
+
+When the run ends, `allmyram run` fetches them and says where they are:
 
 ```text
-allmyram: run r-b9323f39f291d115's artifacts (10 files, 1.0 MiB) are in build/pictures/r-b9323f39f291d115
+allmyram: run r-b9323f39f291d115's artifacts (10 files, 1.0 MiB) are in /src/allmyram/build/app-screenshots/r-b9323f39f291d115
 ```
 
 ![Hoard's window on the Runs tab, with a failed run selected](../images/hoard/runs-light.png#only-light){ width="1024" height="678" }
 ![Hoard's window on the Runs tab, with a failed run selected](../images/hoard/runs-dark.png#only-dark){ width="1024" height="678" }
 
-When a test fails, the result bundle comes back the same way, and you can
-open it in Xcode to see what was on the guest's screen. In allmyram's own
-repo the recipes are `just app-screenshots` and `just app-e2e`, and the whole
-script is `app/macos/UITests/run-ui`.
+A job can hand back files when it fails, too. If a test fails, `run-ui` copies
+Xcode's result bundle to `$ALLMYRAM_ARTIFACTS` before it exits, and you can
+open the bundle in Xcode to see what went wrong.
 
 ## If a command cannot reach the runner
 
