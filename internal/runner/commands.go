@@ -344,14 +344,16 @@ func (r *Runner) waitForTeardownResults(ctx context.Context, rec Record, owner b
 		return rec, nil
 	}
 	// What is awaited can shrink (a Stop fails), so the deadline is
-	// worked out again on each look.
+	// worked out again on each look. Artifacts that came while waiting
+	// keep their deadline for the pads published after them.
 	start := time.Now()
+	awaitedArchive := awaitsArchive(rec)
 	waitFor := func(rec Record) time.Duration {
 		var wait time.Duration
 		if publishesPads(rec) {
 			wait = r.padResultWait
 		}
-		if awaitsArchive(rec) {
+		if awaitsArchive(rec) || (awaitedArchive && rec.Artifacts != nil) {
 			wait = max(wait, r.artifactsWait)
 		}
 		return wait
