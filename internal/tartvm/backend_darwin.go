@@ -13,9 +13,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"sync"
 	"time"
 
+	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/warden"
 	"allmyram.org/job"
 )
@@ -271,6 +273,11 @@ func (b *Backend) Status(_ context.Context, id string) (warden.StatusResponse, e
 // It runs before Stop, while the guest is up: the guest and its files go
 // at Stop. Discard does nothing for the same reason. A run that is not the
 // current one has no guest left, so its artifacts are gone with it.
+//
+// A cancelled or timed-out job is still running here, so the job's
+// processes are stopped first: nothing then writes to the directory as it
+// is read, and the job ends now, not at the end of the archive. If they
+// can't be, nothing is archived.
 func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	var resp warden.ArtifactsResponse
 	if !runID.MatchString(r.RunID) {
@@ -287,6 +294,17 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 	}
 	if r.Discard {
 		return resp, nil
+	}
+	tenths := strconv.Itoa(int(jobStopGrace / (100 * time.Millisecond)))
+	stop := b.command(ctx, "exec", r.RunID, "/bin/bash", "-ec", stopJobScript, "stopjob", cur.guestDir, tenths)
+	var said guestStderr
+	stop.Stderr, stop.WaitDelay = &said, guestWaitDelay
+	if err := stop.Run(); err != nil {
+		if ctx.Err() != nil {
+			return resp, fmt.Errorf("stop the job: %w", ctx.Err())
+		}
+		slog.Error("could not stop the native job to archive its artifacts", "run_id", r.RunID, "err", err, "guest_said", said.String())
+		return warden.ArtifactsResponse{NotKept: artifacts.NotKeptJobNotStopped}, nil
 	}
 	cmd := b.command(ctx, "exec", r.RunID, "/bin/bash", "-ec", archiveScript, "archive", cur.guestDir)
 	return collect(cmd, r.Recipient, filepath.Join(b.root, "macos-staging", r.RunID+job.ArtifactsArchiveSuffix))

@@ -14,9 +14,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -29,6 +31,7 @@ import (
 	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/crilog"
 	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 func TestGuestWorkspace(t *testing.T) {
@@ -531,4 +534,194 @@ func newLaptopKey(t *testing.T) laptopKey {
 		t.Fatal(err)
 	}
 	return laptopKey{recipient: string(ssh.MarshalAuthorizedKey(sshPub)), identity: id}
+}
+
+// startGuestJob runs runScript on this host as the guest would, with argv
+// as the job, and returns its command, whose Stderr is a *bytes.Buffer,
+// once the job's group is recorded.
+func startGuestJob(t *testing.T, dest string, argv ...string) (*exec.Cmd, int) {
+	t.Helper()
+	cmd := exec.Command("/bin/bash", append([]string{"-ec", runScript, "run", dest}, argv...)...)
+	cmd.Stderr = &bytes.Buffer{}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		b, err := os.ReadFile(filepath.Join(dest, "job.pgid"))
+		if err != nil {
+			continue
+		}
+		pgid, err := strconv.Atoi(string(b))
+		if err != nil || pgid <= 1 {
+			t.Fatalf("job.pgid %q: %v", b, err)
+		}
+		// Runs before the run script's cleanup: the job's children hold
+		// its stderr open.
+		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		return cmd, pgid
+	}
+	t.Fatal("the run script never recorded the job's group")
+	return nil, 0
+}
+
+// groupAlive reports whether any process is left in the group.
+func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) == nil }
+
+// TestGuestJobRunsInItsOwnGroup: the run script starts the job in a
+// process group of its own, children included, and records its id.
+func TestGuestJobRunsInItsOwnGroup(t *testing.T) {
+	dest := unpackEmpty(t)
+	_, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & sleep 30")
+	if pgid <= 1 || pgid == syscall.Getpgrp() {
+		t.Fatalf("job group %d, want one of its own", pgid)
+	}
+	if got, err := syscall.Getpgid(pgid); err != nil || got != pgid {
+		t.Fatalf("the job's leader is in group %d (%v), want %d", got, err, pgid)
+	}
+}
+
+// TestGuestStopJob: stopping the job ends its whole group, the run script
+// records it ended by a signal, and the job's log gets no notice from bash.
+func TestGuestStopJob(t *testing.T) {
+	dest := unpackEmpty(t)
+	run, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & sleep 30")
+	stop := exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "50")
+	if out, err := stop.CombinedOutput(); err != nil {
+		t.Fatalf("stop the job: %v: %s", err, out)
+	}
+	if groupAlive(pgid) {
+		t.Fatal("the job's group is still running")
+	}
+	if err := run.Wait(); err != nil {
+		t.Fatalf("run script: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "status")); err != nil || string(b) != "143" {
+		t.Errorf("status %q %v, want 143", b, err)
+	}
+	if said := run.Stderr.(*bytes.Buffer).String(); said != "" {
+		t.Errorf("the run script wrote to the job's log: %q", said)
+	}
+}
+
+// TestGuestStopJobKillsOneIgnoringTerm: a job that ignores TERM is killed
+// once the grace runs out.
+func TestGuestStopJobKillsOneIgnoringTerm(t *testing.T) {
+	dest := unpackEmpty(t)
+	_, pgid := startGuestJob(t, dest, "sh", "-c", `trap "" TERM; while :; do sleep 0.05; done`)
+	stop := exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3")
+	if out, err := stop.CombinedOutput(); err != nil {
+		t.Fatalf("stop the job: %v: %s", err, out)
+	}
+	if groupAlive(pgid) {
+		t.Fatal("the job's group is still running")
+	}
+}
+
+// TestGuestStopJobWithNoGroup: a job whose group is gone, or that never
+// started, needs no stopping; a group id that is not one is refused.
+func TestGuestStopJobWithNoGroup(t *testing.T) {
+	dest := unpackEmpty(t)
+	stop := func() error {
+		return exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3").Run()
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("no job recorded: %v", err)
+	}
+	run, _ := startGuestJob(t, dest, "true")
+	if err := run.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := stop(); err != nil {
+		t.Fatalf("job already ended: %v", err)
+	}
+	for _, bad := range []string{"1", "0", "-1", "x", ""} {
+		if err := os.WriteFile(filepath.Join(dest, "job.pgid"), []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := stop(); err == nil {
+			t.Errorf("group %q accepted", bad)
+		}
+	}
+}
+
+// fakeTart stands in for tart: it records each guest command's name and
+// runs it on this host, failing the one named in FAKE_TART_FAIL.
+func fakeTart(t *testing.T, fail string) (tart, log string) {
+	t.Helper()
+	dir := t.TempDir()
+	tart, log = filepath.Join(dir, "tart"), filepath.Join(dir, "calls")
+	script := `#!/bin/bash
+[ "$1" = exec ] || exit 64
+echo "$6" >> "$FAKE_TART_LOG"
+[ "$6" = "$FAKE_TART_FAIL" ] && exit 1
+shift 2
+exec "$@"
+`
+	if err := os.WriteFile(tart, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_TART_LOG", log)
+	t.Setenv("FAKE_TART_FAIL", fail)
+	return tart, log
+}
+
+// nativeBackend is a Backend whose current run's guest directory is dest.
+func nativeBackend(t *testing.T, tart, dest string) *Backend {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "macos-staging"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return &Backend{tart: tart, root: root, current: &run{id: "r-0123456789abcdef", guestDir: dest}}
+}
+
+// TestArtifactsStopsTheJobFirst: a native archive first stops the job's
+// processes, so nothing writes while it is read; Stop deletes the guest
+// after.
+func TestArtifactsStopsTheJobFirst(t *testing.T) {
+	tart, calls := fakeTart(t, "")
+	dest := unpackEmpty(t)
+	_, pgid := startGuestJob(t, dest, "sh", "-c", `echo kept > "$ALLMYRAM_ARTIFACTS/out"; sleep 30`)
+	b := nativeBackend(t, tart, dest)
+	key := newLaptopKey(t)
+	resp, err := b.Artifacts(t.Context(), warden.ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: key.recipient})
+	if err != nil || resp.Files != 1 {
+		t.Fatalf("Artifacts = %+v, %v", resp, err)
+	}
+	if groupAlive(pgid) {
+		t.Error("the job was still running after its archive")
+	}
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "stopjob\narchive\n" {
+		t.Errorf("guest commands %q (%v), want the job stopped, then the archive", got, err)
+	}
+}
+
+// TestArtifactsJobNotStopped: when the job can't be stopped, nothing is
+// archived, and the run records why in words of its own.
+func TestArtifactsJobNotStopped(t *testing.T) {
+	tart, calls := fakeTart(t, "stopjob")
+	dest := unpackEmpty(t)
+	if err := os.WriteFile(filepath.Join(dest, "artifacts", "out"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := nativeBackend(t, tart, dest)
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	resp, err := b.Artifacts(t.Context(), warden.ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: newLaptopKey(t).recipient})
+	if err != nil || resp != (warden.ArtifactsResponse{NotKept: artifacts.NotKeptJobNotStopped}) {
+		t.Fatalf("Artifacts = %+v, %v", resp, err)
+	}
+	if got := logs.String(); strings.Count(got, "could not stop the native job") != 1 || !strings.Contains(got, "r-0123456789abcdef") {
+		t.Errorf("log:\n%s", got)
+	}
+	if got, _ := os.ReadFile(calls); string(got) != "stopjob\n" {
+		t.Errorf("guest commands %q, want no archive", got)
+	}
+	assertNoFile(t, filepath.Join(b.root, "macos-staging", "r-0123456789abcdef"+job.ArtifactsArchiveSuffix))
 }

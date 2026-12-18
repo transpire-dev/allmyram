@@ -242,10 +242,19 @@ stream as it arrives, so only ciphertext reaches the Mac's disk, in
 `artifacts/`. A file the guest's `tar` cannot
 read, such as one the job made mode 000, is left out and the rest kept;
 however many there are, the run counts one entry skipped for them. If
-the directory has been replaced by a link, nothing is archived. A job
-cancelled or stopped at its time limit is archived as its files stand
-then. Over 1 GiB of file content, or a `tar` stream over 2 GiB and
-1 MiB, nothing is kept.
+the directory has been replaced by a link, nothing is archived. Over
+1 GiB of file content, or a `tar` stream over 2 GiB and 1 MiB, nothing
+is kept.
+
+The command runs in a process group of its own in the guest. When the
+run ends, the runner first stops that group: `TERM`, then `KILL` to what
+is left 5 seconds later. A cancelled job, one stopped at its time limit
+or at the [free-space floor](linux-runner.md#the-free-space-floor), and
+any processes a finished job left behind, end there, so nothing writes
+to the directory while it is archived. A process that left the group (by
+`setsid`, say) runs on until the guest is deleted. If the group can't be
+stopped, nothing is archived and the run records "the job could not be
+stopped, so its artifacts were not archived".
 
 Only the command and optional `--time-limit` describe the native workload.
 The time limit starts after VM preparation. The base must contain all

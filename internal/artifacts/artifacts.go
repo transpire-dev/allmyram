@@ -27,6 +27,11 @@ const MaxPlaintextBytes int64 = 1 << 30
 // NotKeptTooLarge is what a run records when its artifacts passed the limit.
 const NotKeptTooLarge = "artifacts over 1 GiB, not kept"
 
+// NotKeptJobNotStopped is what a native run records when its job's
+// processes could not be stopped before archiving: an archive of files
+// still being written is not taken.
+const NotKeptJobNotStopped = "the job could not be stopped, so its artifacts were not archived"
+
 // ErrTooLarge means the run's content passed MaxPlaintextBytes.
 var ErrTooLarge = errors.New("artifacts: over 1 GiB")
 

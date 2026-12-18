@@ -32,16 +32,52 @@ cd "$1/work"
 // Tart also exits 1 when the guest disappears. Keep the job's exit code
 // separate from the transport, including when the job exits 1 itself.
 // Only positional parameters carry user input.
+//
+// The job runs in a process group of its own (set -m gives each
+// background job one, led by $!), whose id goes in job.pgid, so that
+// stopJobScript can end it and its children before the artifacts are
+// archived. wait's stderr is hidden: with job control on, bash reports a
+// job ended by a signal there, and it would read as the job's own output.
 const runScript = `
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 dir=$1
 shift
 export ALLMYRAM_ARTIFACTS="$dir/artifacts"
 cd "$dir/work"
+set -m
+(exec -- "$@") </dev/null &
+job=$!
+set +m
+printf '%d' "$job" > "$dir/job.pgid"
 status=0
-(exec -- "$@") </dev/null || status=$?
+wait "$job" 2>/dev/null || status=$?
 printf '%d' "$status" > "$dir/status"
 `
+
+// stopJobScript ends the job's process group: TERM, then, after $2 tenths
+// of a second, KILL. A job not yet recorded, or whose group is gone, needs
+// nothing. The job can rewrite job.pgid, so only a group id other than 0
+// and 1 is used (kill -- -1 signals every process the user may).
+const stopJobScript = `
+pgid=$(/bin/cat "$1/job.pgid" 2>/dev/null) || exit 0
+[[ $pgid =~ ^[0-9]+$ ]] && [ "$pgid" -gt 1 ] || { echo "job.pgid holds no process group" >&2; exit 1; }
+kill -TERM -- "-$pgid" 2>/dev/null || exit 0
+for ((i = 0; i < $2; i++)); do
+  /bin/sleep 0.1
+  kill -0 -- "-$pgid" 2>/dev/null || exit 0
+done
+kill -KILL -- "-$pgid" 2>/dev/null || exit 0
+for ((i = 0; i < 50; i++)); do
+  kill -0 -- "-$pgid" 2>/dev/null || exit 0
+  /bin/sleep 0.1
+done
+echo "the job's processes did not end" >&2
+exit 1
+`
+
+// jobStopGrace is how long a job has to end after TERM before it is
+// killed, when it is stopped for its artifacts to be archived.
+const jobStopGrace = 5 * time.Second
 
 // archiveScript streams the guest's artifacts directory as a tar. A link
 // in the directory's place is refused, as the Linux warden refuses one:
