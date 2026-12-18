@@ -801,3 +801,31 @@ func TestArtifactsStopOutlivesItsDeadline(t *testing.T) {
 		t.Errorf("cancelled: %v, want the call interrupted", err)
 	}
 }
+
+// TestGuestStopJobThatRemovedItsClaim: a job that removed the started
+// directory is still stopped by its recorded group.
+func TestGuestStopJobThatRemovedItsClaim(t *testing.T) {
+	dest := unpackEmpty(t)
+	_, pgid := startGuestJob(t, dest, "sh", "-c", `rmdir ../started; touch ready; sleep 30`)
+	if err := stopGuestJob(t, dest); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if groupAlive(pgid) {
+		t.Fatal("the job's group is still running")
+	}
+}
+
+// TestGuestStopJobMidUnpack: a stop that comes after the run's directory
+// is made, but before its artifacts directory, leaves one for the archive.
+func TestGuestStopJobMidUnpack(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "guest")
+	if err := os.Mkdir(dest, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := stopGuestJob(t, dest); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if info, err := os.Stat(filepath.Join(dest, "artifacts")); err != nil || !info.IsDir() {
+		t.Errorf("no artifacts directory for the archive: %v", err)
+	}
+}

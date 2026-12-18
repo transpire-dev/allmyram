@@ -63,15 +63,20 @@ printf '%d' "$status" > "$dir/status"
 // of a second, KILL. A job whose group is gone needs nothing. One not yet
 // started never will be: making the run's directory keeps the workspace
 // from being unpacked (unpackScript's mkdir fails), and making started
-// keeps runScript from starting the job; an empty artifacts directory is
-// left for the archive. A job that has started has its group recorded
-// moments later. The job can rewrite job.pgid, so only a group id other
+// keeps runScript from starting the job (a group already recorded is
+// stopped all the same: the job may have removed started); either way an
+// artifacts directory is left for the archive, which unpackScript may not
+// have made yet. A job that has started has its group recorded moments
+// later. The job can rewrite job.pgid, so only a group id other
 // than 0 and 1 is used (kill -- -1 signals every process the user may);
 // one it removed means a job that can't be stopped.
 const stopJobScript = `
 umask 077
 if /bin/mkdir "$1" 2>/dev/null; then /bin/mkdir "$1/artifacts" "$1/started"; exit 0; fi
-/bin/mkdir "$1/started" 2>/dev/null && exit 0
+if /bin/mkdir "$1/started" 2>/dev/null && [ ! -e "$1/job.pgid" ]; then
+  /bin/mkdir -p "$1/artifacts"
+  exit 0
+fi
 for ((i = 0; i < 50; i++)); do
   [ -e "$1/job.pgid" ] && break
   /bin/sleep 0.1
