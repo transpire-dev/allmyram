@@ -11,8 +11,9 @@ number means anything else.
 
 No message between machines changed in a way an older node cannot read.
 Upgrade runners and the sink first, then the laptop. A laptop on this
-version works with an older runner or sink, and says so when one is too old
-for what you asked.
+version still runs Linux jobs on an older runner, which keeps no artifacts
+and refuses native macOS jobs. With an older sink, `runs` and `hoard` show
+what they know without it.
 
 ### Before you upgrade
 
@@ -55,13 +56,15 @@ for what you asked.
 
 - **`run` and `attach` bring a job's artifacts back**: when the run ends
   they fetch, decrypt and unpack the files the job left in
-  `$ALLMYRAM_ARTIFACTS` into `./allmyram-artifacts/RUN`, or
-  `--artifacts-dir DIR/RUN`, and say where, without changing the exit
+  `$ALLMYRAM_ARTIFACTS` into `./allmyram-artifacts/RUN`, or `DIR/RUN`
+  with `--artifacts-dir DIR`, and say where, without changing the exit
   status. An existing `RUN` directory is never overwritten, and a fetch
   that fails leaves nothing there. A directory the client makes gets a
   `.gitignore` that ignores everything in it, and each run's snapshot
-  leaves the artifacts directory out, tracked files included, so fetched
-  files never travel with the next job; `run` refuses an
+  leaves out the artifacts directory that run uses, tracked files included.
+  If you fetch into a directory of your own inside the repo, use the same
+  one each time or have git ignore it, or a later run that uses another
+  sends those files with its snapshot; `run` refuses an
   `--artifacts-dir` that is the repo's top level or holds it.
   **`allmyram artifacts RUN`** fetches them later, until they expire, from
   the runner the ledger records for the run or the one `--runner` names.
@@ -112,15 +115,15 @@ for what you asked.
 
 ### Native macOS jobs
 
-- **`allmyram run --target macos -- COMMAND`** runs a command at the root
-  of the snapshot in a fresh macOS VM, which is deleted when the run ends.
+- **`allmyram run --runner NAME --target macos -- COMMAND`** runs a command
+  on the Mac runner NAME, at the root of the snapshot in a fresh macOS VM, which is deleted when the run ends.
   It needs an Apple-silicon Mac runner set up for it, with Tart and a base
   VM you choose, such as one with Xcode. Linux stays the default target.
 - **The guest is offline.** It has no network, host mount, clipboard or
   signing identity, so the base must hold every tool and dependency the job
   needs. It has 4 virtual CPUs and 6 GiB of memory.
 - **`allmyram install --tart PATH`** turns native jobs on for a Mac runner,
-  and `--tart=` turns them off. The runner keeps its VMs in a Tart home of
+  and `--tart=` turns them off on one that also runs Linux jobs. The runner keeps its VMs in a Tart home of
   its own, apart from yours.
 - **`allmyram install --macos-only`** sets up a Mac runner for native jobs
   alone, with no Lima and no Linux image.
