@@ -124,8 +124,11 @@ func Take(ctx context.Context, repoDir, message string, leaveOut ...string) (str
 	}
 	env := []string{"GIT_INDEX_FILE=" + tempIndex}
 	// A left-out path is excluded from what add stages, and what the index
-	// already holds under it (files the user tracks there) is taken out.
-	// Its pathspecs are literal, so a name like "a*" is that name alone,
+	// already holds under it (files the user tracks there) is taken out:
+	// with -f, even a file staged and then changed again, and with
+	// --sparse, even outside a sparse checkout's cone. This index is the
+	// throwaway one, so nothing the user staged is lost. The pathspecs are
+	// literal, so a name like "a*" is that name alone,
 	// and from the top level, which repoDir may be below.
 	add := []string{"add", "--all", "--"}
 	for _, rel := range leftOut {
@@ -135,7 +138,7 @@ func Take(ctx context.Context, repoDir, message string, leaveOut ...string) (str
 		return "", err
 	}
 	if len(leftOut) > 0 {
-		rm := []string{"rm", "--cached", "-r", "-q", "--ignore-unmatch", "--"}
+		rm := []string{"rm", "--cached", "-r", "-q", "-f", "--sparse", "--ignore-unmatch", "--"}
 		for _, rel := range leftOut {
 			rm = append(rm, ":(top,literal)"+rel)
 		}
@@ -162,10 +165,13 @@ var ErrHoldsTree = errors.New("it is the working tree's top level, or holds it")
 
 // TreePath places path in the working tree that repoDir is in, and returns
 // it from the top level, slash-separated; "" when it is outside the tree,
-// and ErrHoldsTree when it is the top level or holds it. Both are compared
-// after resolving symlinks (macOS's /tmp is /private/tmp); a path that does
-// not exist yet is placed by its nearest parent that does. A relative path
-// is from the current directory.
+// and ErrHoldsTree when it is the top level or holds it. It goes where the
+// filesystem goes: symlinks are followed before the ".." after them, and
+// the tree is known by the directory's identity, so another spelling of it
+// on a case-insensitive volume, or a path through a symlink (macOS's /tmp
+// is /private/tmp), is the tree too. A path that does not exist yet is
+// placed by its nearest parent that does. A relative path is from the
+// current directory.
 func TreePath(ctx context.Context, repoDir, path string) (string, error) {
 	top, err := TopLevel(ctx, repoDir)
 	if err != nil {
@@ -174,45 +180,86 @@ func TreePath(ctx context.Context, repoDir, path string) (string, error) {
 	if top, err = filepath.EvalSymlinks(top); err != nil {
 		return "", err
 	}
-	abs, err := filepath.Abs(path)
+	topInfo, err := os.Stat(top)
 	if err != nil {
 		return "", err
 	}
-	p, err := resolveExisting(abs)
-	if err != nil {
-		return "", err
-	}
-	if rel, err := filepath.Rel(p, top); err == nil && (rel == "." || filepath.IsLocal(rel)) {
-		return "", ErrHoldsTree
-	}
-	rel, err := filepath.Rel(top, p)
-	if err != nil || !filepath.IsLocal(rel) {
-		return "", nil
-	}
-	return filepath.ToSlash(rel), nil
-}
-
-// resolveExisting resolves the symlinks in the absolute, clean path p, as
-// far as p exists: the rest is joined on as it is.
-func resolveExisting(p string) (string, error) {
-	rest := ""
-	for {
-		real, err := filepath.EvalSymlinks(p)
-		if err == nil {
-			return filepath.Join(real, rest), nil
-		}
-		parent := filepath.Dir(p)
-		if !errors.Is(err, os.ErrNotExist) || parent == p {
+	if !filepath.IsAbs(path) {
+		// Joined by hand: filepath.Abs would clean "link/.." away before
+		// the link is followed.
+		wd, err := os.Getwd()
+		if err != nil {
 			return "", err
 		}
-		rest = filepath.Join(filepath.Base(p), rest)
+		path = wd + string(filepath.Separator) + path
+	}
+	real, rest, err := resolveExisting(path)
+	if err != nil {
+		return "", err
+	}
+	// Inside the tree: the tree is real or one of its parents.
+	for dir := real; ; dir = filepath.Dir(dir) {
+		if fi, err := os.Stat(dir); err == nil && os.SameFile(fi, topInfo) {
+			rel, err := filepath.Rel(dir, filepath.Join(real, rest))
+			switch {
+			case err != nil || !filepath.IsLocal(rel) && rel != ".":
+				return "", nil
+			case rel == ".":
+				return "", ErrHoldsTree
+			}
+			return filepath.ToSlash(rel), nil
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	// Holding the tree: path, all of which exists, is one of the tree's
+	// parents.
+	if rest == "" {
+		realInfo, err := os.Stat(real)
+		if err != nil {
+			return "", err
+		}
+		for dir := top; ; dir = filepath.Dir(dir) {
+			if fi, err := os.Stat(dir); err == nil && os.SameFile(fi, realInfo) {
+				return "", ErrHoldsTree
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
+	}
+	return "", nil
+}
+
+// resolveExisting splits the absolute path p into real, its longest part
+// that exists with its symlinks resolved, and rest, the part after that,
+// which does not exist yet, cleaned.
+func resolveExisting(p string) (real, rest string, err error) {
+	for {
+		r, err := filepath.EvalSymlinks(p)
+		if err == nil {
+			return r, rest, nil
+		}
+		// Cut by hand: filepath.Dir would clean "link/.." away.
+		i := strings.LastIndexByte(p, filepath.Separator)
+		parent := p[:i]
+		if parent == "" {
+			parent = string(filepath.Separator)
+		}
+		if !errors.Is(err, os.ErrNotExist) || parent == p {
+			return "", "", err
+		}
+		rest = filepath.Join(p[i+1:], rest)
 		p = parent
 	}
 }
 
 // TopLevel returns the top level of the working tree that dir is in.
 func TopLevel(ctx context.Context, dir string) (string, error) {
-	return gitLine(ctx, dir, nil, "rev-parse", "--show-toplevel")
+	out, err := git(ctx, dir, nil, nil, "rev-parse", "--show-toplevel")
+	// Only the newline is git's: a directory's name may end in a space.
+	return strings.TrimSuffix(string(out), "\n"), err
 }
 
 // OriginURL returns remote.origin.url without the parts that can hold
