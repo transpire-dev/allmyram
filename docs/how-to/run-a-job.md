@@ -13,7 +13,8 @@ allmyram run --runner smaug --image docker.io/library/golang:1.27 -- go test ./.
 ```
 
 The job runs against your working tree as it is now: tracked changes, plus
-untracked files that `.gitignore` doesn't exclude. Output streams back to your terminal, and
+untracked files that `.gitignore` doesn't exclude. The directory a job's
+artifacts are fetched to (below) is left out. Output streams back to your terminal, and
 `allmyram run` exits with the job's exit status.
 
 - If the job needs more than 4 CPUs or 4 GiB, add `--cpus` and `--memory`.
@@ -179,6 +180,31 @@ To check a run without following it:
 ```sh
 allmyram status --runner smaug r-0dc462353afcf868
 ```
+
+## Get files back from a job
+
+A job that has files to hand back, such as screenshots or test reports,
+writes them into the directory `$ALLMYRAM_ARTIFACTS` names:
+
+```sh
+allmyram run --runner alpha --image docker.io/library/golang:1.27 -- \
+  sh -c 'go test -json ./... > "$ALLMYRAM_ARTIFACTS/tests.json"'
+```
+
+When the run ends, `run` fetches them into
+`./allmyram-artifacts/RUN` and says so; add `--artifacts-dir DIR` to put
+them in `DIR/RUN` instead. `attach` does the same. If the fetch was
+interrupted or failed, `run` prints the command that fetches them later,
+such as:
+
+```sh
+allmyram artifacts r-0dc462353afcf868
+```
+
+Only this laptop can fetch them, and the runner keeps them for 24 times
+the run's duration (at least an hour, at most a week). Over 1 GiB, none
+are kept. `allmyram runs` shows what each run kept, in `ARTIFACTS`. The
+[reference](../reference/cli.md#allmyram-artifacts) has the details.
 
 ## If a command cannot reach the runner
 

@@ -99,9 +99,11 @@ type fakeBackend struct {
 	// artifacts, if set, is what every run's job writes to its artifacts
 	// directory: Artifacts archives it to the run's client key, as the warden
 	// does, into stagingRoot. artifactsNotKept, if set, is the warden keeping
-	// none. onArtifacts, if set, runs first, as an archive that takes time.
+	// none. artifactsSkipped is how many entries the archive leaves out.
+	// onArtifacts, if set, runs first, as an archive that takes time.
 	artifacts        map[string]string
 	artifactsNotKept string
+	artifactsSkipped int
 	onArtifacts      func(ctx context.Context) error
 	stagingRoot      string
 }
@@ -149,7 +151,7 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 
 func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	f.mu.Lock()
-	files, notKept, hook, root := maps.Clone(f.artifacts), f.artifactsNotKept, f.onArtifacts, f.stagingRoot
+	files, notKept, skipped, hook, root := maps.Clone(f.artifacts), f.artifactsNotKept, f.artifactsSkipped, f.onArtifacts, f.stagingRoot
 	f.mu.Unlock()
 	if r.Discard {
 		return warden.ArtifactsResponse{}, nil
@@ -178,6 +180,9 @@ func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) 
 		if err := w.File(name, 0o644, int64(len(files[name])), strings.NewReader(files[name])); err != nil {
 			return warden.ArtifactsResponse{}, err
 		}
+	}
+	for range skipped {
+		w.Skip()
 	}
 	sum, err := w.Close()
 	if err != nil {

@@ -32,11 +32,22 @@ const DefaultArtifactsDir = "allmyram-artifacts"
 // "" is DefaultArtifactsDir in the current directory.
 func (c *Client) SetArtifactsDir(dir string) { c.artifactsDir = dir }
 
+// artifactsRoot is the directory fetched artifacts go in.
+func (c *Client) artifactsRoot() string {
+	if c.artifactsDir == "" {
+		return DefaultArtifactsDir
+	}
+	return c.artifactsDir
+}
+
 // Fetched is a fetch that unpacked.
 type Fetched struct {
 	Path  string // the directory the artifacts are in
 	Files int
 	Bytes int64 // their content, summed
+	// Skipped is how many entries the runner left out of the archive:
+	// links, special files, or ones it could not read.
+	Skipped int
 }
 
 // ErrNoArtifacts: the runner holds none for this laptop.
@@ -80,10 +91,7 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 	if !runIDPattern.MatchString(runID) {
 		return Fetched{}, fmt.Errorf("%q is not a run ID", runID)
 	}
-	dir := c.artifactsDir
-	if dir == "" {
-		dir = DefaultArtifactsDir
-	}
+	dir := c.artifactsRoot()
 	dst := filepath.Join(dir, runID)
 	// Checked before fetching as well as by Unpack, so a destination in
 	// the way costs no download.
@@ -127,7 +135,7 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 	if err := os.Rename(filepath.Join(stage, runID), dst); err != nil {
 		return Fetched{}, err
 	}
-	got := Fetched{Path: dst, Files: sum.Files, Bytes: sum.PlaintextBytes}
+	got := Fetched{Path: dst, Files: sum.Files, Bytes: sum.PlaintextBytes, Skipped: sum.Skipped}
 	if _, err := c.call(ctx, "artifacts-done "+runID, nil); err != nil {
 		return got, fmt.Errorf("could not tell runner %q that they were fetched, so it keeps them until they expire: %w", c.name, err)
 	}
@@ -261,6 +269,9 @@ func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Ident
 	case extra > 0:
 		return artifacts.Summary{}, fmt.Errorf("runner %q sent more than the %d bytes of artifacts it announced", c.name, h.Bytes)
 	}
+	// The archive holds none of the entries the runner left out; only its
+	// header counts them.
+	sum.Skipped = h.Skipped
 	return sum, nil
 }
 
@@ -324,4 +335,27 @@ func (f *follower) reportArtifacts(ctx context.Context, final finalLine) {
 	case final.ArtifactsPending:
 		fmt.Fprintf(f.stderr, "allmyram: run %s's artifacts are still being archived; fetch them with: %s\n", f.runID, later())
 	}
+}
+
+// Artifacts fetches a run's artifacts for `allmyram artifacts`, says where
+// they are on stdout, and returns its exit status: 0 when they were
+// fetched, 1 when there are none, they are gone, or the fetch failed.
+func (c *Client) Artifacts(ctx context.Context, runID string, stdout, stderr io.Writer) int {
+	got, err := c.FetchArtifacts(ctx, runID)
+	if got.Path != "" {
+		fmt.Fprintf(stdout, "run %s's artifacts (%d files, %s) are in %s\n", runID, got.Files, FormatBytes(got.Bytes), got.Path)
+		if got.Skipped > 0 {
+			fmt.Fprintf(stderr, "allmyram artifacts: %d entries were left out (links, special files or unreadable)\n", got.Skipped)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram artifacts: warning: %v\n", err)
+		}
+		return 0
+	}
+	if errors.Is(err, ErrNoArtifacts) {
+		fmt.Fprintf(stderr, "allmyram artifacts: runner %q holds no artifacts of run %s for this laptop\n", c.name, runID)
+	} else {
+		fmt.Fprintf(stderr, "allmyram artifacts: could not fetch run %s's artifacts: %v\n", runID, err)
+	}
+	return 1
 }

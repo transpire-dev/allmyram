@@ -647,3 +647,116 @@ func TestFetchedArtifactsAreTheOwnersOnly(t *testing.T) {
 		t.Errorf("%s has mode %v; want 0700", got.Path, perm)
 	}
 }
+
+// submittedSnapshot is the snapshot the rig's last submit sent.
+func (g *rig) submittedSnapshot() string {
+	g.t.Helper()
+	lines, _ := g.readLedger()
+	for i := len(lines) - 1; i >= 0; i-- {
+		if lines[i].Submit != nil {
+			return lines[i].Submit.Snapshot
+		}
+	}
+	g.t.Fatal("no submit in the ledger")
+	return ""
+}
+
+// A run leaves the artifacts directory out of its snapshot, even one the
+// user named, holds no .gitignore and tracks files in.
+func TestRunLeavesTheArtifactsDirOutOfTheSnapshot(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n", "fetched/tracked.txt": "t\n"})
+	if err := os.WriteFile(filepath.Join(dir, "fetched", "untracked.txt"), []byte("u\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(3)
+	c := g.client(runnerName)
+	c.SetArtifactsDir(filepath.Join(dir, "fetched"))
+	var stderr bytes.Buffer
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, &stderr); code != 3 {
+		t.Fatalf("exit %d, stderr %q; want 3", code, stderr.String())
+	}
+	if files := testGit(t, dir, "ls-tree", "-r", "--name-only", g.submittedSnapshot()); files != "a.txt" {
+		t.Errorf("the snapshot holds %q; want only a.txt", files)
+	}
+}
+
+// The default artifacts directory is the current directory's
+// allmyram-artifacts, and is left out when that is in the tree.
+func TestRunLeavesTheDefaultArtifactsDirOut(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n", "sub/b.txt": "b\n", "sub/" + DefaultArtifactsDir + "/tracked.txt": "t\n"})
+	t.Chdir(filepath.Join(dir, "sub"))
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(3)
+	var stderr bytes.Buffer
+	if code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: filepath.Join(dir, "sub"), Job: testJob(), Self: os.Args[0]}, io.Discard, &stderr); code != 3 {
+		t.Fatalf("exit %d, stderr %q; want 3", code, stderr.String())
+	}
+	if files := testGit(t, dir, "ls-tree", "-r", "--name-only", g.submittedSnapshot()); files != "a.txt\nsub/b.txt" {
+		t.Errorf("the snapshot holds %q; want a.txt and sub/b.txt", files)
+	}
+}
+
+// `allmyram artifacts` fetches a run's artifacts later: exit 0 and where
+// they are; then, with the archive fetched, 1 and what became of it.
+func TestArtifactsCommandFetches(t *testing.T) {
+	g := newRig(t)
+	runID := runLeavingArtifacts(t, g)
+	dir := t.TempDir()
+	c := g.client(runnerName)
+	c.SetArtifactsDir(dir)
+	var stdout, stderr bytes.Buffer
+	if code := c.Artifacts(context.Background(), runID, &stdout, &stderr); code != 0 || stderr.Len() != 0 {
+		t.Fatalf("exit %d, stderr %q; want 0 and nothing", code, stderr.String())
+	}
+	dst := filepath.Join(dir, runID)
+	if want := "run " + runID + "'s artifacts (1 files, 6 B) are in " + dst + "\n"; stdout.String() != want {
+		t.Errorf("stdout %q, want %q", stdout.String(), want)
+	}
+	if out := readFile(t, filepath.Join(dst, "out.txt")); out != "hello\n" {
+		t.Errorf("out.txt = %q", out)
+	}
+
+	stdout.Reset()
+	c.SetArtifactsDir(t.TempDir())
+	code := c.Artifacts(context.Background(), runID, &stdout, &stderr)
+	want := "allmyram artifacts: could not fetch run " + runID + "'s artifacts: fetched already at "
+	if code != 1 || stdout.Len() != 0 || !strings.HasPrefix(stderr.String(), want) {
+		t.Errorf("again: exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
+	}
+}
+
+// A run with none, and a run whose entries were partly left out.
+func TestArtifactsCommandSaysWhatThereIs(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(0)
+	c := g.client(runnerName)
+	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, io.Discard); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	runID := g.backend.runIDs()[0]
+	c.SetArtifactsDir(t.TempDir())
+	var stdout, stderr bytes.Buffer
+	code := c.Artifacts(context.Background(), runID, &stdout, &stderr)
+	want := "allmyram artifacts: runner \"" + runnerName + "\" holds no artifacts of run " + runID + " for this laptop\n"
+	if code != 1 || stdout.Len() != 0 || stderr.String() != want {
+		t.Errorf("none: exit %d, stdout %q, stderr %q; want 1 and %q", code, stdout.String(), stderr.String(), want)
+	}
+
+	g.backend.mu.Lock()
+	g.backend.artifactsSkipped = 2
+	g.backend.mu.Unlock()
+	runID = runLeavingArtifacts(t, g)
+	stdout.Reset()
+	stderr.Reset()
+	if code := c.Artifacts(context.Background(), runID, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "are in") {
+		t.Fatalf("exit %d, stdout %q, stderr %q; want 0 and a fetch", code, stdout.String(), stderr.String())
+	}
+	if want := "allmyram artifacts: 2 entries were left out (links, special files or unreadable)\n"; stderr.String() != want {
+		t.Errorf("stderr %q, want %q", stderr.String(), want)
+	}
+}

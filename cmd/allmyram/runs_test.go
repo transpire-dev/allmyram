@@ -119,10 +119,10 @@ func TestRunsTable(t *testing.T) {
 	if len(rows) != 4 {
 		t.Fatalf("want header and three rows, got:\n%s", out)
 	}
-	if f := strings.Fields(rows[0]); strings.Join(f, " ") != "WHEN RUNNER STATE RUN TIME MEMORY REPO COMMAND" {
+	if f := strings.Fields(rows[0]); strings.Join(f, " ") != "WHEN RUNNER STATE RUN TIME MEMORY ARTIFACTS REPO COMMAND" {
 		t.Errorf("header %q", rows[0])
 	}
-	for _, col := range []string{"WHEN", "RUNNER", "STATE", "RUN", "TIME", "MEMORY", "REPO", "COMMAND"} {
+	for _, col := range []string{"WHEN", "RUNNER", "STATE", "RUN", "TIME", "MEMORY", "ARTIFACTS", "REPO", "COMMAND"} {
 		if !strings.Contains(rows[0], col) {
 			t.Errorf("header %q lacks %s", rows[0], col)
 		}
@@ -358,9 +358,9 @@ func TestRunsRunAcrossWeeks(t *testing.T) {
 		}
 		f := strings.Fields(rows[0])
 		// WHEN and STATE are two fields each; then RUNNER, RUN, TIME, MEMORY,
-		// REPO, COMMAND.
-		if len(f) != 10 || f[5] != "run-other" || f[6] != "-" || f[7] != "-" || f[8] != "-" || f[9] != "-" {
-			t.Errorf("row %q; want run-other with - for time, memory, repo and command", rows[0])
+		// ARTIFACTS, REPO, COMMAND.
+		if len(f) != 11 || f[5] != "run-other" || f[6] != "-" || f[7] != "-" || f[8] != "-" || f[9] != "-" || f[10] != "-" {
+			t.Errorf("row %q; want run-other with - for time, memory, artifacts, repo and command", rows[0])
 		}
 	})
 }
@@ -381,8 +381,9 @@ func TestRunsRefusedSubmit(t *testing.T) {
 		t.Fatalf("want a header and one row:\n%s", out)
 	}
 	f := strings.Fields(rows[1])
-	// WHEN is two fields; then RUNNER, STATE, RUN, TIME, MEMORY, REPO, COMMAND.
-	if len(f) != 10 || f[3] != "Refused" || f[4] != "-" || f[7] != "k-no" || f[8] != "make" {
+	// WHEN is two fields; then RUNNER, STATE, RUN, TIME, MEMORY, ARTIFACTS,
+	// REPO, COMMAND.
+	if len(f) != 11 || f[3] != "Refused" || f[4] != "-" || f[8] != "k-no" || f[9] != "make" {
 		t.Errorf("row %q; want STATE Refused and RUN -", rows[1])
 	}
 }
@@ -508,9 +509,9 @@ func TestRunsNoSubmitAndLongCommand(t *testing.T) {
 		if strings.Contains(row, "run-away") {
 			found = true
 			f := strings.Fields(row)
-			// WHEN is two fields; then RUNNER, STATE, RUN, TIME, MEMORY, REPO,
-			// COMMAND.
-			if len(f) != 9 || f[3] != "TimedOut" || f[7] != "-" || f[8] != "-" {
+			// WHEN is two fields; then RUNNER, STATE, RUN, TIME, MEMORY,
+			// ARTIFACTS, REPO, COMMAND.
+			if len(f) != 10 || f[3] != "TimedOut" || f[8] != "-" || f[9] != "-" {
 				t.Errorf("row %q: want TimedOut alone, and - for runner, repo and command", row)
 			}
 		}
@@ -714,8 +715,9 @@ func TestPrintRunsTable(t *testing.T) {
 		t.Errorf("unknown run's row %q; want - for its time", rows["r-00000000000000b1"])
 	}
 	f = strings.Fields(rows["r-00000000000000c1"])
-	// WHEN two fields, RUNNER, STATE, RUN, TIME, MEMORY two, REPO, COMMAND.
-	if len(f) != 12 || f[2] != "delta" || f[8] != "-" || strings.Join(f[9:], " ") != "sent from elsewhere" {
+	// WHEN two fields, RUNNER, STATE, RUN, TIME, MEMORY two, ARTIFACTS, REPO,
+	// COMMAND.
+	if len(f) != 13 || f[2] != "delta" || f[8] != "-" || f[9] != "-" || strings.Join(f[10:], " ") != "sent from elsewhere" {
 		t.Errorf("elsewhere run's row %q; want - for its repo and sent from elsewhere", rows["r-00000000000000c1"])
 	}
 	if !strings.HasPrefix(rows["r-00000000000000c1"], fixedSeen.Local().Format("2006-01-02 15:04")) {
@@ -868,5 +870,44 @@ func TestPrintRunsCleansCells(t *testing.T) {
 	printRuns(&out, &errOut, list, false)
 	if strings.ContainsRune(out.String(), 0x1b) || !strings.Contains(out.String(), "al pha") {
 		t.Errorf("table %q; want the escape shown as a space", out.String())
+	}
+}
+
+// ARTIFACTS, between MEMORY and REPO: what was kept and until when, that
+// none were, or "-".
+func TestRunsShowsArtifacts(t *testing.T) {
+	list := tableRunList()
+	expires := time.Date(2026, 12, 16, 13, 30, 0, 123456789, time.UTC)
+	list.Runs[0].End.Artifacts = &ledger.Artifacts{Files: 3, Bytes: 2048, Expires: expires}
+	notKept := list.Runs[0]
+	notKept.RunID = "r-00000000000000e2"
+	end := *notKept.End
+	end.Artifacts = &ledger.Artifacts{NotKept: "artifacts over 1 GiB, not kept"}
+	notKept.End = &end
+	list.Runs = append(list.Runs, notKept)
+	rows, errs := printedRows(t, list)
+	if errs != "" {
+		t.Errorf("stderr %q", errs)
+	}
+	for id, want := range map[string]string{
+		"r-00000000000000e1": "31.8 MiB  3 files, 2.0 KiB, until " + expires.Local().Format("2006-01-02 15:04") + "  proj ",
+		"r-00000000000000e2": "31.8 MiB  none kept ",
+		"r-00000000000000a1": "1.0 MiB ",
+	} {
+		if !strings.Contains(rows[id], want) {
+			t.Errorf("row %q lacks %q", rows[id], want)
+		}
+	}
+	// The running run has none: its MEMORY, then "-", then REPO.
+	if f := strings.Fields(rows["r-00000000000000a1"]); len(f) < 10 || f[8] != "-" || f[9] != "proj" {
+		t.Errorf("running run's row %q; want - for its artifacts", rows["r-00000000000000a1"])
+	}
+
+	var out, errOut bytes.Buffer
+	if code := printRuns(&out, &errOut, list, true); code != 0 {
+		t.Fatalf("code %d, stderr %q", code, errOut.String())
+	}
+	if want := `"artifacts":{"files":3,"bytes":2048,"expires":"2026-12-16T13:30:00.123456789Z"}`; !strings.Contains(out.String(), want) {
+		t.Errorf("--json lacks %s: %s", want, out.String())
 	}
 }

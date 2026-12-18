@@ -23,6 +23,7 @@ message printed on a runner, such as the one that says to run
 | `attach RUN` | follows a run's output from its start until it ends |
 | `status RUN` | prints a run's state as JSON |
 | `cancel RUN` | stops a run |
+| `artifacts RUN` | fetches a run's artifacts when `run` or `attach` did not (see [`allmyram artifacts`](#allmyram-artifacts)) |
 | `runs` | lists the runs this laptop submitted, with what the sink knows of them (see [`allmyram runs`](#allmyram-runs)) |
 | `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
 | `watch` | prints the hoard as it changes, one JSON event a line, until interrupted (see [`allmyram watch`](#allmyram-watch)) |
@@ -41,10 +42,13 @@ message printed on a runner, such as the one that says to run
 | `tunnel` | the process every command above reaches a runner through; started by them, never by hand (see [the tunnel](#the-tunnel)) |
 
 `run`, `attach`, `status` and `cancel` take `--runner NAME`, the runner's
-name in `client.json`. They, `invite` and `join` take `--verbose`, which
-shows tailcat's connection log: `invite` and `join` print it to stderr;
-`run`, `attach`, `status` and `cancel` print the path of the tunnel's log
-(see [the tunnel](#the-tunnel)), which holds it.
+name in `client.json`. `artifacts` takes it too, and without it finds the
+runner in this laptop's [ledger](#allmyram-runs). `attach` takes
+`--artifacts-dir DIR`, as `run` does. They, `invite` and `join` take
+`--verbose`, which shows tailcat's connection log: `invite` and `join`
+print it to stderr; `run`, `attach`, `status`, `cancel` and `artifacts`
+print the path of the tunnel's log (see [the tunnel](#the-tunnel)), which
+holds it.
 
 ### On a runner or the sink
 
@@ -157,6 +161,7 @@ files are found and what each field does.
 | `--no-compose` | | ignore the repo's Compose files; not with `--compose-file` or `--service` |
 | `--service NAME` | `job` | the Compose service to run COMMAND in |
 | `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner |
+| `--artifacts-dir DIR` | `./allmyram-artifacts` | where the job's artifacts are fetched to when it ends, as `DIR/RUN`; a relative DIR is from the current directory. The snapshot leaves DIR out, so it may not be the repo's top level or hold it |
 
 COMMAND runs through the job's entrypoint, as `nerdctl run` does:
 `--entrypoint` when given, else the job service's `entrypoint` when Compose
@@ -205,6 +210,39 @@ allmyram: run RUN wrote DISK to disk outside /workspace and pads, lost when it e
 `, largest PATH SIZE` is the biggest directory the runner's walk found there
 (`at least SIZE` when the walk stopped early); it is left out when the walk
 found none.
+
+When the job left files in `$ALLMYRAM_ARTIFACTS` and the runner kept them
+for this laptop, `run` then fetches them, decrypts them and unpacks them
+into `--artifacts-dir`/RUN, and prints one of these (`attach` does the
+same, with its own `--artifacts-dir`):
+
+```
+allmyram: run RUN's artifacts (N files, SIZE) are in DIR/RUN
+allmyram: run RUN's artifacts were not kept: REASON
+allmyram: run RUN's artifacts are still being archived; fetch them with: allmyram artifacts --runner NAME RUN
+allmyram: could not fetch run RUN's artifacts: ERROR; fetch them until TIME with: allmyram artifacts --runner NAME RUN
+```
+
+- After the first, `allmyram: N entries were left out (links, special
+  files or unreadable)` says how many the runner left out of the archive,
+  and `allmyram: warning:` says when the runner could not be told of the
+  fetch; it then keeps its copy until it expires.
+- `REASON` is the runner's, such as `artifacts over 1 GiB, not kept`.
+- `TIME` is when the runner deletes them unfetched, in local time. When
+  they are gone from the runner (fetched already, expired, removed to free
+  its disk or because the key was revoked), the line ends with why and
+  offers no command.
+
+None of these changes `run`'s exit status. A run whose job left no files
+prints nothing of them, and a laptop that did not submit the run is told
+nothing of them. `DIR/RUN` is never overwritten: when it is already there,
+the fetch fails, naming it, and the runner keeps its copy. The files arrive
+together or not at all, and `DIR/RUN` is mode 0700, whatever `DIR` allows.
+A `DIR` that the client makes gets a `.gitignore` that ignores everything
+in it, as does `./allmyram-artifacts` whenever it lacks one; a directory you
+named that is already there is left as it is. Either way the next run's
+snapshot leaves `DIR` out, tracked files and all, when it is inside the
+working tree.
 
 ### The job's `/workspace`
 
@@ -304,6 +342,46 @@ Both peaks are the largest of samples taken while the job ran, not of every
 moment. The [Linux runner reference](linux-runner.md#the-probe) says how
 they are measured.
 
+## `allmyram artifacts`
+
+```
+allmyram artifacts [--runner NAME] [--dir DIR] RUN
+```
+
+Fetches a run's artifacts, the files its job left in `$ALLMYRAM_ARTIFACTS`,
+when `run` or `attach` did not: it was interrupted, the fetch failed, or the
+artifacts were still being archived. It decrypts and unpacks them into
+`DIR/RUN`, prints `run RUN's artifacts (N files, SIZE) are in DIR/RUN` on
+stdout, and tells the runner, which then deletes its copy. Only the laptop
+that submitted the run can fetch them, until they expire: 24 times the
+run's duration, at least an hour and at most a week, from when the runner
+stored them. The destination is handled as for
+[`run`](#what-run-prints-when-the-job-ends): never overwritten, mode 0700,
+and a `.gitignore` in a `DIR` the client makes.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--runner NAME` | the run's runner in this laptop's ledger | the runner, by its name in `client.json`; needed for a run the ledger does not hold |
+| `--dir DIR` | `./allmyram-artifacts` | fetch into `DIR/RUN`; a relative DIR is from the current directory |
+| `--config` | `~/.config/allmyram/client.json` | the client config; the ledger is in the same directory |
+| `--verbose` | | as for `run` |
+
+When it does not fetch them, it says why on stderr: `runner "NAME" holds
+no artifacts of run RUN for this laptop`, as for a run whose job wrote none
+or a run another laptop submitted, which are told alike; or `could not
+fetch run RUN's artifacts:` and why, such as `fetched already at TIME`,
+`expired at TIME`, `artifacts over 1 GiB, not kept`, `runner "NAME" is
+still archiving them; try again shortly`, or `runner "NAME" is older than
+this client and keeps no artifacts`. `N entries were left out (links,
+special files or unreadable)` follows a fetch the runner left entries out
+of.
+
+| Exit | Meaning |
+|---|---|
+| 0 | fetched, also when the runner could not be told (a warning says it then keeps its copy until it expires) |
+| 1 | none, gone, or the fetch failed |
+| 2 | a usage error, or a run the ledger does not hold without `--runner` |
+
 ## `allmyram runs`
 
 ```
@@ -346,6 +424,7 @@ The table has these columns:
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
 | `TIME` | how long the run took, or has run so far, as `45s`, `12m` or `1h04m`; `-` when not known |
 | `MEMORY` | the run's peak memory, or for a `running` or `unknown` run its memory at its runner's latest heartbeat, as `31.8 MiB`; `-` when not known |
+| `ARTIFACTS` | the artifacts the runner kept when the run ended, as `3 files, 2.0 KiB, until 2006-01-02 15:04`: the archive's size and when the runner deletes it unfetched, in local time. It shows what was kept, also after a fetch has deleted them. `none kept` when the runner kept none, and `-` when this laptop recorded none, as for a job that wrote no files |
 | `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit |
 | `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `sent from elsewhere` for a run from another machine; `-` for a run this laptop did not submit that one `attach` saw end |
 
@@ -409,7 +488,7 @@ cleared its entrypoint and absent when it kept the image's.
 | Field | Meaning |
 |---|---|
 | `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
-| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)), `from` (`client`, or `sink` for an ending the sink gave) and, from the sink, `sink` (see [Runs and hoard JSON](hoard-json.md#run)). A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
+| `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)), `artifacts` (what the runner kept of the run's artifacts when it ended, as `run` or `attach` on this laptop saw it: `files`, `bytes`, `skipped`, `expires` and `not_kept`, as in `status`), `from` (`client`, or `sink` for an ending the sink gave) and, from the sink, `sink` (see [Runs and hoard JSON](hoard-json.md#run)). A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
 with a file for each ISO week of the line's time in UTC, such as

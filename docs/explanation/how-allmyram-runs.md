@@ -322,7 +322,14 @@ Only the laptop that submitted the run can fetch it. The runner serves the
 archive to a session whose client key is the one the run recorded, and
 answers any other laptop exactly as it would for a run with no artifacts.
 The laptop decrypts and unpacks it, then confirms, and the runner deletes
-it.
+it. `allmyram run` and `attach` do this as the run ends, into
+`./allmyram-artifacts/RUN` unless `--artifacts-dir` names another
+directory; `allmyram artifacts RUN` does it later, for a fetch that was
+interrupted or failed. The files land together or not at all, readable by
+their owner alone, and never over a directory already there. They are
+plaintext on the laptop, so they must not ride along with the next job:
+each run's snapshot leaves the artifacts directory out, and a directory
+the client makes holds a `.gitignore` that ignores it, for git's sake.
 
 An unfetched archive waits 24 times as long as the run took, at least an
 hour and at most a week, counted from when it was stored: a 30-second job

@@ -443,11 +443,11 @@ func TestVerboseFlag(t *testing.T) {
 		t.Error("run is verbose by default")
 	}
 	for _, name := range []string{"attach", "status", "cancel"} {
-		_, _, _, verbose, _, ok := runCommandFlags(name, "x", []string{"--runner", "smaug", "--verbose", "r-1"}, &stderr, 2)
+		_, _, _, verbose, _, ok := runCommandFlags(name, "x", []string{"--runner", "smaug", "--verbose", "r-1"}, &stderr, 2, nil)
 		if !ok || !verbose {
 			t.Errorf("%s --verbose: ok=%v verbose=%v", name, ok, verbose)
 		}
-		_, _, _, verbose, _, ok = runCommandFlags(name, "x", []string{"--runner", "smaug", "r-1"}, &stderr, 2)
+		_, _, _, verbose, _, ok = runCommandFlags(name, "x", []string{"--runner", "smaug", "r-1"}, &stderr, 2, nil)
 		if !ok || verbose {
 			t.Errorf("%s default: ok=%v verbose=%v", name, ok, verbose)
 		}
@@ -1115,5 +1115,89 @@ func TestRunTargetMacOS(t *testing.T) {
 	}
 	if errs := refuseRun(t, "--runner", "mini", "--target", "other", "--", "true"); !strings.Contains(errs, "--target") {
 		t.Errorf("unknown target: %s", errs)
+	}
+}
+
+func TestParseRunFlagsArtifactsDir(t *testing.T) {
+	repo := repoWith(t, nil)
+	base := []string{"--runner", "alpha", "--image", "alpine"}
+	var stderr bytes.Buffer
+	opts, _, ok := parseRunFlags(append(slices.Clone(base), "true"), &stderr)
+	if !ok || opts.artifactsDir != "" {
+		t.Errorf("default: ok=%v artifactsDir=%q, stderr %q; want \"\"", ok, opts.artifactsDir, stderr.String())
+	}
+	for _, target := range [][]string{base, {"--runner", "mini", "--target", "macos"}} {
+		opts, _, ok = parseRunFlags(append(slices.Clone(target), "--artifacts-dir", "out/arts", "true"), &stderr)
+		if want := filepath.Join(repo, "out", "arts"); !ok || opts.artifactsDir != want {
+			t.Errorf("%v: ok=%v artifactsDir=%q, stderr %q; want %q", target, ok, opts.artifactsDir, stderr.String(), want)
+		}
+	}
+}
+
+// An artifacts directory that is the repo's top level, or holds it, would
+// leave the whole tree out of the snapshot: run refuses it before
+// snapshotting, as it refuses any bad usage.
+func TestRunRefusesAnArtifactsDirHoldingTheRepo(t *testing.T) {
+	repo := repoWith(t, nil)
+	if err := os.Mkdir("sub", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir("sub")
+	for _, dir := range []string{"..", repo, filepath.Dir(repo)} {
+		errs := refuseRun(t, "--runner", "alpha", "--image", "alpine", "--artifacts-dir", dir, "true")
+		if !strings.Contains(errs, "--artifacts-dir") || !strings.Contains(errs, "top level") {
+			t.Errorf("%s: stderr %q; want it to name --artifacts-dir and why", dir, errs)
+		}
+	}
+}
+
+func TestAttachArtifactsDirFlag(t *testing.T) {
+	_, _, errs := runCmd(t, "attach", "-h")
+	if !strings.Contains(errs, "-artifacts-dir") {
+		t.Errorf("attach -h: %q; want --artifacts-dir", errs)
+	}
+	for _, cmd := range []string{"status", "cancel"} {
+		if _, _, errs := runCmd(t, cmd, "-h"); strings.Contains(errs, "artifacts-dir") {
+			t.Errorf("%s -h: %q; want no --artifacts-dir", cmd, errs)
+		}
+	}
+	missing := ledgerConfig(t)
+	code, _, errs := runCmd(t, "attach", "--config", missing, "--runner", "alpha", "--artifacts-dir", "x", "r-0123456789abcdef")
+	if code != 125 || !strings.Contains(errs, missing) {
+		t.Errorf("attach --artifacts-dir: code=%d stderr=%q; want the flag taken and the config missing", code, errs)
+	}
+}
+
+func TestArtifactsCommandUsage(t *testing.T) {
+	config := ledgerConfig(t)
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"artifacts", "--config", config}, "usage"},
+		{[]string{"artifacts", "--config", config, "r-0123456789abcdef", "r-0123456789abcdee"}, "usage"},
+		{[]string{"artifacts", "--config", config, "--bogus", "r-0123456789abcdef"}, "bogus"},
+		{[]string{"artifacts", "--config", config, "r-0123456789abcdef"}, "--runner"},
+	} {
+		code, out, errs := runCmd(t, tc.args...)
+		if code != 2 || out != "" || !strings.Contains(errs, tc.want) {
+			t.Errorf("%v: code=%d stdout=%q stderr=%q, want 2 mentioning %q", tc.args, code, out, errs, tc.want)
+		}
+	}
+	if code, _, errs := runCmd(t, "artifacts", "-h"); code != 0 || !strings.Contains(errs, "Use ") || !strings.Contains(errs, "-dir") {
+		t.Errorf("artifacts -h: code=%d stderr=%q", code, errs)
+	}
+}
+
+// Without --runner, the ledger names the run's runner.
+func TestArtifactsCommandFindsTheRunnerInTheLedger(t *testing.T) {
+	configPath, _ := laptopWithDayKey(t, time.Hour)
+	appendLines(t, configPath,
+		submitted(time.Minute, "k1", "smaug", "repo1", "make"),
+		startedLine(time.Minute, "k1", "r-0123456789abcdef", "smaug"))
+	t.Chdir(t.TempDir()) // where the fetch would put them
+	code, out, errs := runCmd(t, "artifacts", "--config", configPath, "r-0123456789abcdef")
+	if code != 1 || out != "" || !strings.Contains(errs, `could not reach runner "smaug"`) {
+		t.Errorf("code=%d stdout=%q stderr=%q; want 1 failing to reach smaug", code, out, errs)
 	}
 }

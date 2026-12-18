@@ -96,7 +96,9 @@ number means anything else.
 - **`ALLMYRAM_ARTIFACTS` is reserved**: a job or service that sets it, in
   any case, is refused, as one that sets a proxy variable is, and no pad
   can be mounted at or under `/.allmyram-artifacts`. The runner sets it in
-  the job's own container, naming the directory for the job's artifacts.
+  the job's own container, naming the directory for the job's artifacts:
+  files the job writes there come back to the laptop when the run ends
+  (below).
   A native macOS job finds it in its command's environment, naming a
   directory beside its workspace in the guest; before the guest is deleted
   the Mac reads it as a tar stream and writes it only encrypted, under
@@ -130,6 +132,20 @@ number means anything else.
   submitting laptop reports it (a revoked laptop can no longer ask). At
   start it removes any archive no run record keeps, such as one a crash
   left half stored, and leaves other files in the store alone.
+- **`run` and `attach` bring a job's artifacts back**: when the run ends
+  they fetch, decrypt and unpack the files the job left in
+  `$ALLMYRAM_ARTIFACTS` into `./allmyram-artifacts/RUN`, or
+  `--artifacts-dir DIR/RUN`, and say where, without changing the exit
+  status. An existing `RUN` directory is never overwritten, and a fetch
+  that fails leaves nothing there. A directory the client makes gets a
+  `.gitignore` that ignores everything in it, and each run's snapshot
+  leaves the artifacts directory out, tracked files included, so fetched
+  files never travel with the next job; `run` refuses an
+  `--artifacts-dir` that is the repo's top level or holds it.
+  **`allmyram artifacts RUN`** fetches them later, until they expire, from
+  the runner the ledger records for the run or the one `--runner` names.
+  `runs` shows them in a new `ARTIFACTS` column, and `runs --json` and
+  `watch` in `end.artifacts`.
 
 ### The sink
 

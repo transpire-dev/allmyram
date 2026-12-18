@@ -904,7 +904,9 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	if err := job.ValidBranch(branch); err != nil {
 		return fail(fmt.Errorf("the current branch name is unusable: %w", err))
 	}
-	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run")
+	// Artifacts fetched into the working tree are another run's output,
+	// decrypted for this laptop alone: they stay out of the snapshot.
+	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run", c.artifactsRoot())
 	if err != nil {
 		return fail(fmt.Errorf("snapshot the working tree: %w", err))
 	}
