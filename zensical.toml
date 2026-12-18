@@ -15,8 +15,9 @@ copyright = "Copyright &copy; 2026 Gavin Carothers"
 docs_dir = "docs"
 site_dir = "site"
 
-# Colors for the hand-drawn SVG figures in docs/diagrams/.
-extra_css = ["stylesheets/diagrams.css"]
+# Colors for the hand-drawn SVG figures in docs/diagrams/, and the corners and
+# outline of the pictures in docs/images/hoard/.
+extra_css = ["stylesheets/diagrams.css", "stylesheets/screenshots.css"]
 
 # Curated navigation, by Diátaxis form (see CONTRIBUTING.md). A page not
 # listed here still builds and is reachable by URL and search, but stays out

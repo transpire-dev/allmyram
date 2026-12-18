@@ -1,0 +1,7 @@
+/* Pictures of Hoard (docs/images/hoard/) are cut from the screen as
+   rectangles, so a window's round corners show the desktop behind it. macOS
+   rounds them by about 17px; this crops just inside that. */
+.md-typeset img[src*="images/hoard/"] {
+  border-radius: 18px;
+  box-shadow: 0 0 0 1px var(--md-default-fg-color--lighter);
+}
