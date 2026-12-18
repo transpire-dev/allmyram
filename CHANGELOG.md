@@ -126,7 +126,8 @@ number means anything else.
   unfetched archives nearest their expiry first, before it refuses a new
   run or stops a running one; and, when it learns a client key was
   revoked, the archives of that key's runs, including runs that end
-  later. The run records why and when, which a later fetch reports. At
+  later. The run records why and when, and a later fetch by the
+  submitting laptop reports it (a revoked laptop can no longer ask). At
   start it removes any archive no run record keeps, such as one a crash
   left half stored, and leaves other files in the store alone.
 

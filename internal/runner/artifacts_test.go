@@ -1727,7 +1727,9 @@ func TestReconcileRemovesOrphanArchives(t *testing.T) {
 	for _, e := range entries {
 		names = append(names, e.Name())
 	}
-	if want := []string{"notes.txt", "r-00000000000000ae.age.bak", "r-00000000000000af.age", kept + ".age"}; !slices.Equal(names, want) {
+	want := []string{"notes.txt", "r-00000000000000ae.age.bak", "r-00000000000000af.age", kept + ".age"}
+	slices.Sort(want) // as ReadDir lists them
+	if !slices.Equal(names, want) {
 		t.Errorf("artifacts store holds %v, want %v", names, want)
 	}
 	g.assertArchiveKept(kept)
