@@ -749,6 +749,13 @@ COMMAND is the command's name. None of these lines changes the exit status.
 The connection to the sink can also warn about its host certificate or trust
 files, as other commands that connect do.
 
+A runner that takes a revocation deletes the unfetched artifacts of every
+run the revoked key submitted, and a run of that key still going keeps
+none when it ends. Artifacts are encrypted to the key that submitted the
+run and served only to it, so after `rotate-client-key` this laptop could
+not fetch the old key's artifacts in any case: fetch the ones you want
+with [`allmyram artifacts`](#allmyram-artifacts) before rotating.
+
 ## Certificates and clocks
 
 | Item | Lifetime | Renewal |

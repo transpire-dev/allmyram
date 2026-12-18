@@ -314,9 +314,12 @@ runner moves the archive into its artifacts store and records on the run
 the file count, the archive's size and when it expires. Links, special
 files and files the warden could not read are left out and counted. Over
 1 GiB of file content nothing is kept, and the run records why; no
-artifact failure changes the job's result. A runner disk never holds
-anything its reader could open: the key that opens an archive is on the
-laptop alone.
+artifact failure changes the job's result. While the job runs, and until
+they are archived, its files are plaintext where it wrote them, as its
+workspace is: on a Linux runner's disk, on the disk of a Mac runner's VM,
+or in a native job's guest. Once the run's teardown is done the runner
+holds only the archive, which it cannot open: the key that opens it is on
+the laptop alone.
 
 Only the laptop that submitted the run can fetch it. The runner serves the
 archive to a session whose client key is the one the run recorded, and
