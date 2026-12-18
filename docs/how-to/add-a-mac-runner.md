@@ -355,8 +355,12 @@ mode requires Tart.
 ## Enable offline macOS jobs on an existing runner
 
 Use an Apple silicon Mac with a working Linux runner. Finish any jobs
-before reinstalling. The following example uses Tart 2.43.0 and the
-Golden Gate Xcode 27.3 image tested on the Mac mini. The compressed
+before reinstalling. Use Tart 2.42.0. Tart 2.43.0 drops the connection
+while the workspace is copied into the guest once a repository holds more
+than a few hundred files, and the run ends `Stopped (Error)`
+([tart#1492](https://github.com/cirruslabs/tart/issues/1492)). The
+following example uses the Golden Gate Xcode 27.3 image tested on the Mac
+mini. The compressed
 download is about 70 GB. Allow space for the unpacked image and writes
 from a disposable clone. Use an image you trust with a logged-in desktop
 and Tart guest agent. Never sign in to personal services in the base.
@@ -425,7 +429,7 @@ in Xcode.
 
 `just app-screenshots` uses the same runner to take pictures of Hoard,
 light and dark, on the guest's screen, and fetches them to
-`build/app-screenshots/`. They show a made-up hoard, the one
+`build/app-screenshots/`, in a directory for each run. They show a made-up hoard, the one
 `just app-previews` draws.
 
 CI runs the same tests with `just app-e2e-local` on GitHub's macOS

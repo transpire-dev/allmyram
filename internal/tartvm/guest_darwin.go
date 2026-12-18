@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"time"
 
 	"allmyram.org/internal/artifacts"
@@ -324,6 +325,8 @@ func transfer(unpack *exec.Cmd, workspace string) error {
 	if err != nil {
 		return err
 	}
+	var said guestStderr
+	unpack.Stderr, unpack.WaitDelay = &said, guestWaitDelay
 	if err := unpack.Start(); err != nil {
 		return err
 	}
@@ -333,7 +336,11 @@ func transfer(unpack *exec.Cmd, workspace string) error {
 		err = tw.Close()
 	}
 	closeErr := stdin.Close()
-	return errors.Join(err, closeErr, unpack.Wait())
+	err = errors.Join(err, closeErr, unpack.Wait())
+	if words := strings.TrimSpace(said.String()); err != nil && words != "" {
+		err = fmt.Errorf("%w: %s", err, words)
+	}
+	return err
 }
 
 func runLogged(cmd *exec.Cmd, path string) error {

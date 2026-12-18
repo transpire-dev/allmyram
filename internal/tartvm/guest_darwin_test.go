@@ -135,6 +135,16 @@ func TestGuestStopsReadingWorkspace(t *testing.T) {
 	}
 }
 
+// TestTransferSaysWhatTheGuestSaid: why a copy into the guest failed is in
+// the error, which is all the runner logs of it.
+func TestTransferSaysWhatTheGuestSaid(t *testing.T) {
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "cat >/dev/null; echo 'Transport became inactive' >&2; exit 1")
+	err := transfer(cmd, t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "Transport became inactive") {
+		t.Fatalf("transfer error = %v, want it to hold the guest's words", err)
+	}
+}
+
 // TestGuestArtifactsEnv: the guest directory holds an artifacts directory
 // beside the workspace, and the job finds it in $ALLMYRAM_ARTIFACTS.
 func TestGuestArtifactsEnv(t *testing.T) {
