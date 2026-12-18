@@ -216,13 +216,15 @@ it](add-a-mac-runner.md#run-hoard-ui-tests-in-the-vm), one recipe takes them:
 just app-screenshots
 ```
 
-It builds what the job needs, then submits a [native macOS
-job](../reference/mac-runner.md#native-macos-jobs) with this command, where
-`alpha` is the runner:
+The recipe generates the Xcode project and the made-up hoard in a temporary
+copy of the repo, and submits a [native macOS
+job](../reference/mac-runner.md#native-macos-jobs) from there. This is the
+command it runs for you, with `alpha` as the runner and the clone in
+`/src/allmyram`:
 
 ```sh
 allmyram run --runner alpha --target macos \
-  --artifacts-dir build/app-screenshots -- \
+  --artifacts-dir /src/allmyram/build/app-screenshots -- \
   /bin/bash app/macos/UITests/run-ui guest-screenshots
 ```
 
