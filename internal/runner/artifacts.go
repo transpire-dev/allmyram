@@ -150,7 +150,7 @@ var errArtifactsShutdown = errors.New("the runner is shutting down; what became 
 // the backend: on a Linux host the run's directory stays in staging and is
 // archived then; on a Lima runner the VM stops with the runner, so the
 // next start records them lost with the sandbox, and a directory left on
-// the VM's disk goes at its warden's next start. A native run's guest goes
+// the VM's disk is for its warden's start-up sweep to remove. A native run's guest goes
 // at the Stop that follows, so for one the shutdown records them lost at
 // once.
 func (r *Runner) keepArtifacts(e *ending) error {
