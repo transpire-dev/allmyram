@@ -56,3 +56,12 @@ func TestScenarioWithoutNowStaysPut(t *testing.T) {
 		t.Errorf("event = %s, want it as written", sc.Events[0])
 	}
 }
+
+func TestReadyVersion(t *testing.T) {
+	if got := (&scenario{}).readyVersion(); got != "fake" {
+		t.Errorf("version without one in the scenario = %q, want fake", got)
+	}
+	if got := (&scenario{Version: "v0.9.0"}).readyVersion(); got != "v0.9.0" {
+		t.Errorf("version = %q, want the scenario's", got)
+	}
+}

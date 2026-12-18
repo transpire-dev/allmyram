@@ -33,6 +33,7 @@
 //	                  its routes and events moves by the same amount, so
 //	                  that this moment is when fakeserve starts. Without
 //	                  it, times stay as written
+//	version           the version the ready line gives; "fake" without it
 //	release_file      once its input ends, wait for this file to exist
 //	                  before exiting
 //
@@ -114,6 +115,7 @@ type scenario struct {
 	StartsFile      string           `json:"starts_file"`
 	ReleaseFile     string           `json:"release_file"`
 	Now             string           `json:"now"`
+	Version         string           `json:"version"`
 }
 
 // scenarioTime is a time as the API writes it, or an output frame's time in
@@ -180,6 +182,14 @@ type server struct {
 	connections int
 }
 
+// readyVersion is the version the ready line gives.
+func (sc *scenario) readyVersion() string {
+	if sc.Version == "" {
+		return "fake"
+	}
+	return sc.Version
+}
+
 func main() {
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
 		fmt.Fprintln(os.Stderr, "usage: fakeserve serve --config SCENARIO.json [--listen ADDR]")
@@ -239,7 +249,7 @@ func main() {
 		sc: sc, token: base64.RawURLEncoding.EncodeToString(raw), listen: ln.Addr().String(),
 		args: os.Args[1:], viewers: map[*viewer]bool{},
 	}
-	ready, _ := json.Marshal(map[string]string{"listen": s.listen, "token": s.token, "version": "fake"})
+	ready, _ := json.Marshal(map[string]string{"listen": s.listen, "token": s.token, "version": sc.readyVersion()})
 	switch {
 	case sc.NoReady:
 	case sc.ReadyLine != "":

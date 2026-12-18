@@ -287,6 +287,7 @@ public enum Fixtures {
         let frames = try [outputFirstPage, outputSecondPage].flatMap { try object($0)["frames"] as? [Any] ?? [] }
         return try JSONSerialization.data(withJSONObject: [
             "now": t("14:07"),
+            "version": "v0.9.0",
             "routes": [
                 "GET /v1/hoard": ok(health),
                 "GET /v1/runs": ok(try object(runList(runsAllWell))),

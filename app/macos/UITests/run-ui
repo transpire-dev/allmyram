@@ -58,6 +58,21 @@ hand_back_failure() {
 
 # Takes the pictures and hands them back under the names the tests gave them.
 take_screenshots() {
+    # This guest is thrown away: keep macOS's notifications off the pictures,
+    # and put ~/.local/bin on the PATH, as the docs have the reader do.
+    local agent
+    for agent in com.apple.notificationcenterui.agent com.apple.notificationcenterui; do
+        launchctl bootout "gui/$(id -u)/$agent" 2>/dev/null || true
+    done
+    killall NotificationCenter 2>/dev/null || true
+    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
+    # XCTest's runner is sandboxed, so the app is put in Applications here.
+    xcodebuild build-for-testing -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
+        -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > build/xcode-build.log 2>&1 || {
+        cat build/xcode-build.log >&2
+        return 1
+    }
+    cp -R build/e2e-derived/Build/Products/Debug/Hoard.app /Applications/
     export TEST_RUNNER_HOARD_SCREENSHOTS=1
     test_ui -only-testing:HoardE2ETests/HoardScreenshots
     local out=build/screenshots test=0 shot file name

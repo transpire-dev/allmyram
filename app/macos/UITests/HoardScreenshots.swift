@@ -20,12 +20,32 @@ final class HoardScreenshots: XCTestCase {
         }
     }
 
+    /// Where run-ui puts the app, as the docs have the reader do: Settings
+    /// shows the path.
+    private let installed = URL(fileURLWithPath: "/Applications/Hoard.app")
+
+    /// Puts the guest's screen in its largest mode of two pixels to a point,
+    /// if it has one with room for Hoard's window.
+    private func useRetina() throws {
+        let display = CGMainDisplayID()
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        let modes = CGDisplayCopyAllDisplayModes(display, options) as? [CGDisplayMode] ?? []
+        let retina = modes.filter { $0.isUsableForDesktopGUI() && $0.pixelWidth == 2 * $0.width && $0.width >= 1280 }
+        guard let best = retina.max(by: { $0.width < $1.width }) else {
+            print("no Retina mode; modes: \(modes.map { "\($0.width)x\($0.height) in \($0.pixelWidth)x\($0.pixelHeight)" })")
+            return
+        }
+        XCTAssertEqual(CGDisplaySetDisplayMode(display, best, nil), .success)
+    }
+
     func testLight() throws { try takeAll(dark: false) }
     func testDark() throws { try takeAll(dark: true) }
 
     private func takeAll(dark: Bool) throws {
+        try useRetina()
+        XCUIDevice.shared.appearance = dark ? .dark : .light
         let allmyram = try XCTUnwrap(environment["HOARD_E2E_ALLMYRAM"])
-        let app = launch(["-allmyramPath", allmyram], dark: dark)
+        let app = launch(["-allmyramPath", allmyram])
         let openHoard = openMenu(app)
         XCTAssertTrue(app.descendants(matching: .any).matching(shows("just check")).firstMatch.waitForExistence(timeout: 10),
                       "The menu shows no runs: \(app.debugDescription)")
@@ -55,7 +75,7 @@ final class HoardScreenshots: XCTestCase {
 
         // With no path set, Settings is as after an install: Hoard runs the
         // allmyram inside it, and offers to put it on the PATH.
-        let fresh = launch([], dark: dark)
+        let fresh = launch([])
         let button = openMenu(fresh)
         button.click()
         XCTAssertTrue(fresh.windows["Hoard"].waitForExistence(timeout: 5), "Hoard window did not open")
@@ -70,9 +90,9 @@ final class HoardScreenshots: XCTestCase {
         fresh.terminate()
     }
 
-    private func launch(_ arguments: [String], dark: Bool) -> XCUIApplication {
-        let app = XCUIApplication()
-        app.launchArguments = arguments + ["-AppleInterfaceStyle", dark ? "Dark" : "Light"]
+    private func launch(_ arguments: [String]) -> XCUIApplication {
+        let app = XCUIApplication(url: installed)
+        app.launchArguments = arguments
         app.launch()
         return app
     }
@@ -103,7 +123,7 @@ final class HoardScreenshots: XCTestCase {
     private func screen(_ frame: CGRect) throws -> NSImage {
         var last: Data?
         for _ in 0..<20 {
-            let shot = try crop(XCUIScreen.main.screenshot().image, to: frame)
+            let shot = try crop(XCUIScreen.main.screenshot().pngRepresentation, to: frame)
             let data = shot.tiffRepresentation
             if data == last { return shot }
             last = data
@@ -112,8 +132,8 @@ final class HoardScreenshots: XCTestCase {
         throw NotStill()
     }
 
-    private func crop(_ image: NSImage, to frame: CGRect) throws -> NSImage {
-        let pixels = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+    private func crop(_ png: Data, to frame: CGRect) throws -> NSImage {
+        let pixels = try XCTUnwrap(NSBitmapImageRep(data: png)?.cgImage)
         let points = try XCTUnwrap(NSScreen.screens.first).frame
         XCTAssertTrue(points.contains(CGRect(x: frame.minX, y: points.height - frame.maxY, width: frame.width, height: frame.height)),
                       "\(frame) does not fit on the \(points.size) screen")
