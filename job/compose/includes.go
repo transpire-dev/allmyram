@@ -4,6 +4,7 @@
 package compose
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v4"
+
+	"allmyram.org/internal/snapshot"
 )
 
 // checkReferences refuses any file the Compose files would pull in through
@@ -20,9 +23,12 @@ import (
 // references through every file they name. compose-go doesn't report the
 // files it reads this way, so this reads the raw YAML before compose-go
 // does. Interpolation isn't applied here, so a reference that uses it is
-// refused: allmyram can't tell where it leads.
-func checkReferences(files []string, repoTop, top string) error {
-	c := referenceChecker{repoTop: repoTop, top: top, seen: map[string]bool{}}
+// refused: allmyram can't tell where it leads. An include's env_file or
+// .env that git ignores is refused too: the snapshot leaves it out, so its
+// values would reach the job only by being read here on the laptop. The
+// project's own .env is Load's to skip when git ignores it.
+func checkReferences(ctx context.Context, files []string, repoTop, top string) error {
+	c := referenceChecker{ctx: ctx, repoTop: repoTop, top: top, seen: map[string]bool{}}
 	for _, f := range files {
 		if err := c.file(f, nil); err != nil {
 			return err
@@ -33,6 +39,7 @@ func checkReferences(files []string, repoTop, top string) error {
 }
 
 type referenceChecker struct {
+	ctx          context.Context
 	repoTop, top string
 	seen         map[string]bool
 }
@@ -80,8 +87,14 @@ func (c *referenceChecker) file(f string, extraBases []string) error {
 			nestedBases = dirs
 		}
 		for _, e := range envFiles {
-			if _, err := c.resolve(f, "include env_file", e, bases); err != nil {
+			targets, err := c.resolve(f, "include env_file", e, bases)
+			if err != nil {
 				return err
+			}
+			for _, t := range targets {
+				if err := c.notIgnored(f, "include env_file", t); err != nil {
+					return err
+				}
 			}
 		}
 		// An include that names no env_file reads the .env in its project
@@ -104,6 +117,9 @@ func (c *referenceChecker) file(f string, extraBases []string) error {
 		if len(envFiles) == 0 {
 			for _, dir := range projectDirs {
 				if err := c.dotEnv(f, dir); err != nil {
+					return err
+				}
+				if err := c.notIgnored(f, "include .env", filepath.Join(dir, ".env")); err != nil {
 					return err
 				}
 			}
@@ -143,6 +159,24 @@ func (c *referenceChecker) dotEnv(from, dir string) error {
 		return nil
 	}
 	return fmt.Errorf("compose: %s: .env %s is outside the repository %s", from, f, c.repoTop)
+}
+
+// notIgnored refuses the env file p, which compose-go reads for
+// interpolation, when git ignores it. from is the file that makes
+// compose-go read it and kind names the reference, for the message. A file
+// that doesn't exist sends nothing and is skipped.
+func (c *referenceChecker) notIgnored(from, kind, p string) error {
+	if !fileExists(p) {
+		return nil
+	}
+	ignored, err := snapshot.Ignored(c.ctx, c.top, p)
+	if err != nil {
+		return fmt.Errorf("compose: %s: %s %s: %w", from, kind, p, err)
+	}
+	if ignored {
+		return fmt.Errorf("compose: %s: %s %s is ignored by git, so it is not in the snapshot and allmyram won't send its values", from, kind, p)
+	}
+	return nil
 }
 
 // resolve returns ref resolved from each of bases, refusing it when it

@@ -685,6 +685,29 @@ func TestRunCompose(t *testing.T) {
 	}
 }
 
+// A Compose job takes nothing from the laptop that the snapshot leaves
+// out: not the shell's environment, not an ignored .env. --env is how a
+// value from the laptop gets in.
+func TestRunComposeLeavesLaptopEnvironmentOut(t *testing.T) {
+	t.Setenv("LAPTOP_SECRET", "from-shell")
+	repoWith(t, map[string]string{
+		".gitignore": ".env\n",
+		".env":       "DOTENV_SECRET=from-dotenv\n",
+		"compose.yaml": `services:
+  job:
+    image: alpine
+    environment: [LAPTOP_SECRET, DOTENV_SECRET, "BOTH=${LAPTOP_SECRET}${DOTENV_SECRET}"]
+`,
+	})
+	j, stderr := parseRun(t, "--runner", "smaug", "--env", "GIVEN=by-flag", "--", "true")
+	if want := map[string]string{"BOTH": "", "GIVEN": "by-flag"}; !reflect.DeepEqual(j.Env, want) {
+		t.Errorf("Env = %v, want %v", j.Env, want)
+	}
+	if !strings.Contains(stderr, ".env is ignored by git, so allmyram does not read it") {
+		t.Errorf("stderr = %q, want it to say the ignored .env was not read", stderr)
+	}
+}
+
 // Compose's warnings are printed before its refusals.
 func TestRunComposeRefusal(t *testing.T) {
 	repoWith(t, map[string]string{"compose.yaml": `

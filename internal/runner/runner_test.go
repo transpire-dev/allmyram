@@ -156,6 +156,8 @@ type fakeBackend struct {
 	// ops lists the Start and Healthcheck calls in order, as "start NAME"
 	// and "healthcheck NAME".
 	ops []string
+	// starts lists every Start call's request, in order.
+	starts []warden.StartRequest
 	// checkTimes holds when each Healthcheck call began, per service.
 	checkTimes map[string][]time.Time
 	// healthcheck, if set, answers the nth (from 1) Healthcheck call for a
@@ -223,6 +225,7 @@ func (f *fakeBackend) stopAnswer(runID string) *bool {
 func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
 	f.mu.Lock()
 	f.ops = append(f.ops, "start "+r.Container)
+	f.starts = append(f.starts, r)
 	startErr, lost, unsent := f.startErr, f.lostStart == r.Container, f.unsentStart
 	f.mu.Unlock()
 	if r.RunID == "" || r.Job.Validate() != nil {

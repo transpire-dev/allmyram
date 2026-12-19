@@ -56,7 +56,7 @@ reconfigure the host's own.
 | `/etc/allmyram/registries` | root | the owner's registry allowlist, when `--registries` gave one |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
 | `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | raises `net.core.rmem_max` and `net.core.wmem_max` to 7340032; see [UDP buffer limits](#udp-buffer-limits) |
-| `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
+| `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records (each run's job without its or its services' environments), markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `<data dir>/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
 | `<data dir>/runner/artifacts` | allmyram-runner, 0700 | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from staging when the run ends. Deleted when that laptop confirms its fetch, when it expires (checked each minute), below the [free-space floor](#the-free-space-floor), or when the laptop's key is revoked; an archive no run record keeps is removed when the runner starts. Other files in the directory are left alone |

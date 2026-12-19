@@ -946,7 +946,11 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		if waits {
 			cur.State, cur.WaitingFor = WaitingForServices, healthWaitedOn(cur.Job, nil)
 		}
+		// The stored job has no environments (see Record.Job); the
+		// containers still to start need them, so the job held here stays.
+		j := rec.Job
 		rec = *cur
+		rec.Job = j
 		return true
 	})
 	if err == nil && !recorded && ctl.cancelRequested() {
@@ -1791,6 +1795,13 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.log.Warn("shut down while reconciling; the next start stops the runs left", "err", ctx.Err())
 			return nil
 		}
+		// A runner from before records kept environments; writing the
+		// record again leaves them out (see Record.Job).
+		if holdsEnvironment(rec.Job) {
+			if _, err := r.update(rec.RunID, func(*Record) bool { return true }); err != nil {
+				r.log.Error("rewrite a run record without its job's environments", "run_id", rec.RunID, "err", err)
+			}
+		}
 		if !active(rec.State) && !rec.TeardownPending {
 			r.removeStaged(rec.RunID)
 			continue
@@ -1842,6 +1853,12 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	r.removeOrphanArchives()
 	r.startArtifactSweeper()
 	return nil
+}
+
+// holdsEnvironment reports whether j, or any of its services, sets an
+// environment variable.
+func holdsEnvironment(j job.Job) bool {
+	return len(j.Env) > 0 || slices.ContainsFunc(j.Services, func(s job.Service) bool { return len(s.Env) > 0 })
 }
 
 // jobNeverRan reports whether a run's record says its job never ran: its

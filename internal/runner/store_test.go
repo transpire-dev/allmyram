@@ -65,6 +65,41 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
+// A job's environments can hold secrets (an --env value, a tracked
+// env_file's), and no one reads them from the record once the sandbox is
+// made, so the store never writes them. Put leaves the caller's record as
+// it was.
+func TestStoreLeavesEnvironmentsOut(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	rec := sampleRecord("run1", "k1")
+	rec.Job.Env = map[string]string{"TOKEN": "job-secret"}
+	rec.Job.Services = []job.Service{{Name: "db", Image: "postgres:17", Env: map[string]string{"PASSWORD": "db-secret"}}}
+	if err := s.Put(rec); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(s.Dir, "run1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"job-secret", "db-secret", "TOKEN", "PASSWORD"} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("record file holds %q:\n%s", secret, raw)
+		}
+	}
+	got, err := s.Get("run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := sampleRecord("run1", "k1")
+	want.Job.Services = []job.Service{{Name: "db", Image: "postgres:17"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	if rec.Job.Env["TOKEN"] != "job-secret" || rec.Job.Services[0].Env["PASSWORD"] != "db-secret" {
+		t.Errorf("Put changed the caller's record: %+v", rec.Job)
+	}
+}
+
 // The first Put makes the runs directory, as on a fresh install.
 func TestStorePutCreatesItsDirectory(t *testing.T) {
 	s := &Store{Dir: filepath.Join(t.TempDir(), "state", "runs")}

@@ -299,6 +299,53 @@ func TopLevel(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
+// Ignored reports whether Take leaves path out of the snapshot of the
+// working tree repoDir is in because .gitignore excludes it: it is
+// untracked and ignored. path is placed as TreePath places it; one outside
+// the tree is an error.
+func Ignored(ctx context.Context, repoDir, path string) (bool, error) {
+	rel, err := TreePath(ctx, repoDir, path)
+	if err == nil && rel == "" {
+		err = fmt.Errorf("%s is outside the working tree", path)
+	}
+	if err != nil {
+		return false, err
+	}
+	top, err := TopLevel(ctx, repoDir)
+	if err != nil {
+		return false, err
+	}
+	// A tracked file is in the snapshot whatever .gitignore says. ls-files
+	// lists the name and what is tracked under a directory of the name, so
+	// only an entry as deep as the name is the name itself. It is compared
+	// by depth, not spelling: with core.precomposeunicode git gives the
+	// name precomposed, though the directory entry, and rel, may not be.
+	tracked, err := git(ctx, top, nil, nil, "--literal-pathspecs", "ls-files", "-z", "--", rel)
+	if err != nil {
+		return false, err
+	}
+	depth := strings.Count(rel, "/")
+	for _, entry := range strings.Split(string(tracked), "\x00") {
+		if entry != "" && strings.Count(entry, "/") == depth {
+			return false, nil
+		}
+	}
+	// check-ignore exits 0 for an ignored path and 1 for one that isn't. It
+	// reads pathspec magic at the start of a path, such as ":(top)", and
+	// refuses --literal-pathspecs, so "./" keeps the name literal; without
+	// --no-index it would also take wildcards in the name as a pattern
+	// matching tracked files, and answer for them.
+	_, err = git(ctx, top, nil, nil, "check-ignore", "--no-index", "-q", "--", "./"+rel)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, err
+}
+
 // OriginURL returns remote.origin.url without the parts that can hold
 // secrets, or "" when the repo has no origin. A URL loses its user,
 // password, query and fragment. A remote helper's address

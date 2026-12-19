@@ -46,6 +46,9 @@ func newRepo(t *testing.T) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	// GIT_CONFIG would send git config's writes below to another file.
+	t.Setenv("GIT_CONFIG", "") // restores the old value after the test
+	os.Unsetenv("GIT_CONFIG")
 	// Resolve symlinks (macOS /var -> /private/var) so paths compare equal.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -56,6 +59,9 @@ func newRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	runGit(t, repo, "init", "-q")
+	// git reads a global ignore file even unconfigured; the repo ignores
+	// only what its own .gitignore says.
+	runGit(t, repo, "config", "core.excludesFile", "/dev/null")
 	runGit(t, repo, "config", "user.name", "Test")
 	runGit(t, repo, "config", "user.email", "test@example.com")
 	writeFile(t, repo, "committed.txt", "committed\n")
@@ -460,6 +466,65 @@ func TestTopLevel(t *testing.T) {
 	}
 	if _, err := TopLevel(ctx, t.TempDir()); err == nil {
 		t.Error("outside a repo: want an error")
+	}
+}
+
+// Ignored answers for what Take leaves out: an untracked file .gitignore
+// excludes, and not a tracked one, whatever .gitignore says. A path is
+// placed as TreePath places it, so one reached through a symlink to the
+// tree counts. A name spelled like pathspec magic or holding wildcards is
+// that name alone: a tracked file the wildcards match changes nothing.
+func TestIgnored(t *testing.T) {
+	repo := newRepo(t)
+	ctx := context.Background()
+	writeFile(t, repo, ".gitignore", "*.secret\n:(top)*\n")
+	writeFile(t, repo, "a.secret", "x\n")
+	writeFile(t, repo, ":(top)untracked.txt", "x\n")
+	writeFile(t, repo, "b1.secret", "x\n")
+	writeFile(t, repo, "b[1].secret", "x\n")
+	runGit(t, repo, "add", "-f", "b1.secret")
+	// A tracked directory replaced by an ignored file of its name, the
+	// deletion not yet staged: the file itself is not tracked.
+	if err := os.MkdirAll(filepath.Join(repo, "dir.secret"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "dir.secret/inside", "x\n")
+	runGit(t, repo, "add", "-f", "dir.secret/inside")
+	if err := os.RemoveAll(filepath.Join(repo, "dir.secret")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "dir.secret", "x\n")
+	// With core.precomposeunicode (macOS's default), the index holds a
+	// decomposed name precomposed, as the directory entry doesn't.
+	runGit(t, repo, "config", "core.precomposeunicode", "true")
+	decomposed := "cafe\u0301.secret"
+	writeFile(t, repo, decomposed, "x\n")
+	runGit(t, repo, "add", "-f", decomposed)
+	writeFile(t, repo, "tracked.secret", "x\n")
+	writeFile(t, repo, "untracked.txt", "x\n")
+	runGit(t, repo, "add", "-f", "tracked.secret")
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(repo, link); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{
+		filepath.Join(repo, "a.secret"):            true,
+		filepath.Join(link, "a.secret"):            true,
+		filepath.Join(repo, "tracked.secret"):      false,
+		filepath.Join(repo, "untracked.txt"):       false,
+		filepath.Join(repo, ":(top)untracked.txt"): true,
+		filepath.Join(repo, "b[1].secret"):         true,
+		filepath.Join(repo, "b1.secret"):           false,
+		filepath.Join(repo, "dir.secret"):          true,
+		filepath.Join(repo, decomposed):            false,
+		filepath.Join(repo, "committed.txt"):       false,
+	} {
+		if got, err := Ignored(ctx, repo, path); err != nil || got != want {
+			t.Errorf("Ignored(%s) = %v, %v; want %v", path, got, err, want)
+		}
+	}
+	if _, err := Ignored(ctx, repo, filepath.Join(t.TempDir(), "outside")); err == nil {
+		t.Error("outside the tree: want an error")
 	}
 }
 
