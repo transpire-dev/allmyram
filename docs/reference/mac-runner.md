@@ -95,9 +95,9 @@ differs from a Linux runner:
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
   isn't in `allmyram-warden`, containerd's socket group, and its unit hides
   `/run/allmyram/containerd`. The VM's containerd does not pull through
-  it yet: it fetches images, and the redirects registries answer with,
-  directly. The Linux runner's proxy drop-in comes to the VM with its next
-  image build.
+  it: it fetches images, and the redirects registries answer with,
+  directly. The image has no copy of the Linux runner's proxy drop-in for
+  containerd.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
