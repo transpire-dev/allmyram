@@ -81,8 +81,8 @@ installs as the owner's user, and the only root is inside its VM.
   its blobs come from, so on a Linux runner containerd fetches them through
   the jobs' egress proxy, and a redirect is held to the same address
   checks as a job's request. Go never sends `localhost` or a loopback
-  address to a proxy, so a redirect to the host's own loopback is the one
-  fetch the proxy does not see. The Mac runner's VM does not do this yet: its
+  address to a proxy, so containerd fetches those directly: a registry the
+  owner allowed on loopback, and a redirect to the host's own loopback. The Mac runner's VM does not do this yet: its
   containerd fetches directly.
 
 ## Closed unless deliberately opened
