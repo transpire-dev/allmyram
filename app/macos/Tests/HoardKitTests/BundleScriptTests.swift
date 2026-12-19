@@ -81,7 +81,9 @@ import Testing
         let resources = app.appendingPathComponent("Contents/Resources")
         let icon = try Data(contentsOf: resources.appendingPathComponent("\(name).icns"))
         #expect(icon.prefix(4) == Data("icns".utf8))
-        let licence = try String(contentsOf: resources.appendingPathComponent("ram-LICENSE.txt"), encoding: .utf8)
-        #expect(licence.contains("Apache License"))
+        let notice = try String(contentsOf: resources.appendingPathComponent("ram-LICENSE.txt"), encoding: .utf8)
+        #expect(notice.contains("Google"))
+        let licence = try String(contentsOf: resources.appendingPathComponent("LICENSE.txt"), encoding: .utf8)
+        #expect(licence.contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"))
     }
 }

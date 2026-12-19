@@ -55,8 +55,10 @@ fi
 rm -rf "$out"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
 cp "$binary" "$out/Contents/MacOS/Hoard"
-icon=$(dirname "${BASH_SOURCE[0]}")/Icon
-cp "$icon/Hoard.icns" "$icon/ram-LICENSE.txt" "$out/Contents/Resources/"
+here=$(dirname "${BASH_SOURCE[0]}")
+cp "$here/Icon/Hoard.icns" "$here/Icon/ram-LICENSE.txt" "$out/Contents/Resources/"
+# The ram's notice names the Apache License 2.0, which is also allmyram's.
+cp "$here/../../LICENSE" "$out/Contents/Resources/LICENSE.txt"
 cat > "$out/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

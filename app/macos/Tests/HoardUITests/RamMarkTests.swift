@@ -48,4 +48,24 @@ import Testing
         #expect(both.height == alone.height)
         #expect(alone.height <= 18)
     }
+
+    @Test func drawsTheRamAndTheSymbol() throws {
+        let ramWidth = Int(RamMark.menuBar(symbol: nil).size.width)
+        let image = RamMark.menuBar(symbol: Symbols.attention)
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(image.size.width), pixelsHigh: Int(image.size.height),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        image.draw(in: NSRect(origin: .zero, size: image.size))
+        func drawn(_ columns: Range<Int>) -> Int {
+            columns.reduce(0) { n, x in
+                n + (0..<rep.pixelsHigh).count { (rep.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.3 }
+            }
+        }
+        #expect(drawn(0..<ramWidth) > 80)
+        #expect(drawn(ramWidth + 2..<rep.pixelsWide) > 20)
+    }
 }
