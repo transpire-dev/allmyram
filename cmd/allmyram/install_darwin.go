@@ -32,6 +32,7 @@ import (
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/limavm"
 	"allmyram.org/internal/preflight"
+	"allmyram.org/internal/registries"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
 	"allmyram.org/internal/tartvm"
@@ -649,9 +650,9 @@ func readIfExists(path string) ([]byte, error) {
 }
 
 // checkRegistries refuses a registry allowlist, read from path, that the
-// runner could not read (parseRegistries).
+// runner could not read (registries.Parse).
 func checkRegistries(path string, text []byte) error {
-	if _, err := parseRegistries(text); err != nil {
+	if _, err := registries.Parse(text); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	return nil

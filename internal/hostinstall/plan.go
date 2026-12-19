@@ -19,6 +19,7 @@ import (
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/preflight"
+	"allmyram.org/internal/registries"
 )
 
 // Plan is what install will do, decided before anything changes.
@@ -49,8 +50,7 @@ type Plan struct {
 }
 
 var (
-	dnsLabel     = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
-	registryHost = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$`)
+	dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 )
 
 // PlanInstall checks every input and host fact and returns what install will
@@ -334,25 +334,15 @@ func checkKeyPair(priv, pub []byte) error {
 	return nil
 }
 
-// readRegistries returns the host[:port] lines of path, dropping blank lines
-// and # comments.
+// readRegistries reads the registry allowlist at path (registries.Parse).
 func readRegistries(path string) ([]string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("--registries: %w", err)
 	}
-	var regs []string
-	for i, line := range strings.Split(string(b), "\n") {
-		line, _, _ = strings.Cut(line, "#")
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if !registryHost.MatchString(line) {
-			// The file is read as root; its contents stay out of the error.
-			return nil, fmt.Errorf("--registries %s: line %d is not host[:port]; fix or remove it", path, i+1)
-		}
-		regs = append(regs, line)
+	regs, err := registries.Parse(b)
+	if err != nil {
+		return nil, fmt.Errorf("--registries %s: %w", path, err)
 	}
 	return regs, nil
 }

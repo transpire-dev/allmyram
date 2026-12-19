@@ -432,7 +432,7 @@ func TestInstallRefusesBadInputs(t *testing.T) {
 				panic(err)
 			}
 			return []string{"--limactl", e.limactl, "--registries", p}
-		}, want: "ghcr.io/owner"},
+		}, want: "regs: line 1 is not host[:port]"},
 		"--join without an invite": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--join"} }, want: "no invite"},
 		"--join with a bad invite": {args: func(e installEnv) []string { return []string{"--limactl", e.limactl, "--join"} }, stdin: "not an invite\n", want: "allmyram invite"},
 		"an unknown flag": {args: func(e installEnv) []string {

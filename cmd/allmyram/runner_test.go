@@ -313,9 +313,9 @@ func TestHTTPFetchRefusesWebPage(t *testing.T) {
 }
 
 // The owner's registry allowlist, if the state dir has one, goes into the
-// VM's warden.json, read as the installer reads one: a host[:port] per line, #
-// comments and spaces dropped. No file means the warden's defaults; a file
-// with no registry in it allows none.
+// VM's warden.json, read as the installer reads one (registries.Parse). No
+// file means the warden's defaults; a file with no registry in it allows
+// none.
 func TestOwnerRegistries(t *testing.T) {
 	stateDir := t.TempDir()
 	if got, err := ownerRegistries(stateDir); got != nil || err != nil {
@@ -337,8 +337,8 @@ func TestOwnerRegistries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(stateDir, "registries"), []byte("ghcr.io\nhttps://evil/\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ownerRegistries(stateDir); err == nil || !strings.Contains(err.Error(), "https://evil/ is not a registry host[:port]") {
-		t.Errorf("bad line: err %v, want one naming it", err)
+	if _, err := ownerRegistries(stateDir); err == nil || !strings.Contains(err.Error(), "registries: line 2 is not host[:port]") {
+		t.Errorf("bad line: err %v, want one naming the file and the line's number", err)
 	}
 }
 

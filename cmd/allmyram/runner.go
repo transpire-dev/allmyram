@@ -4,8 +4,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -19,7 +17,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -30,6 +27,7 @@ import (
 	"allmyram.org/internal/egress"
 	"allmyram.org/internal/limavm"
 	"allmyram.org/internal/preflight"
+	"allmyram.org/internal/registries"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/selfcheck"
 	"allmyram.org/internal/skew"
@@ -342,33 +340,11 @@ func ownerRegistries(stateDir string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the registry allowlist: %w", err)
 	}
-	registries, err := parseRegistries(b)
+	regs, err := registries.Parse(b)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return registries, nil
-}
-
-var registryRE = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
-
-// parseRegistries reads a registry allowlist as allmyram-warden install
-// does: one host[:port] per line, after its # comment and spaces are gone.
-// The list is never nil.
-func parseRegistries(text []byte) ([]string, error) {
-	registries := []string{}
-	sc := bufio.NewScanner(bytes.NewReader(text))
-	for sc.Scan() {
-		line, _, _ := strings.Cut(sc.Text(), "#")
-		line = strings.Join(strings.Fields(line), "")
-		if line == "" {
-			continue
-		}
-		if !registryRE.MatchString(line) {
-			return nil, fmt.Errorf("%s is not a registry host[:port]", line)
-		}
-		registries = append(registries, line)
-	}
-	return registries, sc.Err()
+	return regs, nil
 }
 
 // downloadTimeout bounds one download, such as the VM image's 272 MB:
