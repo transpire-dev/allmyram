@@ -66,4 +66,22 @@ import Testing
         #expect(FileManager.default.isExecutableFile(atPath: app.appendingPathComponent("Contents/MacOS/Hoard").path))
         #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent("Contents/Info.plist").path))
     }
+
+    /// Finder and notifications show the icon the Info.plist names, and the
+    /// drawing's licence travels with it.
+    @Test func carriesItsIcon() throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let app = dir.appendingPathComponent("Hoard.app")
+        let (status, stderr) = try Self.bundle(out: app.path)
+        #expect(status == 0, "\(stderr)")
+        let plist = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")), format: nil) as? [String: Any]
+        let name = try #require(plist?["CFBundleIconFile"] as? String)
+        let resources = app.appendingPathComponent("Contents/Resources")
+        let icon = try Data(contentsOf: resources.appendingPathComponent("\(name).icns"))
+        #expect(icon.prefix(4) == Data("icns".utf8))
+        let licence = try String(contentsOf: resources.appendingPathComponent("ram-LICENSE.txt"), encoding: .utf8)
+        #expect(licence.contains("Apache License"))
+    }
 }

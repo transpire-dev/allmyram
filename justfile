@@ -337,6 +337,12 @@ app:
     codesign --verify --strict "$app"
     echo "app: built $app, signed ad hoc"
 
+# The result is checked in, so building the app needs nothing from here. The ram is Noto Emoji's, under Apache-2.0.
+[group('app')]
+[doc("Draw the Mac app's icon, app/macos/Icon/Hoard.icns, from ram.svg. Use after changing the drawing or its background.")]
+app-icon:
+    swift app/macos/Icon/draw-icon.swift app/macos/Icon/ram.svg app/macos/Icon/Hoard.icns
+
 # Renders with HoardFixtures' made-up hoard and no network, so nothing here reads the real hoard or ~/.config/allmyram.
 [group('app')]
 [doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Use to judge the look after changing a view.")]

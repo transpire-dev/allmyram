@@ -46,6 +46,9 @@ what they know without it.
   starts `allmyram serve` and shows only what `serve` tells it. Build it
   with `just app`; that build is signed ad hoc. Releases carry it too, as
   below.
+- **Hoard's icon is a ram**, for all my RAM, on circuit-board green; the menu
+  bar shows its face in one colour. The drawing is from Google's Noto
+  Emoji, under the Apache License 2.0.
 - **Hoard is released**, as `Hoard-vX.Y.Z.zip` beside the tarballs, signed
   with Transpire LLC's Developer ID and notarized by Apple. It carries its
   own `allmyram` and runs it unless Settings names another. Its Settings has

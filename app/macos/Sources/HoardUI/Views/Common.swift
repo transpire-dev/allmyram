@@ -66,15 +66,9 @@ public struct StatusLabel: View {
 
     public init(_ badge: StatusBadge) { self.badge = badge }
 
-    /// The app's mark: all my RAM.
-    static let ram = "\u{1F40F}"
-
     public var body: some View {
         HStack(spacing: 3) {
-            Text(StatusLabel.ram)
-            if badge.state != .allWell {
-                Image(systemName: badge.mark.symbol)
-            }
+            Image(nsImage: RamMark.menuBar(symbol: badge.state == .allWell ? nil : badge.mark.symbol))
             if let n = badge.count {
                 Text("\(n)").monospacedDigit()
             }

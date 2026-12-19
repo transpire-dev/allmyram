@@ -2,8 +2,8 @@
 # Copyright 2026 Gavin Carothers
 # SPDX-License-Identifier: Apache-2.0
 #
-# Write Hoard.app from a built Hoard binary: the executable and an
-# Info.plist. It does not sign. `just app` calls it for the development
+# Write Hoard.app from a built Hoard binary: the executable, the icon and
+# an Info.plist. It does not sign. `just app` calls it for the development
 # build and signs ad hoc; the release workflow calls it with the release
 # identifier and version, adds the CLI under Contents/Helpers and signs.
 #
@@ -53,8 +53,10 @@ fi
 [[ -x $binary ]] || { echo "bundle.sh: no executable at $binary" >&2; exit 1; }
 
 rm -rf "$out"
-mkdir -p "$out/Contents/MacOS"
+mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
 cp "$binary" "$out/Contents/MacOS/Hoard"
+icon=$(dirname "${BASH_SOURCE[0]}")/Icon
+cp "$icon/Hoard.icns" "$icon/ram-LICENSE.txt" "$out/Contents/Resources/"
 cat > "$out/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -62,6 +64,7 @@ cat > "$out/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleIdentifier</key><string>$id</string>
     <key>CFBundleExecutable</key><string>Hoard</string>
+    <key>CFBundleIconFile</key><string>Hoard</string>
     <key>CFBundleName</key><string>Hoard</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
