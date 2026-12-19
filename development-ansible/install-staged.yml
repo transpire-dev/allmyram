@@ -10,22 +10,26 @@
 #
 # A previous version is kept before the installer overwrites it when `keep_previous` is true.
 # Not `become`: the sudo rule on the Linux hosts allows the installer path, not `sudo sh -c`.
+#
+# `ask_version` is a sh script whose $0 is the binary to ask. v0.1.2 and older have a version command and no --version,
+# and an upgrade or a rollback can have one of those on either side.
 - name: Work out the installed binaries' place
   ansible.builtin.set_fact:
+    ask_version: '"$0" --version 2>/dev/null || "$0" version'
     binaries: "{{ ['allmyram', 'allmyram-warden'] if allmyram_os == 'linux' else ['allmyram'] }}"
     installed_dir: "{{ '/usr/local/bin' if allmyram_os == 'linux' else home.stdout ~ '/Library/Application Support/allmyram/bin' }}"
     installer: "{{ staging ~ ('/allmyram-warden' if allmyram_os == 'linux' else '/allmyram') }}"
 
 - name: Read the staged versions
   ansible.builtin.command:
-    argv: ["{{ staging }}/{{ item }}", version]
+    argv: [sh, -c, "{{ ask_version }}", "{{ staging }}/{{ item }}"]
   loop: "{{ binaries }}"
   register: staged
   changed_when: false
 
 - name: Read the installed versions
   ansible.builtin.command:
-    argv: ["{{ installed_dir }}/{{ item }}", version]
+    argv: [sh, -c, "{{ ask_version }}", "{{ installed_dir }}/{{ item }}"]
   loop: "{{ binaries }}"
   register: installed
   changed_when: false
@@ -67,7 +71,7 @@
 
 - name: Read the installed versions again
   ansible.builtin.command:
-    argv: ["{{ installed_dir }}/{{ item }}", version]
+    argv: [sh, -c, "{{ ask_version }}", "{{ installed_dir }}/{{ item }}"]
   loop: "{{ binaries }}"
   register: installed_after
   changed_when: false

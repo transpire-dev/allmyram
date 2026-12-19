@@ -90,9 +90,9 @@ jobs:
             fi
           fi
           for prog in allmyram allmyram-warden; do
-            got=$("dist/linux-amd64/$prog" version | head -n 1)
+            got=$("dist/linux-amd64/$prog" --version | head -n 1)
             if [[ $got != "$prog $want" ]]; then
-              echo "::error::dist/linux-amd64/$prog version says '$got', want '$prog $want'"
+              echo "::error::dist/linux-amd64/$prog --version says '$got', want '$prog $want'"
               fail=1
             fi
           done

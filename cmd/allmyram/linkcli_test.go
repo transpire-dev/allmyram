@@ -179,6 +179,14 @@ func TestCommandVersionOfEitherKind(t *testing.T) {
 	}
 }
 
+// A wrapper may print its usage and exit 0 for a flag it does not know.
+func TestCommandVersionSkipsUsageText(t *testing.T) {
+	p := writeScript(t, "#!/bin/sh\n[ \"$1\" = version ] && echo allmyram v0.1.2 || echo Usage: allmyram COMMAND\n", 0o755)
+	if got := commandVersion(p); got != "v0.1.2" {
+		t.Errorf("commandVersion = %q, want v0.1.2", got)
+	}
+}
+
 func TestCommandVersionHangs(t *testing.T) {
 	p := writeScript(t, "#!/bin/sh\nexec sleep 10\n", 0o755)
 	start := time.Now()

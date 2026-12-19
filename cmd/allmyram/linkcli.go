@@ -178,7 +178,7 @@ func commandVersion(path string) string {
 			continue
 		}
 		line, _, _ := strings.Cut(string(out), "\n")
-		if f := strings.Fields(line); len(f) >= 2 {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == "allmyram" {
 			return f[1]
 		}
 	}
