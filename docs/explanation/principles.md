@@ -76,7 +76,10 @@ installs as the owner's user, and the only root is inside its VM.
 - The warden stays small enough to read in one sitting, because through
   containerd it is effectively root.
 - Image pulls are limited to registries on the owner's allowlist, which the
-  warden reads from root-owned config, never from a request.
+  warden reads from root-owned config, never from a request. A registry
+  still decides where its blobs come from, so containerd fetches them
+  through the same egress proxy as the jobs, and a redirect to the owner's
+  network is refused like a job's request.
 
 ## Closed unless deliberately opened
 

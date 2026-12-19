@@ -94,7 +94,10 @@ differs from a Linux runner:
   `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods` as
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
   isn't in `allmyram-warden`, containerd's socket group, and its unit hides
-  `/run/allmyram/containerd`.
+  `/run/allmyram/containerd`. The VM's containerd does not pull through
+  it yet: it fetches images, and the redirects registries answer with,
+  directly. The Linux runner's proxy drop-in comes to the VM with its next
+  image build.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
@@ -165,7 +168,7 @@ allmyram install: git 2.39.5 at /usr/bin/git is too old. The runner needs git 2.
 | `--limactl PATH` | absolute path of limactl, Lima 2.3 or later |
 | `--name NAME` | runner name; default the short host name, lowercased |
 | `--host-key FILE` | use this host key and `FILE.pub`; a new key needs a new join |
-| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
+| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden; read as [on Linux](linux-runner.md#allmyram-warden-install) |
 
 `--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns.
 `install` first checks the [host tools](#host-tools), then waits up
