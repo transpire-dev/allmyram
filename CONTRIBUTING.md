@@ -1,5 +1,16 @@
 # Contributing
 
+## Report a problem
+
+[Open an issue](https://github.com/transpire-dev/allmyram/issues/new/choose).
+Issues are public, so take out host names, addresses and keys first. Report
+a security problem privately instead, as [SECURITY.md](SECURITY.md) says.
+
+`gh issue create` and the API skip the form. If you use them, or you are an
+agent filing for someone, answer the questions in
+[bug.yml](.github/ISSUE_TEMPLATE/bug.yml) in the issue's text, and have the
+person read it before you post it.
+
 ## Code
 
 Before opening a pull request, run the local checks:

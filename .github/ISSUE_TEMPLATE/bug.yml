@@ -1,0 +1,62 @@
+name: Report a bug
+description: Something in allmyram or Hoard went wrong or did something you did not expect
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This issue will be public.** Before you paste output or add a screenshot, take out host names, IP addresses, tailnet names, keys, tokens and join invites. `allmyram info`, `allmyram hoard` and Hoard's window show the names of your machines.
+
+        If this is a security problem, don't report it here: [report it privately](https://github.com/transpire-dev/allmyram/security/advisories/new).
+  - type: checkboxes
+    id: part
+    attributes:
+      label: Where did it go wrong?
+      description: Tick all that apply.
+      options:
+        - label: Hoard, the Mac app
+        - label: The `allmyram` command on your laptop
+        - label: A Linux runner
+        - label: A Mac runner
+        - label: The sink
+        - label: Installing or upgrading
+        - label: The documentation
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+      description: Include the exact error message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we make it happen?
+      description: The command you ran with its flags, or what you clicked. If it doesn't happen every time, say how often.
+    validations:
+      required: true
+  - type: textarea
+    id: version
+    attributes:
+      label: Version
+      description: What `allmyram --version` prints on your laptop, or `allmyram version` on v0.1.2 and older. If a runner or the sink is involved, add what it prints there too. If you can't run it, give the release you downloaded.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating systems
+      description: Your laptop's, and the runner's or sink's if one is involved.
+      placeholder: macOS 15.6 laptop, Debian 13 runner
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Optional. The lines around the failure, with private details taken out.
+        Linux runner: `sudo journalctl -u allmyram-runner -u allmyram-warden`. Linux sink: `sudo journalctl -u allmyram-sink`.
+        Mac runner: `~/Library/Logs/allmyram/runner.log`. Mac sink: `~/Library/Logs/allmyram-sink/sink.log`.
+      render: text
