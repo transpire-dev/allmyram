@@ -65,6 +65,12 @@ type Proxy struct {
 	IdleTimeout time.Duration
 	// ResolveTimeout bounds the lookup of a hostname. Zero means ten seconds.
 	ResolveTimeout time.Duration
+	// LocalNetworks returns the networks on the host's own interfaces, which
+	// Decide refuses: the host and its LAN neighbours can hold globally
+	// routable addresses, an ISP's IPv6 prefix or a VPS's public subnet. It
+	// is called for every request, so addresses the host gains or loses
+	// count at once. Nil means the interfaces of this machine.
+	LocalNetworks func() ([]netip.Prefix, error)
 
 	mu    sync.Mutex // guards conns
 	conns map[netip.Addr]int
@@ -312,7 +318,14 @@ func (p *Proxy) connectUpstream(ctx context.Context, c net.Conn, r *request) (ne
 		p.refuseAndClose(c, http.StatusBadGateway, "resolve failed")
 		return nil, false
 	}
-	allowed, rule := Decide(r.resolved)
+	local, err := p.localNetworks()
+	if err != nil {
+		// Without them a neighbour can't be told from the internet.
+		p.logDecision(r, "error", "local-networks-unknown")
+		p.refuseAndClose(c, http.StatusBadGateway, "cannot read the host's networks")
+		return nil, false
+	}
+	allowed, rule := Decide(r.resolved, local)
 	if !allowed {
 		p.logDecision(r, "deny", rule)
 		p.refuseAndClose(c, http.StatusForbidden, rule)
@@ -358,6 +371,13 @@ func forward(req *http.Request, up io.Writer) error {
 	req.Close = true
 	req.RequestURI = ""
 	return req.Write(up)
+}
+
+func (p *Proxy) localNetworks() ([]netip.Prefix, error) {
+	if p.LocalNetworks == nil {
+		return hostNetworks()
+	}
+	return p.LocalNetworks()
 }
 
 func (p *Proxy) resolveTimeout() time.Duration {
