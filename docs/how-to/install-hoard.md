@@ -1,6 +1,8 @@
 # How to install Hoard
 
-Hoard is the Mac app for watching your hoard: a menu bar item and a window
+allmyram runs development jobs on your spare machines, the runners; together
+they are your hoard ([How allmyram runs](../explanation/how-allmyram-runs.md)
+says more). Hoard is the Mac app for watching your hoard: a menu bar item and a window
 with the runs, their output and the runners. It comes in each release as a
 signed, notarized zip. It also carries its own copy of `allmyram`, so it
 runs with nothing else installed, and it can put that copy on your `PATH`
@@ -9,25 +11,33 @@ for Terminal.
 ![Hoard's window on the Runs tab: eight runs, with a failed go test selected and its details and output beside the list](../images/hoard/runs-light.png#only-light){ width="1024" height="678" }
 ![Hoard's window on the Runs tab: eight runs, with a failed go test selected and its details and output beside the list](../images/hoard/runs-dark.png#only-dark){ width="1024" height="678" }
 
-You need an Apple-silicon Mac with macOS 15 or later. Hoard shows what the
-laptop's `allmyram serve` shows, so it has runs to show once the laptop is
-[set up](set-up-the-laptop.md) with `allmyram init`. You can install Hoard
-first and use its command-line tool for `allmyram init` and the rest of the
-set-up.
+You need an Apple-silicon Mac with macOS 15 or later.
+
+Hoard only watches: it shows runs and runners, and can cancel a run, but
+setting up the laptop and adding runners is done with the `allmyram`
+command. So Hoard has nothing to show until the laptop is
+[set up](set-up-the-laptop.md) with `allmyram init` and has a runner. You
+can install Hoard first and use its command-line tool for `allmyram init`
+and the rest of the set-up.
 
 ## Install
 
-1. Download `Hoard-vX.Y.Z.zip` from the newest `vX.Y.Z` release on the
-   [releases page](https://github.com/transpire-dev/allmyram/releases). A
-   browser is fine: the app is signed and notarized, so the first time you
-   open it macOS only asks you once to confirm opening an app downloaded
-   from the Internet, and gives no other warning. To check the download
-   first, use the `SHA512SUMS` file from the release with
-   `shasum -a 512 -c SHA512SUMS --ignore-missing`, and
-   `gh attestation verify Hoard-vX.Y.Z.zip --repo transpire-dev/allmyram`.
+1. Go to the newest `vX.Y.Z` release on the
+   [releases page](https://github.com/transpire-dev/allmyram/releases), and
+   under Assets download `Hoard-vX.Y.Z.zip`. The `.tar.gz` files there are
+   the command alone, and the `vmimage-...` releases hold only the Mac VM
+   image. Hoard is in v0.1.4 and later.
+
+    A browser is fine: the app is signed and notarized, so the first time you
+    open it macOS only asks you once to confirm opening an app downloaded
+    from the Internet, and gives no other warning.
+
+    To check the download first, use the `SHA512SUMS` file from the release
+    with `shasum -a 512 -c SHA512SUMS --ignore-missing`, and
+    `gh attestation verify Hoard-vX.Y.Z.zip --repo transpire-dev/allmyram`.
 
 2. Open the zip, which unpacks `Hoard.app`, and move it to your
-   Applications folder. Do this before you open it. If you open it from
+   Applications folder. **Do this before you open it.** If you open it from
    Downloads, macOS runs it from a temporary location that it takes away
    later, so Hoard does not start its `allmyram serve` from there and says
    to move it. Quit Hoard, move it to Applications and open it from there.
@@ -68,7 +78,8 @@ Settings. To use `allmyram` in Terminal as well:
     ```
 
     The first line is `allmyram vX.Y.Z`, the version of the Hoard you
-    installed.
+    installed. If the shell says `command not found`, `~/.local/bin` is not
+    on your PATH: see below.
 
 The link points into the app, so when you replace Hoard with a newer one in
 Applications, the command is upgraded too. If you move the app, Settings says
@@ -108,8 +119,20 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 
 ## Upgrade
 
-Download the new release's zip, and replace `Hoard.app` in Applications. Quit
-Hoard first. The `allmyram` command follows, as above.
+Hoard does not update itself. Download the new release's zip, and replace
+`Hoard.app` in Applications. Quit Hoard first. The `allmyram` command
+follows, as above, and Settings are kept.
+
+## Uninstall
+
+1. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
+2. If you installed the command-line tool, remove the link, which now
+   points nowhere: `rm ~/.local/bin/allmyram`.
+3. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
+
+This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to
+the `allmyram` command, not to Hoard: its config, day key and certificates.
+Your runners are untouched too.
 
 ## Report a problem
 

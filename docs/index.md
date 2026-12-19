@@ -32,8 +32,11 @@ for tasks, reference for facts, explanation for understanding.
 your laptop to a sandbox and back. Then [set up the
 laptop](how-to/set-up-the-laptop.md), add a [Linux](how-to/add-a-linux-runner.md)
 or [Mac](how-to/add-a-mac-runner.md) runner, and [run a job](how-to/run-a-job.md).
+On the Mac, [Hoard](how-to/install-hoard.md) is the app that shows your
+runners and runs, and the easiest way to install the `allmyram` command.
 
-Runners are Debian 13 hosts and Apple-silicon Macs.
+The laptop is an Apple-silicon Mac with Touch ID. Runners are Debian 13 or
+Bazzite hosts (amd64) and Apple-silicon Macs.
 
 ## How-to guides
 
