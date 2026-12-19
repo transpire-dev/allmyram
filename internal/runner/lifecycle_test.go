@@ -808,9 +808,9 @@ func TestReconcileStopsTheSandboxOfAnUnreadableRecord(t *testing.T) {
 	assertEmpty(t, g.cfg.StagingRoot)
 }
 
-// While a record can't be read, a keyed submit can't know whether its key
-// was used, so it is refused rather than risk a second run.
-func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
+// A keyed submit reads only the record its key names, so another run's
+// damaged record does not refuse it, and a repeat still finds its run.
+func TestKeyedSubmitWithAnotherRunsRecordUnreadable(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
@@ -819,15 +819,34 @@ func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
-	if err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") || !strings.Contains(err.Error(), "can't read the records") {
-		t.Errorf("keyed Submit: %v, want a refusal naming the unreadable record", err)
+	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"}
+	first, err := g.r.Submit(context.Background(), req)
+	if err != nil {
+		t.Fatalf("keyed Submit: %v", err)
 	}
-	if n := g.backend.createCount(); n != 0 {
-		t.Errorf("Create called %d times", n)
+	if again, err := g.r.Submit(context.Background(), req); err != nil || again != first {
+		t.Errorf("repeated keyed Submit: %q %v, want %q", again, err, first)
 	}
-	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err != nil {
-		t.Errorf("unkeyed Submit: %v", err)
+	if n := g.backend.createCount(); n != 1 {
+		t.Errorf("Create called %d times, want 1", n)
+	}
+}
+
+// Two clients that happen to send the same key get a run each.
+func TestKeyedSubmitIsPerClient(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	ids := map[string]bool{}
+	for range 2 {
+		key, _ := testClientKey(t)
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k", ClientKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[id] = true
+	}
+	if len(ids) != 2 {
+		t.Errorf("two clients' submits under one key gave runs %v, want two", ids)
 	}
 }
 

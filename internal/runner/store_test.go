@@ -86,15 +86,15 @@ func TestStoreGetMissing(t *testing.T) {
 func TestStoreFindByIdempotencyKey(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	for _, r := range []Record{sampleRecord("a", "ka"), sampleRecord("b", "kb")} {
-		if err := s.Put(r); err != nil {
+		if err := s.Create(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rec, ok, err := s.FindByIdempotencyKey("kb")
+	rec, ok, err := s.FindByIdempotencyKey("", "kb")
 	if err != nil || !ok || rec.RunID != "b" {
 		t.Fatalf("got %+v %v %v", rec, ok, err)
 	}
-	_, ok, err = s.FindByIdempotencyKey("zz")
+	_, ok, err = s.FindByIdempotencyKey("", "zz")
 	if err != nil || ok {
 		t.Fatalf("got ok=%v err=%v", ok, err)
 	}
@@ -102,18 +102,158 @@ func TestStoreFindByIdempotencyKey(t *testing.T) {
 
 func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
-	if err := s.Put(sampleRecord("nokey", "")); err != nil {
+	if err := s.Create(sampleRecord("nokey", "")); err != nil {
 		t.Fatal(err)
 	}
-	_, ok, err := s.FindByIdempotencyKey("")
+	_, ok, err := s.FindByIdempotencyKey("", "")
 	if err != nil || ok {
 		t.Fatalf("empty key matched: ok=%v err=%v", ok, err)
 	}
 }
 
+// A key belongs to the client that sent it: another client's run under the
+// same key is not a duplicate.
+func TestStoreIdempotencyKeyIsPerClient(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	a, b := sampleRecord("a", "k"), sampleRecord("b", "k")
+	a.ClientKeyID, b.ClientKeyID = "SHA256:alice", "SHA256:bob"
+	for _, r := range []Record{a, b} {
+		if err := s.Create(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for client, want := range map[string]string{"SHA256:alice": "a", "SHA256:bob": "b"} {
+		if rec, ok, err := s.FindByIdempotencyKey(client, "k"); err != nil || !ok || rec.RunID != want {
+			t.Errorf("client %s: got %q %v %v, want run %q", client, rec.RunID, ok, err, want)
+		}
+	}
+	if _, ok, err := s.FindByIdempotencyKey("SHA256:carol", "k"); err != nil || ok {
+		t.Errorf("a third client found another's run: ok=%v err=%v", ok, err)
+	}
+	// The fields are kept apart before hashing, so moving text from one to
+	// the other names a different entry.
+	if _, ok, err := s.FindByIdempotencyKey("SHA256:alic", "ek"); err != nil || ok {
+		t.Errorf("a shifted client ID and key found a run: ok=%v err=%v", ok, err)
+	}
+}
+
+// A lookup reads only the record its key names, so a damaged record of
+// another run does not stop keyed submits.
+func TestStoreFindByIdempotencyKeyIgnoresOtherDamagedRecords(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
+	if err := s.Create(sampleRecord("good", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "good" {
+		t.Errorf("hit: %+v %v %v", rec, ok, err)
+	}
+	if _, ok, err := s.FindByIdempotencyKey("", "other"); err != nil || ok {
+		t.Errorf("miss: ok=%v err=%v", ok, err)
+	}
+}
+
+// A damaged record that the key names might be the run: the lookup refuses
+// rather than start the job twice.
+func TestStoreFindByIdempotencyKeyRefusesItsOwnDamagedRecord(t *testing.T) {
+	logs := &logBuffer{}
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
+	if err := s.Create(sampleRecord("r-00000000000000bd", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := s.FindByIdempotencyKey("", "k")
+	var unreadable *UnreadableRecordsError
+	if !errors.As(err, &unreadable) || !slices.Equal(unreadable.RunIDs, []string{"r-00000000000000bd"}) {
+		t.Errorf("got %v, want an UnreadableRecordsError naming the run", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "unreadable run record") || !strings.Contains(got, "run_id=r-00000000000000bd") {
+		t.Errorf("the damaged record is not logged:\n%s", got)
+	}
+}
+
+// An entry whose record is gone, because the runner stopped between the
+// two writes or the record was pruned, is no run: the key is free again.
+func TestStoreDanglingIdempotencyEntry(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Create(sampleRecord("gone", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.Dir, "gone.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || ok {
+		t.Fatalf("dangling entry: ok=%v err=%v", ok, err)
+	}
+	if err := s.Create(sampleRecord("new", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "new" {
+		t.Errorf("after a new run: %+v %v %v", rec, ok, err)
+	}
+}
+
+// A state directory from before the index still finds its keyed runs: the
+// first lookup builds the index from the records, skipping (and logging)
+// any it can't read, and later lookups use only the index.
+func TestStoreBuildsIdempotencyIndexFromOldRecords(t *testing.T) {
+	logs := &logBuffer{}
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
+	old := sampleRecord("old", "k")
+	old.ClientKeyID = "SHA256:alice"
+	for _, r := range []Record{old, sampleRecord("nokey", "")} {
+		if err := s.Put(r); err != nil { // Put alone, as runners before the index did
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("SHA256:alice", "k"); err != nil || !ok || rec.RunID != "old" {
+		t.Fatalf("old keyed run: %+v %v %v", rec, ok, err)
+	}
+	if got := logs.String(); !strings.Contains(got, "run_id=r-00000000000000bd") {
+		t.Errorf("the skipped record is not logged:\n%s", got)
+	}
+	// A record put without the index after it was built is not found, which
+	// shows the lookup no longer scans the records.
+	late := sampleRecord("late", "k2")
+	if err := s.Put(late); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.FindByIdempotencyKey("", "k2"); err != nil || ok {
+		t.Errorf("lookup scanned the records: ok=%v err=%v", ok, err)
+	}
+	// The index lives beside the records without becoming one.
+	if list, unreadable, err := s.ListAll(); err != nil || len(list) != 3 || len(unreadable) != 1 {
+		t.Errorf("ListAll = %d records, %v, %v", len(list), unreadable, err)
+	}
+}
+
+// A build of the index cut short by a crash leaves no index, so the next
+// lookup builds it again.
+func TestStoreRebuildsAnUnfinishedIdempotencyIndex(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Put(sampleRecord("old", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.Dir, ".idempotency-build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "old" {
+		t.Fatalf("got %+v %v %v", rec, ok, err)
+	}
+	if _, err := os.Stat(filepath.Join(s.Dir, ".idempotency-build")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the build directory is left behind: %v", err)
+	}
+}
+
 // One damaged record must not take every other run with it, but it must
-// not vanish either: ListAll names it, and keyed lookups refuse while it is
-// there, since it might hold the key.
+// not vanish either: ListAll names it.
 func TestStoreUnreadableRecord(t *testing.T) {
 	logs := &logBuffer{}
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
@@ -138,12 +278,6 @@ func TestStoreUnreadableRecord(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "unreadable run record") || !strings.Contains(got, "run_id=r-00000000000000bd") {
 		t.Errorf("unreadable record not logged with its run ID:\n%s", got)
-	}
-	if _, _, err := s.FindByIdempotencyKey("other"); err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") {
-		t.Errorf("keyed lookup with an unreadable record: %v, want a refusal naming it", err)
-	}
-	if _, found, err := s.FindByIdempotencyKey(""); err != nil || found {
-		t.Errorf("unkeyed lookup: %v %v", found, err)
 	}
 }
 

@@ -652,7 +652,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	}
 	var ctl *runCtl
 	r.submitMu.Lock()
-	prev, found, err := r.store.FindByIdempotencyKey(req.IdempotencyKey)
+	prev, found, err := r.store.FindByIdempotencyKey(rec.ClientKeyID, req.IdempotencyKey)
 	if err == nil && !found {
 		// Only a new run is refused for the disk: a repeated key finds the
 		// run it already has.
@@ -664,7 +664,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		// finds an owner and a crash from here on leaves a record for
 		// Reconcile.
 		ctl = r.newCtl(rec.RunID, native)
-		if err = r.store.Put(rec); err != nil {
+		if err = r.store.Create(rec); err != nil {
 			r.releaseCtl(ctl, rec.RunID)
 		}
 	}
