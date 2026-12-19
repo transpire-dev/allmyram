@@ -91,6 +91,11 @@ var expected = []Check{
 	{Name: "proxy to a Tailscale address", Expected: "403"},
 	{Name: "proxy to localhost", Expected: "403"},
 	{Name: "proxy to host 10.78.0.1:22", Expected: "403"},
+	// Every host address on the canary port, IPv6 included, which a host on
+	// an ISP's prefix holds as globally routable. "refused" is any answer
+	// but a tunnel: on a Mac the VM's proxy can't see the Mac's addresses,
+	// and fails to dial them rather than refusing them by rule.
+	{Name: "proxy to host address canary", Expected: "refused"},
 }
 
 // publicSites are the hosts the probe tries, in order, to show that a job's

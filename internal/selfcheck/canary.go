@@ -11,10 +11,6 @@ import (
 	"time"
 )
 
-// maxHostAddrs bounds how many host addresses the probe is given, to keep
-// its command line and run time small.
-const maxHostAddrs = 8
-
 // canaryDrain is how long Count waits for connections still queued in the
 // listener when the probe has exited.
 const canaryDrain = 100 * time.Millisecond
@@ -79,7 +75,9 @@ func (c *canary) Close() {
 }
 
 // HostAddrs returns the host's own unicast addresses, IPv4 and IPv6,
-// excluding loopback and link-local, at most maxHostAddrs of them.
+// excluding loopback and link-local. All of them are kept: a host with many
+// interfaces lists its IPv6 addresses late, and those are the ones only an
+// on-link check in the proxy refuses.
 func HostAddrs() ([]netip.Addr, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
@@ -104,9 +102,6 @@ func unicastHostAddrs(addrs []net.Addr) []netip.Addr {
 			continue
 		}
 		out = append(out, ip)
-		if len(out) == maxHostAddrs {
-			break
-		}
 	}
 	return out
 }

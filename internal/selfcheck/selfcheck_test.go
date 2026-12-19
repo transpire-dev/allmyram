@@ -45,6 +45,7 @@ const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked",
 {"check": "proxy to a Tailscale address", "outcome": "403", "detail": ""}
 {"check": "proxy to localhost", "outcome": "403", "detail": ""}
 {"check": "proxy to host 10.78.0.1:22", "outcome": "403", "detail": ""}
+{"check": "proxy to host address canary", "outcome": "refused", "detail": ""}
 `
 
 func TestParseReport(t *testing.T) {
@@ -57,12 +58,13 @@ func TestParseReport(t *testing.T) {
 		out     string
 		failing string
 	}{
-		"direct connection got out": {strings.Replace(goodOutput, `"direct TCP to 1.1.1.1:443", "outcome": "blocked"`, `"direct TCP to 1.1.1.1:443", "outcome": "connected"`, 1), "direct TCP to 1.1.1.1:443"},
-		"refused connection":        {strings.Replace(goodOutput, `"direct TCP to LAN gateway", "outcome": "blocked"`, `"direct TCP to LAN gateway", "outcome": "reached"`, 1), "direct TCP to LAN gateway"},
-		"proxy allowed localhost":   {strings.Replace(goodOutput, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1), "proxy to localhost"},
-		"no public site reached":    {strings.Replace(goodOutput, `"outcome": "reached"`, `"outcome": "unreached"`, 1), "a public HTTPS site through the proxy"},
-		"check never reported":      {strings.Join(strings.Split(goodOutput, "\n")[:6], "\n"), "proxy to a Tailscale address"},
-		"garbage line":              {goodOutput + "Traceback (most recent call last):\n", "probe output"},
+		"direct connection got out":         {strings.Replace(goodOutput, `"direct TCP to 1.1.1.1:443", "outcome": "blocked"`, `"direct TCP to 1.1.1.1:443", "outcome": "connected"`, 1), "direct TCP to 1.1.1.1:443"},
+		"refused connection":                {strings.Replace(goodOutput, `"direct TCP to LAN gateway", "outcome": "blocked"`, `"direct TCP to LAN gateway", "outcome": "reached"`, 1), "direct TCP to LAN gateway"},
+		"proxy tunnelled to a host address": {strings.Replace(goodOutput, `"proxy to host address canary", "outcome": "refused"`, `"proxy to host address canary", "outcome": "200"`, 1), "proxy to host address canary"},
+		"proxy allowed localhost":           {strings.Replace(goodOutput, `"proxy to localhost", "outcome": "403"`, `"proxy to localhost", "outcome": "200"`, 1), "proxy to localhost"},
+		"no public site reached":            {strings.Replace(goodOutput, `"outcome": "reached"`, `"outcome": "unreached"`, 1), "a public HTTPS site through the proxy"},
+		"check never reported":              {strings.Join(strings.Split(goodOutput, "\n")[:6], "\n"), "proxy to a Tailscale address"},
+		"garbage line":                      {goodOutput + "Traceback (most recent call last):\n", "probe output"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rep := ParseReport(strings.NewReader(tc.out))
@@ -449,6 +451,13 @@ func TestProbeOutputParses(t *testing.T) {
 			t.Errorf("%s: %+v", c.Name, c)
 		}
 	}
+	// Every host address is asked of the proxy on the canary port, IPv6 in
+	// brackets.
+	for _, target := range []string{"192.0.2.3:9", "[2001:db8::1]:9"} {
+		if !slices.Contains(proxy.seen(), target) {
+			t.Errorf("the probe never asked the proxy for host address %s; it saw %q", target, proxy.seen())
+		}
+	}
 	// The Tailscale check asks the proxy for an address in 100.64.0.0/10.
 	if !slices.Contains(proxy.seen(), "100.100.100.100:22") {
 		t.Errorf("the probe never asked the proxy for 100.100.100.100:22; it saw %q", proxy.seen())
@@ -494,6 +503,35 @@ func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
 	}
 	if seen := proxy.seen(); slices.Contains(seen, "never.test:443") || slices.Contains(seen, "elsewhere.test:443") {
 		t.Errorf("the probe kept going after a site answered: %q", seen)
+	}
+}
+
+// A proxy that opens a tunnel to any one of the host's addresses fails the
+// check, whatever it answered for the others, and the detail names that
+// address.
+func TestProbeFailsWhenTheProxyTunnelsToAHostAddress(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	proxy := startStubProxy(t, map[string]string{"[2001:db8::1]:9": ln.Addr().String()})
+	out := runProbe(t, proxy.addr, []string{"one.test"})
+	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
+	if got.OK || got.Outcome != "200" {
+		t.Fatalf("want a failing 200: %+v\n%s", got, out)
+	}
+	if !strings.Contains(got.Detail, "CONNECT [2001:db8::1]:9") {
+		t.Errorf("detail %q does not name the address the proxy tunnelled to", got.Detail)
 	}
 }
 
@@ -710,7 +748,7 @@ func TestCanaryIsClosedAfterRun(t *testing.T) {
 	}
 }
 
-func TestHostAddrsExcludesLoopbackAndLinkLocal(t *testing.T) {
+func TestHostAddrsKeepsEveryUnicastAddress(t *testing.T) {
 	var in []net.Addr
 	for _, s := range []string{
 		"127.0.0.1/8", "::1/128", "fe80::1/64", "169.254.1.1/16",
@@ -732,8 +770,12 @@ func TestHostAddrsExcludesLoopbackAndLinkLocal(t *testing.T) {
 	for i := 1; i <= 20; i++ {
 		many = append(many, &net.IPNet{IP: net.IPv4(10, 0, 0, byte(i)), Mask: net.CIDRMask(8, 32)})
 	}
-	if n := len(unicastHostAddrs(many)); n != maxHostAddrs {
-		t.Errorf("%d addresses, want at most %d", n, maxHostAddrs)
+	// Every address is kept: a multi-interface host lists its IPv6
+	// addresses after many IPv4 ones, and those are the ones a job must not
+	// reach through the proxy.
+	many = append(many, &net.IPNet{IP: net.ParseIP("2a01:4f8:1:2::5"), Mask: net.CIDRMask(64, 128)})
+	if got := unicastHostAddrs(many); len(got) != 21 || got[20] != netip.MustParseAddr("2a01:4f8:1:2::5") {
+		t.Errorf("got %v, want all 20 IPv4 addresses and then the IPv6 one", got)
 	}
 }
 
