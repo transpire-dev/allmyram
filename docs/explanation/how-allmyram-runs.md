@@ -100,8 +100,9 @@ firewall that admits only the proxy port, and no pod-to-pod switching; the
 firewall held even when a job added its own route. On a Mac the same layers
 sit inside the runner's VM. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
-resolved address, refusing private space and the networks on the host's own
-interfaces, and logs every decision. Every runner checks all of this
+resolved address, refusing private space and the networks of the machine it
+runs on (on a Mac, the VM's; see [the Mac runner](../reference/mac-runner.md#inside-the-vm)),
+and logs every decision. Every runner checks all of this
 when it starts (on a Mac, each time its VM starts) and takes no jobs until
 it passes. The evidence is in the [spike experiments](../experiments/index.md),
 numbers 13, 16 and 17.
