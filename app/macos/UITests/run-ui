@@ -26,6 +26,22 @@ prepare() {
     xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null
 }
 
+# Prints each failed test of a result bundle with the assertion that failed,
+# which xcodebuild -quiet leaves out.
+say_failures() {
+    local n=0 summary
+    summary=$(mktemp)
+    if ! xcrun xcresulttool get test-results summary --path "$1" > "$summary"; then
+        echo "run-ui: cannot read why the tests failed from $1"
+        return 0
+    fi
+    while plutil -extract "testFailures.$n.testName" raw "$summary" >/dev/null 2>&1; do
+        echo "FAILED $(plutil -extract "testFailures.$n.testName" raw "$summary"): $(plutil -extract "testFailures.$n.failureText" raw "$summary")"
+        n=$((n + 1))
+    done
+    [[ $n -gt 0 ]] || echo "run-ui: the result bundle names no failed test"
+}
+
 # Runs the tests with the xcodebuild action given first, test or
 # test-without-building.
 test_ui() {
@@ -43,6 +59,7 @@ EOF
         -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived "$@" > build/xcode.log 2>&1 || {
         status=$?
         cat build/xcode.log >&2
+        say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         exit "$status"
     }
     grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path '<nil>': noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build/xcode.log || [[ $? == 1 ]]
