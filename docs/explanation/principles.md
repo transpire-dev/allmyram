@@ -89,7 +89,8 @@ enforced by the network, not by asking jobs to behave.
 - A job's only way out is the runner's proxy, which allows the public
   internet and refuses private, link-local and tailnet addresses, and the
   networks of the machine it runs on even when they are globally routable
-  (on a Mac runner that machine is the runner's VM). It decides on the resolved address, never the name, and logs
+  (on a Mac runner that machine is the runner's VM; see
+  [Inside the VM](../reference/mac-runner.md#inside-the-vm)). It decides on the resolved address, never the name, and logs
   every decision.
 - Tailcat addresses carry a secret, so they're never logged in full.
 
