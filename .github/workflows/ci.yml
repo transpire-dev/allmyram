@@ -40,6 +40,8 @@ jobs:
         with:
           enable-cache: false
       - uses: extractions/setup-just@v4
+      - name: Test the docs check
+        run: just test-docs-check
       - name: Build docs
         run: just docs-build
 
