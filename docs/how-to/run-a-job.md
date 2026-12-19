@@ -209,8 +209,8 @@ are kept. `allmyram runs` shows what each run kept, in `ARTIFACTS`. The
 ### Example: the pictures in these docs
 
 The pictures of Hoard, the Mac app, on this site are artifacts. In a clone of
-allmyram, with a Mac runner [set up for
-it](add-a-mac-runner.md#run-hoard-ui-tests-in-the-vm), one recipe takes them:
+allmyram, with a Mac runner that takes native macOS jobs, one recipe takes
+them:
 
 ```sh
 just app-screenshots

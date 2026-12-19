@@ -81,8 +81,7 @@ Bazzite hosts (amd64) and Apple-silicon Macs.
   end to end, what keeps a job boxed in, a Mac runner, jobs with services,
   scratch pads, the sink, and how a run ends.
 
-## Design records
+## Changing allmyram
 
-The [design records](superpowers/index.md) are a dated archive of how
-allmyram was decided: designs, reviews, acceptance runs and the
-spike experiments the design rests on.
+Everything about working on allmyram itself, and the archive of how it was
+decided, is under the Developing allmyram tab.

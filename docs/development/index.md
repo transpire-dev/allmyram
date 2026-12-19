@@ -1,0 +1,46 @@
+# Developing allmyram
+
+These pages are for people, and agents, changing allmyram: its code, its
+documentation and its releases. To run allmyram, start at the
+[home page](../index.md) instead.
+
+[CONTRIBUTING.md](https://github.com/transpire-dev/allmyram/blob/main/CONTRIBUTING.md)
+in the repository is the short version: how to report a problem, and the
+checks to run before a pull request.
+
+## How-to guides
+
+- [How to run the tests](how-to/run-the-tests.md): the checks before a pull
+  request, and where each kind of test can run.
+- [How to build and test Hoard](how-to/build-and-test-hoard.md): the Mac
+  app, its unit tests, and its UI tests in a disposable VM.
+- [How to upgrade runners with Ansible](how-to/upgrade-runners-with-ansible.md):
+  put a build of your checkout on a runner, and roll it back.
+- [How to build the Mac VM image](how-to/build-the-mac-vm-image.md): build,
+  check and pin the image a Mac runner's VM boots.
+- [How to cut a release](how-to/cut-a-release.md).
+
+## Reference
+
+- [Writing the docs](reference/writing-the-docs.md): the two readers, the
+  Diátaxis forms and the house rules.
+- [Mac VM image](reference/mac-vm-image.md): contents, pins, the feature,
+  boot, the job data disk and the idle footprint.
+
+## Explanation
+
+Two pages serve both readers, and are worth reading before changing
+anything:
+
+- [Principles](../explanation/principles.md): the rules the design keeps
+  returning to.
+- [How allmyram runs](../explanation/how-allmyram-runs.md): one job end to
+  end.
+
+## Design records
+
+The [design records](../superpowers/index.md) are a dated archive of how
+allmyram was decided: designs, reviews, acceptance runs and the
+[spike experiments](../experiments/index.md) the design rests on. A record
+describes the system on its date; where it and the code disagree, the code
+is right.

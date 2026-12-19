@@ -57,12 +57,16 @@ nav = [
         ] },
     ] },
     { "Developing allmyram" = [
+        "development/index.md",
         { "How-to guides" = [
+            { "Run the tests" = "development/how-to/run-the-tests.md" },
+            { "Build and test Hoard" = "development/how-to/build-and-test-hoard.md" },
             { "Upgrade runners with Ansible" = "development/how-to/upgrade-runners-with-ansible.md" },
             { "Build the Mac VM image" = "development/how-to/build-the-mac-vm-image.md" },
             { "Cut a release" = "development/how-to/cut-a-release.md" },
         ] },
         { "Reference" = [
+            { "Writing the docs" = "development/reference/writing-the-docs.md" },
             { "Mac VM image" = "development/reference/mac-vm-image.md" },
         ] },
         { "Explanation" = [

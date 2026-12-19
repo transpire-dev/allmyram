@@ -145,13 +145,3 @@ Issues are public, and Hoard's window shows the names of your machines, so
 check a screenshot before you add it. The form asks for versions: the line
 at the foot of the Hoard tab gives Hoard's and its `allmyram serve`'s, and
 can be selected and copied.
-
-## Developing Hoard
-
-`just app` builds the app for yourself, and `just app-test` runs its unit
-tests. `just app-e2e` drives the app with XCUITest, which takes over the
-whole screen, so it runs the tests in a disposable allmyram macOS guest:
-see [Run Hoard UI tests in the VM](add-a-mac-runner.md#run-hoard-ui-tests-in-the-vm).
-CI runs them with `just app-e2e-local`, which runs them on the machine
-itself and refuses unless that machine is a VM, as GitHub's macOS runners
-are.

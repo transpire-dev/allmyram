@@ -12,3 +12,4 @@ deploy/hostpayload/*/payload.tar.zst
 internal/probebin/linux-*/allmyram-probe
 /build/
 app/macos/Hoard.xcodeproj/
+__pycache__/

@@ -45,18 +45,9 @@ The documentation site lives at [docs.allmyram.org](https://docs.allmyram.org/) 
 - [Run a job](docs/how-to/run-a-job.md)
 - [CLI reference](docs/reference/cli.md)
 
-## Building and testing
-
-```sh
-just vet
-just test
-just license-check
-just docs-build
-```
-
 ## Contributing and security
 
-- See [CONTRIBUTING.md](CONTRIBUTING.md) for code and documentation guidelines.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) to report a problem, or to build, test and change allmyram.
 - See [SECURITY.md](SECURITY.md) to report a security issue privately.
 
 ## License
