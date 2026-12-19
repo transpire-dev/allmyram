@@ -3,7 +3,7 @@
 
 import Foundation
 
-/// Hoard's own version, as Settings shows it.
+/// Hoard's own version, as the Hoard tab shows it.
 public enum AppVersion {
     /// This app's, or nil when it runs outside an app bundle.
     public static var current: String? { text(Bundle.main.infoDictionary) }

@@ -49,6 +49,8 @@ what they know without it.
 - **Hoard's icon is a ram**, for all my RAM, on circuit-board green; the menu
   bar shows its face in one colour. The drawing is from Google's Noto
   Emoji, under the Apache License 2.0.
+- **The Hoard tab ends with Hoard's own version**, before `allmyram serve`'s,
+  in a line that can be selected and copied into a report.
 - **Hoard is released**, as `Hoard-vX.Y.Z.zip` beside the tarballs, signed
   with Transpire LLC's Developer ID and notarized by Apple. It carries its
   own `allmyram` and runs it unless Settings names another. Its Settings has

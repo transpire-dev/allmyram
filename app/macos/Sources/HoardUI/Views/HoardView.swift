@@ -82,9 +82,10 @@ public struct HoardView: View {
                     }
                 }
 
-                Text(overview.serve)
+                Text(overview.versions)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
             .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)

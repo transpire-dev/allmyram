@@ -106,8 +106,13 @@ public struct HoardOverview: Sendable, Hashable {
     public var clientCert: CertLine?
     /// "allmyram serve v0.1.0", or what it is doing.
     public var serve: String
+    /// Hoard's own version, then serve's line: what a report of a problem
+    /// should quote.
+    public var versions: String { [app, serve].compactMap { $0 }.joined(separator: " · ") }
+    private let app: String?
 
-    public init(_ p: HoardPicture, _ clock: ViewClock) {
+    public init(_ p: HoardPicture, _ clock: ViewClock, app: String? = AppVersion.current) {
+        self.app = app
         problems = Verdicts.lines(p)
         headline = Verdicts.headline(p)
         let live = p.isLive

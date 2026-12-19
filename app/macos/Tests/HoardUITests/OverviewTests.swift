@@ -147,4 +147,12 @@ import Testing
         let a = NoticeContent(.verdictChanged(.attention, problems: []), clock)
         #expect(a.title == "The hoard needs attention")
     }
+
+    /// Hoard's own version stands before serve's, which may differ when
+    /// Settings names another allmyram.
+    @Test func saysHoardsVersionBeforeServes() {
+        let p = HoardPicture(health: nil, runs: [], freshness: .waiting, serve: .ready(version: "v0.1.2"))
+        #expect(HoardOverview(p, clock, app: "Hoard v0.1.4").versions == "Hoard v0.1.4 · allmyram serve v0.1.2")
+        #expect(HoardOverview(p, clock, app: nil).versions == "allmyram serve v0.1.2")
+    }
 }

@@ -115,7 +115,9 @@ Hoard first. The `allmyram` command follows, as above.
 
 [Open an issue](https://github.com/transpire-dev/allmyram/issues/new/choose).
 Issues are public, and Hoard's window shows the names of your machines, so
-check a screenshot before you add it.
+check a screenshot before you add it. The form asks for versions: the line
+at the foot of the Hoard tab gives Hoard's and its `allmyram serve`'s, and
+can be selected and copied.
 
 ## Developing Hoard
 
