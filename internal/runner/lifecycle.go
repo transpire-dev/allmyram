@@ -946,7 +946,11 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		if waits {
 			cur.State, cur.WaitingFor = WaitingForServices, healthWaitedOn(cur.Job, nil)
 		}
+		// The stored job has no environments (see Record.Job); the
+		// containers still to start need them, so the job held here stays.
+		j := rec.Job
 		rec = *cur
+		rec.Job = j
 		return true
 	})
 	if err == nil && !recorded && ctl.cancelRequested() {

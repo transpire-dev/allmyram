@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -123,6 +124,32 @@ func TestWaitThenRun(t *testing.T) {
 	}
 	if got := g.backend.opLog(); !slices.Equal(got, want) {
 		t.Errorf("calls %q after the run, want no more than %q", got, want)
+	}
+}
+
+// The record leaves the job's environments out, so the containers a run
+// starts once its services are healthy get them from the job as submitted.
+func TestWaitThenRunKeepsTheEnvironment(t *testing.T) {
+	g := newTestRig(t)
+	j := waitingJob(fastCheck())
+	j.Env = map[string]string{"TOKEN": "job-secret"}
+	j.Services = append(j.Services, job.Service{Name: "app", Image: "app:1", Env: map[string]string{"PASSWORD": "app-secret"},
+		DependsOn: []job.Dependency{{Service: "db", Condition: job.ServiceHealthy}}})
+	id := g.mustSubmit(j)
+	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
+	g.backend.mu.Lock()
+	starts := slices.Clone(g.backend.starts)
+	g.backend.mu.Unlock()
+	if len(starts) != 2 {
+		t.Fatalf("Start calls %+v, want app's and the job's", starts)
+	}
+	for _, s := range starts {
+		if !reflect.DeepEqual(s.Job.Env, j.Env) || !reflect.DeepEqual(s.Job.Services, j.Services) {
+			t.Errorf("Start of %s had job %+v, want the submitted job's environments", s.Container, s.Job)
+		}
+	}
+	if rec := g.record(id); rec.Job.Env != nil || rec.Job.Services[1].Env != nil {
+		t.Errorf("record keeps environments: %+v", rec.Job)
 	}
 }
 

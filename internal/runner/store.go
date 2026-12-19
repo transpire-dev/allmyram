@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -40,8 +41,12 @@ type Record struct {
 	IdempotencyKey string
 	Repo           string
 	Snapshot       string
-	Job            job.Job
-	State          State
+	// Job is the job as submitted, but for its own and its services'
+	// environments, which the store never writes: they may hold secrets,
+	// and only the sandbox's containers need them, which are made from the
+	// job the runner holds in memory.
+	Job   job.Job
+	State State
 	// ExitCode is the job's exit status when Reason is "Completed", "Error"
 	// or "OOMKilled", and -1 when the job did not exit on its own.
 	ExitCode int
@@ -112,10 +117,16 @@ func checkRunID(runID string) error {
 }
 
 // Put writes the record atomically: a reader sees the old record or the new
-// one, never a partial write, even if the runner dies mid-Put.
+// one, never a partial write, even if the runner dies mid-Put. It leaves
+// out the job's environments (see Record.Job).
 func (s *Store) Put(r Record) error {
 	if err := checkRunID(r.RunID); err != nil {
 		return err
+	}
+	r.Job.Env = nil
+	r.Job.Services = slices.Clone(r.Job.Services)
+	for i := range r.Job.Services {
+		r.Job.Services[i].Env = nil
 	}
 	b, err := json.Marshal(r)
 	if err != nil {
