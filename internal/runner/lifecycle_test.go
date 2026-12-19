@@ -443,6 +443,40 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 
 // A run Reconcile can't stop is recorded as ended by the restart, and the
 // runner starts anyway and keeps trying to stop it.
+// A record an earlier runner wrote may hold the job's environments; the
+// first start after the upgrade rewrites it without them.
+func TestReconcileRewritesRecordsHoldingEnvironments(t *testing.T) {
+	g := newTestRig(t)
+	now := time.Now().UTC()
+	j := testJob()
+	j.Env = map[string]string{"TOKEN": "job-secret"}
+	ended := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: j, Created: now, Finished: now}
+	b, err := json.Marshal(ended)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(g.r.store.Dir, ended.RunID+".json")
+	if err := os.MkdirAll(g.r.store.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "job-secret") {
+		t.Errorf("record still holds the environment:\n%s", raw)
+	}
+	if rec := g.record(ended.RunID); rec.State != Exited || rec.Reason != "Completed" || !rec.Finished.Equal(now) {
+		t.Errorf("record %+v, want it otherwise unchanged", rec)
+	}
+}
+
 func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
