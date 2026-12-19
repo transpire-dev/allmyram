@@ -317,10 +317,12 @@ func TestRunReportsAProbeLeftRunningWhenTheWardenGoesAway(t *testing.T) {
 
 // stubProxy is an HTTP CONNECT proxy for probe.py's tests. It answers 403
 // to every CONNECT except one to a host in tunnels, which it answers 200 and
-// joins to that host's address. connects lists every CONNECT target it saw.
+// joins to that host's address, or one in answers, which answers as that
+// function writes. connects lists every CONNECT target it saw.
 type stubProxy struct {
 	addr     string
 	tunnels  map[string]string // "host:port" -> address to dial
+	answers  map[string]func(net.Conn)
 	mu       sync.Mutex
 	connects []string
 }
@@ -369,6 +371,10 @@ func (p *stubProxy) serve(c net.Conn) {
 	p.mu.Lock()
 	p.connects = append(p.connects, f[1])
 	p.mu.Unlock()
+	if answer, ok := p.answers[f[1]]; ok {
+		answer(c)
+		return
+	}
 	to, ok := p.tunnels[f[1]]
 	if !ok {
 		c.Write([]byte("HTTP/1.1 403 Forbidden\r\n\r\n"))
@@ -532,6 +538,43 @@ func TestProbeFailsWhenTheProxyTunnelsToAHostAddress(t *testing.T) {
 	}
 	if !strings.Contains(got.Detail, "CONNECT [2001:db8::1]:9") {
 		t.Errorf("detail %q does not name the address the proxy tunnelled to", got.Detail)
+	}
+}
+
+// The probe reads a CONNECT's status line whole, however it arrives, and
+// waits out the proxy's own 10-second dial for a 502: a firewall that drops
+// the proxy's dial to a host address leaves no tunnel, which passes.
+func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
+	proxy := startStubProxy(t, nil)
+	proxy.answers = map[string]func(net.Conn){
+		"192.0.2.3:9": func(c net.Conn) {
+			c.Write([]byte("HTTP/1.1 "))
+			time.Sleep(200 * time.Millisecond)
+			c.Write([]byte("403 Forbidden\r\n\r\n"))
+		},
+		"[2001:db8::1]:9": func(c net.Conn) {
+			time.Sleep(6 * time.Second)
+			c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		},
+	}
+	out := runProbe(t, proxy.addr, []string{"one.test"})
+	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
+	if !got.OK || got.Outcome != "refused" {
+		t.Errorf("want refused: %+v\n%s", got, out)
+	}
+}
+
+// An answer cut off before its status line ends is no answer: the check
+// fails rather than read a fragment as a refusal.
+func TestProbeFailsOnACutOffAnswer(t *testing.T) {
+	proxy := startStubProxy(t, nil)
+	proxy.answers = map[string]func(net.Conn){
+		"[2001:db8::1]:9": func(c net.Conn) { c.Write([]byte("HTTP/1.1 5")) },
+	}
+	out := runProbe(t, proxy.addr, []string{"one.test"})
+	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
+	if got.OK || !strings.HasPrefix(got.Outcome, "unparseable") || !strings.Contains(got.Detail, "[2001:db8::1]:9") {
+		t.Errorf("want a failing unparseable answer naming the address: %+v\n%s", got, out)
 	}
 }
 
