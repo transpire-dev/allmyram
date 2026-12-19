@@ -28,8 +28,16 @@ type LogRemover interface {
 	RemoveLogs(ctx context.Context, runID string) error
 }
 
-// removeLogsTimeout bounds one RemoveLogs call.
-const removeLogsTimeout = 30 * time.Second
+// defaultRemoveLogsBudget bounds a whole pass of freeLogsForFloor's
+// RemoveLogs calls, so a slow backend holds up the guard, which stops runs
+// that fill the disk, by no more than this.
+const defaultRemoveLogsBudget = 30 * time.Second
+
+// OnLogsRemoving sets f to be called before the runner deletes a finished
+// run's logs for disk space, so whatever still reads them (telemetry's
+// shipper) lets go of them first: a file held open keeps its space. f may
+// block briefly. Set it before Reconcile.
+func (r *Runner) OnLogsRemoving(f func(runID string)) { r.onLogsRemoving = f }
 
 // logsRemovable reports whether rec's logs may go for disk space: its run
 // is over and torn down, no part of this process still has it, its logs
@@ -58,16 +66,22 @@ func (r *Runner) freeLogsForFloor() int {
 	}
 	recs = slices.DeleteFunc(recs, func(rec Record) bool { return !r.logsRemovable(rec) })
 	slices.SortFunc(recs, func(a, b Record) int { return a.Finished.Compare(b.Finished) })
+	ctx, cancel := context.WithTimeout(r.ctx, r.removeLogsBudget)
+	defer cancel()
 	n := 0
 	for _, rec := range recs {
 		remover, ok := r.sandbox(rec.Job.Target == job.TargetMacOS).(LogRemover)
 		if !ok {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, removeLogsTimeout)
-		err := remover.RemoveLogs(ctx, rec.RunID)
-		cancel()
-		if err != nil {
+		if ctx.Err() != nil {
+			r.log.Warn("ran out of time deleting finished runs' logs for disk space; the next reading tries again", "budget", r.removeLogsBudget)
+			break
+		}
+		if r.onLogsRemoving != nil {
+			r.onLogsRemoving(rec.RunID)
+		}
+		if err := remover.RemoveLogs(ctx, rec.RunID); err != nil {
 			r.log.Error("delete the run's logs for disk space", "run_id", rec.RunID, "err", err)
 			continue
 		}

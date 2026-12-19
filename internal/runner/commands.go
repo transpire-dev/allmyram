@@ -300,6 +300,9 @@ type finalLine struct {
 	// OutputMayBeIncomplete reports that the run's sandbox could not be torn
 	// down within outputWait, so it may have written more than was sent.
 	OutputMayBeIncomplete bool `json:"output_may_be_incomplete,omitempty"`
+	// OutputRemoved reports that the runner deleted the run's output to
+	// free disk space (see freeLogsForFloor), so none was sent.
+	OutputRemoved bool `json:"output_removed,omitempty"`
 	// Pads says what became of the run's pads. PadsPending reports that
 	// they were not published within padResultWait, so Pads is missing.
 	Pads        []PadResult `json:"pads,omitempty"`
@@ -446,10 +449,8 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		}
 	}
 
-	if !rec.LogsRemoved.IsZero() {
-		return fmt.Errorf("run %s's output was deleted from this runner to free disk space", runID)
-	}
-	if rec.LogPath != "" {
+	outputRemoved := !rec.LogsRemoved.IsZero()
+	if rec.LogPath != "" && !outputRemoved {
 		enc := json.NewEncoder(s.Stdout())
 		follow := func() bool {
 			cur, err := r.store.Get(runID)
@@ -491,7 +492,7 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 	}
 	line := finalLine{
 		State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason, Detail: rec.FailureDetail,
-		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete,
+		OutputTruncated: truncated, OutputMayBeIncomplete: mayBeIncomplete, OutputRemoved: outputRemoved,
 		Pads: rec.PadResults, PadsPending: rec.TeardownPending && publishesPads(rec), Usage: rec.Usage,
 	}
 	if owner {

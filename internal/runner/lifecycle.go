@@ -116,6 +116,11 @@ type Runner struct {
 	usage     usageBook
 	onRunEnd  func(telemetry.RunEnd)
 	onLogPath func(runID, logPath string)
+	// onLogsRemoving is called before a run's logs are deleted for disk
+	// space (see OnLogsRemoving).
+	onLogsRemoving func(runID string)
+	// removeLogsBudget bounds one pass of freeLogsForFloor's deletions.
+	removeLogsBudget time.Duration
 
 	// ctx outlives any one request: Create, Status and monitors use it. Stop
 	// calls do not, so that shutting down cannot abandon a sandbox half
@@ -243,6 +248,7 @@ func New(cfg Config, b Backend) *Runner {
 		outputWait:         defaultStopWait,
 		padResultWait:      defaultPadResultWait,
 		logPathWait:        defaultLogPathWait,
+		removeLogsBudget:   defaultRemoveLogsBudget,
 		artifactsTimeout:   defaultArtifactsTimeout,
 		artifactsWait:      defaultArtifactsWait,
 		artifactSweepEvery: defaultArtifactSweepEvery,

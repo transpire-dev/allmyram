@@ -206,13 +206,20 @@ type fakeBackend struct {
 	logRoot         string
 	removeLogsErr   map[string]error
 	removeLogsCalls []string
+	// hangRemoveLogs makes RemoveLogs wait until its context ends, as a
+	// stuck warden would.
+	hangRemoveLogs bool
 }
 
 func (f *fakeBackend) RemoveLogs(ctx context.Context, runID string) error {
 	f.mu.Lock()
 	f.removeLogsCalls = append(f.removeLogsCalls, runID)
-	err := f.removeLogsErr[runID]
+	err, hang := f.removeLogsErr[runID], f.hangRemoveLogs
 	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io/fs"
 	"math"
@@ -184,8 +185,10 @@ func TestSubmitDeletesLogsBeforeRefusing(t *testing.T) {
 	}
 }
 
-// Attaching to a run whose logs were deleted for disk space says so.
-func TestAttachSaysTheOutputWasDeletedForDiskSpace(t *testing.T) {
+// Attaching to a run whose logs were deleted for disk space sends no
+// output but still the run's final line, saying the output was deleted,
+// so the client keeps the job's exit status.
+func TestAttachToARunWhoseOutputWasDeleted(t *testing.T) {
 	s := newSSHRig(t)
 	keep := s.floorByLogs()
 	id := s.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
@@ -193,8 +196,62 @@ func TestAttachSaysTheOutputWasDeletedForDiskSpace(t *testing.T) {
 	if n := s.r.freeLogsForFloor(); n != 1 {
 		t.Fatalf("freeLogsForFloor deleted %d, want 1", n)
 	}
-	_, stderr, status := s.run("attach "+id, "")
-	if status == 0 || !strings.Contains(stderr, "deleted from this runner to free disk space") {
-		t.Errorf("attach: status %d, stderr %q; want it to say the output was deleted for disk space", status, stderr)
+	stdout, stderr, status := s.run("attach "+id, "")
+	if status != 0 {
+		t.Fatalf("attach: status %d, stderr %q", status, stderr)
 	}
+	var line finalLine
+	if err := json.Unmarshal([]byte(stdout), &line); err != nil {
+		t.Fatalf("attach sent %q, want only the final line: %v", stdout, err)
+	}
+	if !line.OutputRemoved || line.State != Exited || line.Reason != "Completed" {
+		t.Errorf("final line %+v, want the run's end with OutputRemoved", line)
+	}
+}
+
+// Whatever reads a run's logs is told before they go, while they are still
+// there, so it can let go of them: a file held open keeps its space.
+func TestFloorTellsReadersBeforeDeletingLogs(t *testing.T) {
+	g := newTestRig(t)
+	keep := g.floorByLogs()
+	id := g.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
+	var told []string
+	g.r.OnLogsRemoving(func(runID string) {
+		if !g.logsThere(runID) {
+			t.Errorf("told of run %s's logs after they went", runID)
+		}
+		told = append(told, runID)
+	})
+	keep.Store(-1)
+	if n := g.r.freeLogsForFloor(); n != 1 {
+		t.Fatalf("freeLogsForFloor deleted %d, want 1", n)
+	}
+	if !slices.Equal(told, []string{id}) {
+		t.Errorf("told of %v, want %s", told, id)
+	}
+}
+
+// A backend that does not answer holds up a pass of the floor's relief,
+// and with it the guard that stops runs filling the disk, for one budget
+// in all, not one per run.
+func TestFloorReliefHasOneBudgetPerPass(t *testing.T) {
+	g := newTestRig(t)
+	keep := g.floorByLogs()
+	for range 5 {
+		g.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
+	}
+	g.backend.hangRemoveLogs = true
+	g.r.removeLogsBudget = 50 * time.Millisecond
+	keep.Store(-1)
+	start := time.Now()
+	if n := g.r.freeLogsForFloor(); n != 0 {
+		t.Errorf("freeLogsForFloor deleted %d through a backend that never answers", n)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("the pass took %v, want about one 50ms budget", took)
+	}
+	if calls := len(g.backend.removeLogsCalls); calls != 1 {
+		t.Errorf("%d RemoveLogs calls, want the pass to stop once its budget ran out", calls)
+	}
+	g.waitLog("ran out of time deleting finished runs' logs")
 }
