@@ -44,9 +44,10 @@ and opened it.
   been. `allmyram link-cli --check` said `it already links to this
   binary`, and a new login shell ran it.
 - Through that link, `allmyram hoard` got answers from two Mac runners, a
-  Linux runner and the sink, and `just test-hoard` ran the Go unit tests
-  that build on Linux, without the integration tests, on the Linux
-  runner. The other Linux runner was asleep.
+  Linux runner and the sink, and `just test-hoard` ran on the Linux
+  runner and passed. That is the Go unit tests in a job's sandbox: no
+  integration tests, and tests the sandbox cannot run skip themselves.
+  The other Linux runner was asleep.
 
 ## After the rehearsal
 
