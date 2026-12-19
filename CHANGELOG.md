@@ -7,7 +7,9 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
-## v0.1.3 (2026-12-18)
+## v0.1.4 (2026-12-18)
+
+v0.1.3 was tagged but never released, so everything since v0.1.2 is here.
 
 No message between machines changed in a way an older node cannot read.
 Upgrade runners and the sink first, then the laptop. A laptop on this
@@ -49,7 +51,9 @@ what they know without it.
   own `allmyram` and runs it unless Settings names another. Its Settings has
   a Command-Line Tool section with an Install Command-Line Tool button, which
   runs `allmyram link-cli`, and reports an older `allmyram` earlier on the
-  PATH with the command to remove it. [How to install
+  PATH with the command to remove it. Opened from Downloads, where macOS
+  runs it from a temporary location, it asks to be moved to Applications
+  and does not start its `allmyram serve`. [How to install
   Hoard](docs/how-to/install-hoard.md) has the steps.
 
 ### Files back from a job

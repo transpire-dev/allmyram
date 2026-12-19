@@ -51,16 +51,20 @@ download and Gatekeeper checks it:
 1. Open the run's page on GitHub in Safari and download the `final`
    artifact from its Artifacts list.
 2. Open it in Finder, if Safari has not already, then open the
-   `Hoard-rehearsal-<short sha>.zip` inside it in Finder too, and move
-   `Hoard.app` to Applications. Finder keeps the quarantine on what it
-   unpacks; `unzip` in Terminal may not. Check that it is there:
-   `xattr -p com.apple.quarantine /Applications/Hoard.app` prints a value.
-3. Open Hoard. macOS should ask once to confirm opening an app downloaded
-   from the Internet, naming the developer, Transpire LLC. It must not say
-   that it cannot check the app for malicious software.
-4. Hoard's Settings button should install the command. If Settings has a
-   path to another `allmyram`, choose Use Default first, so Hoard runs its
-   own. On a Mac set up with `allmyram init`, Hoard should then start its
+   `Hoard-rehearsal-<short sha>.zip` inside it in Finder too. Finder keeps
+   the quarantine on what it unpacks; `unzip` in Terminal may not. Check
+   that it is there: `xattr -p com.apple.quarantine ~/Downloads/Hoard.app`
+   prints a value.
+3. If Settings has a path to another `allmyram`, choose Use Default first,
+   so Hoard runs its own. Quit any Hoard that is running, then open the new
+   one where it is, in Downloads. macOS should ask once to confirm opening
+   an app downloaded from the Internet, naming the developer, Transpire
+   LLC. It must not say that it cannot check the app for malicious
+   software. Hoard's menu should say to move it to Applications, and
+   `pgrep -fl AppTranslocation` should list Hoard and no `allmyram`.
+4. Quit Hoard, move it to Applications in Finder, and open it from there.
+   The message should be gone.
+5. Hoard's Settings button should install the command. On a Mac set up with `allmyram init`, Hoard should then start its
    own `allmyram serve` and show the runs; on one that is not set up, serve
    cannot start, and that is expected.
 
