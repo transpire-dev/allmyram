@@ -1,0 +1,9 @@
+# Blank issues stay on for anything that is not a bug, such as an idea or a question.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security problem
+    url: https://github.com/transpire-dev/allmyram/security/advisories/new
+    about: Report it privately. Please don't open a public issue for it.
+  - name: Documentation
+    url: https://docs.allmyram.org/
+    about: How to set up a laptop, runners, the sink and Hoard.

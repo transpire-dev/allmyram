@@ -111,6 +111,12 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 Download the new release's zip, and replace `Hoard.app` in Applications. Quit
 Hoard first. The `allmyram` command follows, as above.
 
+## Report a problem
+
+[Open an issue](https://github.com/transpire-dev/allmyram/issues/new/choose).
+Issues are public, and Hoard's window shows the names of your machines, so
+check a screenshot before you add it.
+
 ## Developing Hoard
 
 `just app` builds the app for yourself, and `just app-test` runs its unit
