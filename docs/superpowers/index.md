@@ -11,6 +11,10 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Docs split by reader
+
+- [Design](specs/2026-12-19-docs-audience-split-design.md) (2026-12-19; a using half and a developing half, Diátaxis inside each)
+
 ## Job artifacts
 
 - [Design](specs/2026-12-17-job-artifacts-design.md) (2026-12-17)
