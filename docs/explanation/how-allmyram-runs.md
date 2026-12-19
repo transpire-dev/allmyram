@@ -156,7 +156,14 @@ network namespace, one cgroup, one set of limits. That is what keeps the
 sandbox simple, and it costs two things. Two containers can't listen on
 the same port, so allmyram refuses services that declare one twice. And
 the services share the job's memory and CPUs, so a job with a database
-needs `--memory` for both. Real networking between containers, a pod per
+needs `--memory` for both.
+
+Each container sees only its own processes. A service often runs as root,
+and if it could see the job's processes it could reach the job's
+workspace, pads and artifacts through `/proc/<pid>/root`. SysV IPC stays
+shared: gVisor gives every container in a pod one IPC namespace.
+
+Real networking between containers, a pod per
 service joined by CNI plugins as nerdctl compose's networks are, is
 possible later; nothing here rules it out.
 

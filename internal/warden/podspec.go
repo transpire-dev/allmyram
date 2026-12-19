@@ -142,9 +142,18 @@ func BuildPodSpec(runID string, j job.Job, cgroupParent, workspaceRoot, logDir, 
 		"NO_PROXY": noProxy, "no_proxy": noProxy,
 	}
 
+	// The containers share the pod's network, so the job reaches its services
+	// on localhost. Each has its own pid namespace: a service often runs as
+	// root, and seeing the job's processes it could read and write the job's
+	// workspace, pads and artifacts through /proc/<pid>/root, leaving
+	// root-owned files the runner can't remove. Ipc stays POD because no
+	// runtime under us gives a container its own: runsc runs every container
+	// of a sandbox in its kernel's one IPC namespace (runsc/boot/loader.go,
+	// createProcessArgs), so asking for CONTAINER would claim an isolation
+	// the pod doesn't have.
 	podNamespaces := &runtimeapi.NamespaceOption{
 		Network: runtimeapi.NamespaceMode_POD,
-		Pid:     runtimeapi.NamespaceMode_POD,
+		Pid:     runtimeapi.NamespaceMode_CONTAINER,
 		Ipc:     runtimeapi.NamespaceMode_POD,
 	}
 	confined := func() *runtimeapi.LinuxContainerSecurityContext {

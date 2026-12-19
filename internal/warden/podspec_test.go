@@ -149,14 +149,18 @@ func assertNoUnconfined(t *testing.T, who string, profiles ...*runtimeapi.Securi
 	}
 }
 
+// assertPodNamespaces checks that the containers share the pod's network, so
+// the job reaches its services on localhost, and that each has its own pid
+// namespace, so a service running as root can't reach the job's files through
+// /proc/<pid>/root. Ipc is POD: see BuildPodSpec.
 func assertPodNamespaces(t *testing.T, who string, o *runtimeapi.NamespaceOption) {
 	t.Helper()
 	if o == nil {
 		t.Errorf("%s: no namespace options", who)
 		return
 	}
-	if o.Network != runtimeapi.NamespaceMode_POD || o.Pid != runtimeapi.NamespaceMode_POD || o.Ipc != runtimeapi.NamespaceMode_POD {
-		t.Errorf("%s: namespaces net=%v pid=%v ipc=%v, want all POD", who, o.Network, o.Pid, o.Ipc)
+	if o.Network != runtimeapi.NamespaceMode_POD || o.Pid != runtimeapi.NamespaceMode_CONTAINER || o.Ipc != runtimeapi.NamespaceMode_POD {
+		t.Errorf("%s: namespaces net=%v pid=%v ipc=%v, want net and ipc POD, pid CONTAINER", who, o.Network, o.Pid, o.Ipc)
 	}
 }
 
