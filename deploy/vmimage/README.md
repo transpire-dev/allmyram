@@ -9,8 +9,8 @@ Builds the Mac runner's VM image: Garden Linux's `lima` platform plus the
 
 The documentation site (`just docs-serve`) covers it:
 
-- `docs/how-to/build-the-mac-vm-image.md`: rebuild, check and pin the
+- `docs/development/how-to/build-the-mac-vm-image.md`: rebuild, check and pin the
   image.
-- `docs/reference/mac-vm-image.md`: what the image holds, its pins, the
+- `docs/development/reference/mac-vm-image.md`: what the image holds, its pins, the
   feature, how the binaries and the job data disk reach it at boot, and its
   idle footprint.

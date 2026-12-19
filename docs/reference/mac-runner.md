@@ -48,7 +48,7 @@ runs.
   `cache/` and looks there first. Once the pinned image is in place, the runner
   removes the cache's older `allmyram-vm-<tag>-<rev>.raw.zst` and `.raw`
   files (matched by exact name), so an upgrade leaves one image, not one
-  per revision. A newer image staged there by `just vm-image-cache` stays. See [Mac VM image](mac-vm-image.md).
+  per revision. A newer image staged there stays.
 - **Binaries.** The runner's own linux/arm64 `allmyram` and
   `allmyram-warden`, embedded in the darwin binary, and the warden's
   `warden.json` reach the VM through the share at every boot. The VM checks

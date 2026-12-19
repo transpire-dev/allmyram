@@ -7,7 +7,7 @@
 // warden.json and a SHA256SUMS of the three. The VM image's
 // allmyram-binaries.service copies them onto the VM's disk at every boot and
 // checks them against SHA256SUMS before the warden and the proxy start
-// (docs/reference/mac-vm-image.md). Everything else the VM runs is in its image
+// (docs/development/reference/mac-vm-image.md). Everything else the VM runs is in its image
 // (internal/vmimage).
 package vmpayload
 

@@ -83,7 +83,7 @@ the scripts.
 8. Roll it out: the pin is compiled into the runner, so it reaches your
    runners in a release. [Cut a release](cut-a-release.md), which refuses
    unless the image `vmimage.go` pins is published, then [upgrade each Mac
-   runner](add-a-mac-runner.md#upgrade-a-mac-runner). Each one recreates
+   runner](../../how-to/add-a-mac-runner.md#upgrade-a-mac-runner). Each one recreates
    its VM from the new image. If you want to try the image on a runner
    before a release, build the binary with `just build-darwin`, which
    writes `dist/darwin-arm64/allmyram`, and run its `install` as the

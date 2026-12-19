@@ -2,8 +2,8 @@
 
 This is for developing allmyram. It upgrades a runner to a build of your checkout, and rolls it back, with
 one command each. The playbooks do what the upgrade sections of [add a Linux
-runner](add-a-linux-runner.md#upgrade-a-runner) and [add a Mac
-runner](add-a-mac-runner.md#upgrade-a-mac-runner) do by hand: copy the new
+runner](../../how-to/add-a-linux-runner.md#upgrade-a-runner) and [add a Mac
+runner](../../how-to/add-a-mac-runner.md#upgrade-a-mac-runner) do by hand: copy the new
 binaries to the host, run the host's own installer with no flags, and check
 the version. The installer keeps the flags of earlier installs (a runner's
 `--gpu`, for instance), so nothing is repeated here. Use these recipes when
@@ -31,7 +31,7 @@ know. An upgrade restarts the runner, which ends the jobs running on it.
   `you ALL = (root) NOPASSWD: /home/you/allmyram-install/allmyram-warden`.
   That grant is root-equivalent: you can write that file, and sudo runs it as
   root. Give it only to an account you trust with root. For a restricted
-  account, upgrade by hand as [add a Linux runner](add-a-linux-runner.md#upgrade-a-runner) says.
+  account, upgrade by hand as [add a Linux runner](../../how-to/add-a-linux-runner.md#upgrade-a-runner) says.
 - On a Mac, connect as the account that installed the runner, with a
   graphical session logged in: the installer restarts that account's
   LaunchAgent.
@@ -55,7 +55,7 @@ reported and left out; one Tailscale shows offline stays in, with a note, and
 the recipe then fails when it can't reach it. Sinks are not included: a
 Linux sink on a runner shares its `allmyram` and is upgraded with it, but a
 Mac sink keeps its own copy, so upgrade it by hand as [Upgrade the sink on a
-Mac](collect-telemetry-with-a-sink.md#upgrade-the-sink-on-a-mac) says.
+Mac](../../how-to/collect-telemetry-with-a-sink.md#upgrade-the-sink-on-a-mac) says.
 
 The script runs `tailscale` from your `PATH`, or the Mac app's CLI. Set
 `TAILSCALE` to use another command; it is read as a command line, so it can
@@ -149,6 +149,6 @@ just rollback-runner smaug
 This copies `staging_dir/previous` back over the staged binaries and installs
 from there, with the same checks. It stops with a message when no upgrade has
 kept a version on that host. A rollback does not keep the version it replaces;
-`just upgrade-runner` puts the new build back. If you noted a floor on a Linux runner, give it again after that upgrade, with the installer in the host's staging directory: `sudo STAGING/allmyram-warden install --data-free-floor-bytes N` (see the [free-space floor](../reference/linux-runner.md#the-free-space-floor)).
+`just upgrade-runner` puts the new build back. If you noted a floor on a Linux runner, give it again after that upgrade, with the installer in the host's staging directory: `sudo STAGING/allmyram-warden install --data-free-floor-bytes N` (see the [free-space floor](../../reference/linux-runner.md#the-free-space-floor)).
 
 The playbooks are in `development-ansible/`; `install-staged.yml` holds the steps both share.

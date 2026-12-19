@@ -288,8 +288,6 @@ On a Mac that is also a runner, the sink and the runner each run their own
 copy, so upgrading one leaves the other on its old version: run both
 installs, the runner's (`allmyram install`, as [Upgrade a Mac
 runner](add-a-mac-runner.md#upgrade-a-mac-runner) says) and the sink's.
-`just upgrade-runner` (see [Upgrade runners with
-Ansible](upgrade-runners-with-ansible.md)) upgrades the runner only.
 
 Then check that the sink's copy is the new version. The first line is
 `allmyram vX.Y.Z`:

@@ -178,9 +178,9 @@ allmyram, with anything they must do before upgrading first.
     ```
 
 Then upgrade your machines: runners first, then the laptop. See [Upgrade a
-runner](add-a-linux-runner.md#upgrade-a-runner), [Upgrade a Mac
-runner](add-a-mac-runner.md#upgrade-a-mac-runner) and [Upgrade the
-laptop](set-up-the-laptop.md#upgrade-the-laptop).
+runner](../../how-to/add-a-linux-runner.md#upgrade-a-runner), [Upgrade a Mac
+runner](../../how-to/add-a-mac-runner.md#upgrade-a-mac-runner) and [Upgrade the
+laptop](../../how-to/set-up-the-laptop.md#upgrade-the-laptop).
 
 ## Approve the signing
 

@@ -5,7 +5,7 @@ main at bc7f8f1: once to sign and notarize, and once with a wrong
 notary key ID. A run by hand publishes nothing. The result of the first
 was then installed on the owner's laptop (macOS 27.3, arm64), as someone
 who downloads Hoard would. The steps are in
-[Cut a release](../how-to/cut-a-release.md).
+[Cut a release](../development/how-to/cut-a-release.md).
 
 ## The rehearsal
 

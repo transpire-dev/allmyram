@@ -3,7 +3,7 @@
 The disk image the Mac runner's Lima VM (vz, arm64) boots: Garden Linux's
 `lima` platform plus the `allmyram` feature in `deploy/vmimage/`, made with
 Garden Linux's own builder at a pinned release
-([experiment 24](../experiments/24-garden-linux-lima.md)). To rebuild it,
+([experiment 24](../../experiments/24-garden-linux-lima.md)). To rebuild it,
 see [How to build the Mac VM image](../how-to/build-the-mac-vm-image.md).
 
 ## Contents
@@ -86,7 +86,7 @@ gives now.
   `/var/lib/cni`, and a boot-only rule that drops the egress network's
   cached CNI results there.
 - The warden's `vm.conf` drop-in (see
-  [Mac runner](mac-runner.md#inside-the-vm)).
+  [Mac runner](../../reference/mac-runner.md#inside-the-vm)).
 - The job data disk: `xfsprogs`, `allmyram-data-makefs.service`,
   `var-lib-allmyram-warden.mount` and the warden's `data-disk.conf`
   drop-in.

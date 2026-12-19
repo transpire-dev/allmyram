@@ -56,8 +56,6 @@ Bazzite hosts (amd64) and Apple-silicon Macs.
 - [How to give a runner a GPU (beta)](how-to/give-a-runner-a-gpu.md).
 - [How to look after keys and machines](how-to/look-after-keys-and-machines.md):
   expired certificates, leaked or lost keys, clock trouble.
-- [How to build the Mac VM image](how-to/build-the-mac-vm-image.md): build,
-  check and pin the image a Mac runner's VM boots.
 
 ## Reference
 
@@ -71,8 +69,6 @@ Bazzite hosts (amd64) and Apple-silicon Macs.
   `allmyram-warden install` and `uninstall`, `runner.json` and logs.
 - [Mac runner](reference/mac-runner.md): files, the VM, how the Linux setup
   inside it differs, `allmyram install` and the Mac's `runner.json`.
-- [Mac VM image](reference/mac-vm-image.md): contents, pins, the feature,
-  boot, the job data disk and the idle footprint.
 
 ## Explanation
 

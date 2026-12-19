@@ -46,7 +46,7 @@
 #                     .raw.zst)
 #   --keep            stop after the warm boot's checks and leave that VM
 #                     running, to look at where its memory goes (see
-#                     docs/reference/mac-vm-image.md#idle-footprint); prints
+#                     docs/development/reference/mac-vm-image.md#idle-footprint); prints
 #                     its LIMA_HOME and how to delete it and the scratch dir
 #   -h, --help        this text
 #

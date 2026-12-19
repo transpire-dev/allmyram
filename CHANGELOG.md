@@ -1,7 +1,7 @@
 # Changelog
 
 What changed in each release of allmyram, newest first. Versions follow the
-rule in [How to cut a release](docs/how-to/cut-a-release.md): while the
+rule in [How to cut a release](docs/development/how-to/cut-a-release.md): while the
 version is 0.x, a new minor number means a message between machines changed in
 a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
@@ -266,7 +266,7 @@ what they know without it.
 
 - **The release workflow signs and notarizes**, each of the two jobs waiting
   for the owner's approval, and a run started by hand rehearses it without
-  publishing. [How to cut a release](docs/how-to/cut-a-release.md) has the
+  publishing. [How to cut a release](docs/development/how-to/cut-a-release.md) has the
   steps.
 - **`just app`** builds Hoard, `just app-test` tests it, and `just
   app-previews` draws its views to PNG files.
@@ -385,7 +385,7 @@ Upgrade runners first, then the laptop.
 - **`just upgrade-runner HOST` and `just rollback-runner HOST`** upgrade a
   development runner to the checkout's build with Ansible, and put the
   previous build back. See [Upgrade runners with
-  Ansible](docs/how-to/upgrade-runners-with-ansible.md).
+  Ansible](docs/development/how-to/upgrade-runners-with-ansible.md).
 - **`just test-hoard RUNNER`** runs the unit tests as an allmyram job on
   a Linux runner.
 - **`skills/using-allmyram`** is a skill for coding agents: what to send
