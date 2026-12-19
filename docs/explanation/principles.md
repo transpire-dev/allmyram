@@ -87,8 +87,10 @@ enforced by the network, not by asking jobs to behave.
 - A job or service is reachable only over tailcat, by the keys on its allow
   list. Its tailcat key stays with the runner, outside the sandbox.
 - A job's only way out is the runner's proxy, which allows the public
-  internet and refuses private, link-local and tailnet addresses. It decides
-  on the resolved address, never the name, and logs every decision.
+  internet and refuses private, link-local and tailnet addresses, and the
+  networks on the host's own interfaces even when they are globally
+  routable. It decides on the resolved address, never the name, and logs
+  every decision.
 - Tailcat addresses carry a secret, so they're never logged in full.
 
 ## Check it, don't assume it
@@ -99,7 +101,8 @@ before anything depends on them.
 - Every measured claim in the design cites an experiment in
   [the spike](../experiments/index.md).
 - Every runner checks its own egress when it starts (direct connections fail;
-  the proxy allows public and refuses private targets) and takes no jobs
+  the proxy allows public targets and refuses private ones and the host's own
+  addresses) and takes no jobs
   until it passes. That covers machines the spike never tested.
 - What hasn't been verified is written down as unverified.
 

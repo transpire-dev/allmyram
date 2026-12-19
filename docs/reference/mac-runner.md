@@ -94,7 +94,12 @@ differs from a Linux runner:
   `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods` as
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
   isn't in `allmyram-warden`, containerd's socket group, and its unit hides
-  `/run/allmyram/containerd`.
+  `/run/allmyram/containerd`. The networks it refuses as the host's own are
+  the VM's, not the Mac's: it cannot see the Mac's interfaces. The Mac's
+  own addresses are covered by the egress self-check instead, which fails
+  if the proxy opens a tunnel to any of them. The proxy does not refuse the
+  Mac's LAN neighbours on a globally routable IPv6 prefix by rule; whether
+  the VM can route to them at all has not been checked.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
