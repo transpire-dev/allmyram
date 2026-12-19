@@ -254,21 +254,22 @@ func (s *Store) Create(r Record) error {
 	return s.Put(r)
 }
 
-// IndexKeys writes the missing index entries of keyed records: those a
+// IndexKeys indexes keyed records that a lookup would not find: those a
 // runner from before the index, or one rolled back to such a release,
-// recorded. Reconcile calls it with every record it can read, before the
-// runner takes submits. A record that can't be read has no entry (ListAll
-// logs it), so a repeated submit of that run starts a new one; the other
-// choice is refusing every keyed submit until the owner repairs it.
+// recorded. An entry is kept while its run's record exists, readable or
+// not; one that names no record, or can't be read, is replaced. Reconcile
+// calls it with every record it can read, before the runner takes submits.
+// A record that can't be read gets no entry (ListAll logs it), so a
+// repeated submit of that run starts a new one; the other choice is
+// refusing every keyed submit until the owner repairs it.
 func (s *Store) IndexKeys(recs []Record) error {
 	for _, r := range recs {
 		if r.IdempotencyKey == "" {
 			continue
 		}
-		if _, err := os.Lstat(s.indexPath(r.ClientKeyID, r.IdempotencyKey)); !errors.Is(err, fs.ErrNotExist) {
-			if err != nil {
-				return err
-			}
+		_, found, err := s.findIndexed(r.ClientKeyID, r.IdempotencyKey)
+		var unreadable *UnreadableRecordsError
+		if found || errors.As(err, &unreadable) {
 			continue
 		}
 		if err := s.writeIndexEntry(r); err != nil {

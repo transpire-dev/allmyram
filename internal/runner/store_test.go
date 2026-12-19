@@ -254,6 +254,31 @@ func TestStoreIndexKeysKeepsExistingEntries(t *testing.T) {
 	}
 }
 
+// An entry that names no record, as one a crash left before its record was
+// written, is replaced by IndexKeys when a record holds its key.
+func TestStoreIndexKeysReplacesADanglingEntry(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Create(sampleRecord("gone", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.Dir, "gone.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(sampleRecord("later", "k")); err != nil { // as a rolled-back runner would
+		t.Fatal(err)
+	}
+	recs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "later" {
+		t.Errorf("got %q %v %v, want run later", rec.RunID, ok, err)
+	}
+}
+
 // Runners before v0.1.4 recorded no client key, so a retry that now comes
 // with one still finds the run they started; a run of its own client wins.
 func TestStoreFindsARunRecordedWithoutAClientKey(t *testing.T) {
