@@ -257,7 +257,12 @@ func TestMissingService(t *testing.T) {
 }
 
 func TestInterpolation(t *testing.T) {
-	top := testdata(t, "interp")
+	// In a repo of its own, so whether git ignores its .env doesn't hang on
+	// where the source tree is.
+	top := newGitRepo(t)
+	if err := os.CopyFS(top, os.DirFS(testdata(t, "interp"))); err != nil {
+		t.Fatal(err)
+	}
 	t.Run("Env wins over .env", func(t *testing.T) {
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Env: map[string]string{"TAG": "from-env"},
 			Command: []string{"true"}})

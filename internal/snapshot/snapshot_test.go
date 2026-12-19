@@ -488,6 +488,12 @@ func TestIgnored(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeFile(t, repo, "dir.secret", "x\n")
+	// With core.precomposeunicode (macOS's default), the index holds a
+	// decomposed name precomposed, as the directory entry doesn't.
+	runGit(t, repo, "config", "core.precomposeunicode", "true")
+	decomposed := "cafe\u0301.secret"
+	writeFile(t, repo, decomposed, "x\n")
+	runGit(t, repo, "add", "-f", decomposed)
 	writeFile(t, repo, "tracked.secret", "x\n")
 	writeFile(t, repo, "untracked.txt", "x\n")
 	runGit(t, repo, "add", "-f", "tracked.secret")
@@ -504,6 +510,7 @@ func TestIgnored(t *testing.T) {
 		filepath.Join(repo, "b[1].secret"):         true,
 		filepath.Join(repo, "b1.secret"):           false,
 		filepath.Join(repo, "dir.secret"):          true,
+		filepath.Join(repo, decomposed):            false,
 		filepath.Join(repo, "committed.txt"):       false,
 	} {
 		if got, err := Ignored(ctx, repo, path); err != nil || got != want {
