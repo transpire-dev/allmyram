@@ -312,6 +312,23 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 	return collect(cmd, r.Recipient, filepath.Join(b.root, "macos-staging", r.RunID+job.ArtifactsArchiveSuffix))
 }
 
+// RemoveLogs deletes a finished run's log, macos-logs/<id>.log, unless its
+// guest is still the current one.
+func (b *Backend) RemoveLogs(_ context.Context, id string) error {
+	if !runID.MatchString(id) {
+		return errors.New("invalid native run ID")
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.current != nil && b.current.id == id {
+		return fmt.Errorf("native run %s still has its guest", id)
+	}
+	if err := os.Remove(filepath.Join(b.root, "macos-logs", id+".log")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the native run's log: %w", err)
+	}
+	return nil
+}
+
 func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, error) {
 	var resp warden.StopResponse
 	if !runID.MatchString(id) {

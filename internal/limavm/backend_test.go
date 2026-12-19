@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -29,6 +30,7 @@ import (
 var (
 	_ Machine           = (*VM)(nil)
 	_ runner.Backend    = (*Backend)(nil)
+	_ runner.LogRemover = (*Backend)(nil)
 	_ selfcheck.Backend = (*Backend)(nil)
 	_ selfcheck.Backend = WardenView{}
 )
@@ -955,4 +957,56 @@ func TestArtifactsHoldsTheVM(t *testing.T) {
 	}
 	// Once it settles the VM is idle again and stops.
 	waitForState(t, f.m, Stopped, time.Second)
+}
+
+// RemoveLogs deletes a stopped run's logs in the share on the Mac, with the
+// VM stopped as when idle: it needs no warden. A run that may still have a
+// sandbox, and a run ID that is not one, are refused.
+func TestRemoveLogsDeletesInTheShareOnTheMac(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	share := t.TempDir()
+	f.b.h = NewWardenView(warden.Client{Socket: f.h.socket}, share, testShareVM)
+	logs := map[string]string{}
+	for _, id := range []string{run1, run2} {
+		logs[id] = filepath.Join(share, "logs", id)
+		if err := os.MkdirAll(logs[id], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(logs[id], "main.log"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.create(t, run1)
+	if err := f.b.RemoveLogs(context.Background(), run1); err == nil || !strings.Contains(err.Error(), "may still have a sandbox") {
+		t.Errorf("RemoveLogs of a run with a sandbox = %v; want a refusal", err)
+	}
+	if _, err := os.Stat(logs[run1]); err != nil {
+		t.Errorf("a running run's logs went: %v", err)
+	}
+	f.stop(t, run1)
+	if err := f.b.StopIfRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.ev.take()
+	if err := f.b.RemoveLogs(context.Background(), run1); err != nil {
+		t.Fatalf("RemoveLogs: %v", err)
+	}
+	if _, err := os.Lstat(logs[run1]); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the run's logs are still there (lstat err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(logs[run2], "main.log")); err != nil {
+		t.Errorf("another run's logs went: %v", err)
+	}
+	if err := f.b.RemoveLogs(context.Background(), run1); err != nil {
+		t.Errorf("RemoveLogs of logs already gone: %v", err)
+	}
+	assertEvents(t, f.ev.take())
+	if s := f.m.state(); s != Stopped {
+		t.Errorf("VM %s after RemoveLogs, want it left stopped", s)
+	}
+	for _, id := range []string{"", "..", "r-../x"} {
+		if err := f.b.RemoveLogs(context.Background(), id); err == nil {
+			t.Errorf("RemoveLogs(%q) succeeded; want the run id refused", id)
+		}
+	}
 }

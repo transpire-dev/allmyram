@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -256,6 +257,26 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 		return warden.ArtifactsResponse{}, err
 	}
 	return b.h.Artifacts(ctx, r)
+}
+
+// RemoveLogs deletes a stopped run's logs, which the VM's warden keeps in
+// the share (its log root is <share>/logs; see vmpayload). It deletes them
+// on the Mac, where the runner reads them, so a VM stopped for being idle
+// need not start for it. A run that may still have a sandbox is refused.
+func (b *Backend) RemoveLogs(ctx context.Context, runID string) error {
+	if !runIDPattern.MatchString(runID) {
+		return fmt.Errorf("limavm: run id %q is not of the form r-<16 hex digits>", runID)
+	}
+	b.runsMu.Lock()
+	_, live := b.runs[runID]
+	b.runsMu.Unlock()
+	if live {
+		return fmt.Errorf("limavm: run %s may still have a sandbox", runID)
+	}
+	if err := os.RemoveAll(filepath.Join(b.h.shareMac, "logs", runID)); err != nil {
+		return fmt.Errorf("limavm: remove the run's logs: %w", err)
+	}
+	return nil
 }
 
 // hold counts key as a run until the function it returns is called, which
