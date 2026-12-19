@@ -286,12 +286,14 @@ func TestContainerdUnitBinds(t *testing.T) {
 
 // containerd pulls as root on the host's network, and follows a registry's
 // redirects wherever they point; through the egress proxy a redirect to a
-// private address is refused as a job's request would be.
+// private address is refused as a job's request would be. No NO_PROXY the
+// host's manager sets may exempt one.
 func TestContainerdPullsThroughEgressProxy(t *testing.T) {
 	if ContainerdProxyDropIn != "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf" {
 		t.Errorf("ContainerdProxyDropIn = %s, not a drop-in of allmyram-containerd.service", ContainerdProxyDropIn)
 	}
-	want := "\n[Service]\nEnvironment=HTTP_PROXY=" + warden.ProxyURL + " HTTPS_PROXY=" + warden.ProxyURL + "\n"
+	want := "\n[Service]\nEnvironment=HTTP_PROXY=" + warden.ProxyURL + " HTTPS_PROXY=" + warden.ProxyURL +
+		"\nUnsetEnvironment=NO_PROXY no_proxy\n"
 	for _, f := range mustRunner(t) {
 		if f.Path == ContainerdProxyDropIn {
 			if !strings.HasSuffix(string(f.Content), want) || f.Mode != 0o644 || f.Group != "" {
