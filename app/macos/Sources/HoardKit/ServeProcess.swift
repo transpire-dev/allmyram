@@ -137,6 +137,11 @@ public actor ServeProcess {
     /// tell the owner, before starting `serve`, that it is not found.
     public static func find(_ configuration: ServeConfiguration) -> Result<URL, ServeError> {
         if let e = configuration.executable {
+            // An app opened from Downloads or a disk image runs from a mount
+            // macOS makes for it and takes away later. The tunnel serve
+            // starts outlives Hoard, and once its program is gone it hangs,
+            // holding the sockets every allmyram command uses.
+            if e.path.contains("/AppTranslocation/") { return .failure(.translocated) }
             return FileManager.default.isExecutableFile(atPath: e.path)
                 ? .success(e) : .failure(.notExecutable(e.path))
         }
@@ -232,11 +237,14 @@ extension Ready {
 public enum ServeError: Error, Hashable, CustomStringConvertible {
     case notFound(String)
     case notExecutable(String)
+    /// It is inside an app macOS runs from a temporary location.
+    case translocated
 
     public var description: String {
         switch self {
         case .notFound(let path): "allmyram was not found on the PATH (\(path)); set its path in the settings"
         case .notExecutable(let path): "\(path) is not an executable file"
+        case .translocated: "Hoard is running from a temporary location; move it to Applications, then open it from there"
         }
     }
 }

@@ -8,6 +8,8 @@ import HoardKit
 public enum ServeCondition: Sendable, Hashable {
     /// `allmyram` was not found; `searched` names where the app looked.
     case notFound(searched: String)
+    /// Hoard runs from a temporary location, so serve is not started.
+    case translocated
     /// Not started yet.
     case notStarted
     case starting
@@ -130,6 +132,9 @@ public enum Verdicts {
         (["Looked in"] + searched.split(separator: ":").map(String.init)).joined(separator: "\n")
     }
 
+    /// Why Hoard starts nothing from a temporary location, and what to do.
+    static let moveHoard = "macOS is running Hoard from a temporary location, because it was opened from Downloads or a disk image. Quit Hoard, move it to Applications, then open it from there."
+
     /// The lines saying what is wrong; empty when nothing is.
     public static func lines(_ p: HoardPicture) -> [NoticeLine] {
         var problems = p.health?.problems ?? []
@@ -169,6 +174,8 @@ public enum Verdicts {
         case .notFound(let searched):
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",
                               detail: lookedIn(searched) + "\nSet where it is in Settings.")
+        case .translocated:
+            return NoticeLine(Mark(Symbols.attention, .attention), "Move Hoard to Applications", detail: moveHoard)
         case .failed(let why):
             return NoticeLine(Mark(Symbols.wrong, .wrong), "allmyram serve could not be started", detail: why)
         case .launchFailed(let why, let retryIn):

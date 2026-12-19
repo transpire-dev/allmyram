@@ -101,6 +101,22 @@ import Testing
         #expect(m.status.detail == home.binary)
     }
 
+    @Test func anAppRunFromATemporaryLocationRunsNoAllmyramOfItsOwn() throws {
+        let home = try Home()
+        let dir = home.url.appendingPathComponent("AppTranslocation/3F87/d/Hoard.app/Contents/Helpers")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let inside = dir.appendingPathComponent("allmyram")
+        try FileManager.default.copyItem(atPath: home.binary, toPath: inside.path)
+
+        let m = SettingsModel(path: "", bundled: inside, environmentPATH: "/nonexistent", home: "/nonexistent")
+        #expect(ServeProcess.find(m.configuration) == .failure(.translocated))
+        #expect(m.status.text == "Hoard must be moved to Applications")
+
+        // One set in Settings stays where it is, so it can run.
+        let elsewhere = SettingsModel(path: home.binary, bundled: inside, environmentPATH: "/nonexistent", home: "/nonexistent")
+        #expect(try ServeProcess.find(elsewhere.configuration).get().path == home.binary)
+    }
+
     @Test func footerWithBundled() {
         let m = SettingsModel(path: "", bundled: URL(fileURLWithPath: "/B/allmyram"), environmentPATH: nil, home: "/nonexistent")
         #expect(m.footer == "With no path set, Hoard uses the allmyram inside it.\nSet a path here to use another one.")
@@ -148,6 +164,9 @@ import Testing
     @Test func theServeConditionComesFromTheLink() {
         #expect(model(link: nil).serve == .notStarted)
         #expect(model(link: nil, notFound: "/bin").serve == .notFound(searched: "/bin"))
+        let moved = model(link: nil)
+        moved.translocated = true
+        #expect(moved.serve == .translocated)
         #expect(model(link: FixedLink.ready).serve == .ready(version: "v0.9.0"))
         #expect(model(link: FixedLink.ready).badge.state == .allWell)
         #expect(model(link: nil).badge.state == .needsAttention)

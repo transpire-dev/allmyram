@@ -143,6 +143,7 @@ public struct HoardOverview: Sendable, Hashable {
         switch p.serve {
         case .ready(let v): serve = "allmyram serve \(v)"
         case .notFound: serve = "allmyram not found"
+        case .translocated: serve = "allmyram serve not started: Hoard must be moved to Applications"
         case .notStarted, .starting: serve = "allmyram serve starting"
         case .restarting: serve = "allmyram serve stopped; starting it again"
         case .failed: serve = "allmyram serve could not be started"

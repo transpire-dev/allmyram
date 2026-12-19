@@ -26,6 +26,8 @@ public final class AppModel {
     public var link: (any ServeLink)?
     /// Where the app looked for `allmyram`, when it was not found.
     public var notFound: String?
+    /// Whether the app runs from a temporary location, so nothing is started.
+    public var translocated = false
     public let runs: RunsModel
     public let settings: SettingsModel
     /// Settings' command-line tool section.
@@ -78,6 +80,7 @@ public final class AppModel {
     }
 
     public var serve: ServeCondition {
+        if translocated { return .translocated }
         if let searched = notFound { return .notFound(searched: searched) }
         guard let link else { return .notStarted }
         return ServeCondition(link.serve)

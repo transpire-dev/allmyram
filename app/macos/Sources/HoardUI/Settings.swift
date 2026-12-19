@@ -95,6 +95,9 @@ public final class SettingsModel {
                               detail: Verdicts.lookedIn(searched))
         case .failure(.notExecutable(let path)):
             return NoticeLine(Mark(Symbols.wrong, .wrong), "Not an executable file", detail: path)
+        case .failure(.translocated):
+            return NoticeLine(Mark(Symbols.attention, .attention), "Hoard must be moved to Applications",
+                              detail: Verdicts.moveHoard)
         }
     }
 

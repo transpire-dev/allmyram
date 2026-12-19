@@ -160,11 +160,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func start() {
         let config = model.settings.configuration
-        if case .failure(.notFound(let searched)) = ServeProcess.find(config) {
+        model.notFound = nil
+        model.translocated = false
+        switch ServeProcess.find(config) {
+        case .failure(.notFound(let searched)):
             model.notFound = searched
             return
+        case .failure(.translocated):
+            model.translocated = true
+            return
+        default:
+            break
         }
-        model.notFound = nil
         let s = HoardSession(configuration: config, store: model.store)
         s.onNotice = { [notifications] notice in notifications.post(notice) }
         session = s

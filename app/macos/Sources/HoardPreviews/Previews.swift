@@ -99,6 +99,7 @@ struct Previews {
             menu("stale", picture(stale), at: later),
             menu("not-found", HoardPicture(health: nil, runs: [], freshness: .waiting,
                                            serve: .notFound(searched: "/usr/bin:/bin:/usr/sbin:/sbin"))),
+            menu("translocated", HoardPicture(health: nil, runs: [], freshness: .waiting, serve: .translocated)),
             menu("no-serve-yet", HoardPicture(health: nil, runs: [], freshness: .serveLost("x"), serve: ServeCondition(
                 .exited(status: 2, reason: "it exited before it was ready",
                         said: #"allmyram: unknown command "serve""#, restartIn: .seconds(8))))),

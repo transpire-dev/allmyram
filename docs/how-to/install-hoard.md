@@ -28,9 +28,9 @@ set-up.
 
 2. Open the zip, which unpacks `Hoard.app`, and move it to your
    Applications folder. Do this before you open it. If you open it from
-   Downloads, macOS runs a temporary copy that moves away on the next
-   launch, and Hoard refuses to install the command-line tool below from
-   it; move Hoard to Applications and open it from there.
+   Downloads, macOS runs it from a temporary location that it takes away
+   later, so Hoard starts nothing from there and says to move it. Quit
+   Hoard, move it to Applications and open it from there.
 
 3. Open Hoard. A menu bar item appears, and the window opens. The menu shows
    the runners and what is running now:

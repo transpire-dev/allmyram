@@ -129,6 +129,16 @@ import Testing
         #expect(m.runningEmpty == "Not known yet")
     }
 
+    @Test func anAppRunFromATemporaryLocationSaysToMoveIt() {
+        let p = HoardPicture(health: nil, runs: [], freshness: .waiting, serve: .translocated)
+        let m = MenuContent(p, clock)
+        #expect(m.badge.state == .needsAttention)
+        #expect(m.headline.map(\.text) == ["Move Hoard to Applications"])
+        #expect(m.headline[0].detail == "macOS is running Hoard from a temporary location, because it was opened from Downloads or a disk image. Quit Hoard, move it to Applications, then open it from there.")
+        #expect(!m.offersSettings)
+        #expect(HoardOverview(p, clock).serve == "allmyram serve not started: Hoard must be moved to Applications")
+    }
+
     @Test func aServeThatKeepsExitingSaysWhatItSaid() {
         let serve = ServeCondition(.exited(status: 2, reason: "it exited before it was ready",
                                            said: "allmyram: unknown command \"serve\"", restartIn: .seconds(4)))
