@@ -315,10 +315,15 @@ func Ignored(ctx context.Context, repoDir, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// A tracked file is in the snapshot whatever .gitignore says.
-	tracked, err := git(ctx, top, nil, nil, "--literal-pathspecs", "ls-files", "--", rel)
-	if err != nil || len(tracked) > 0 {
+	// A tracked file is in the snapshot whatever .gitignore says. ls-files
+	// lists what is tracked under a directory of the name too, so only the
+	// name itself counts.
+	tracked, err := git(ctx, top, nil, nil, "--literal-pathspecs", "ls-files", "-z", "--", rel)
+	if err != nil {
 		return false, err
+	}
+	if slices.Contains(strings.Split(string(tracked), "\x00"), rel) {
+		return false, nil
 	}
 	// check-ignore exits 0 for an ignored path and 1 for one that isn't. It
 	// reads pathspec magic at the start of a path, such as ":(top)", and

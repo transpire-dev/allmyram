@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -362,6 +363,9 @@ func TestUnreadableDotEnvReported(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	if _, err := os.Stat(filepath.Join(dir, ".env")); !errors.Is(err, fs.ErrPermission) {
+		t.Skipf("a mode 0 directory doesn't stop this user (stat: %v)", err)
+	}
 	_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
 	if err == nil || !strings.Contains(err.Error(), ".env") {
 		t.Errorf("err = %v, want the .env that can't be looked at reported", err)

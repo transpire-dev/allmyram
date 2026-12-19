@@ -477,6 +477,17 @@ func TestIgnored(t *testing.T) {
 	writeFile(t, repo, "b1.secret", "x\n")
 	writeFile(t, repo, "b[1].secret", "x\n")
 	runGit(t, repo, "add", "-f", "b1.secret")
+	// A tracked directory replaced by an ignored file of its name, the
+	// deletion not yet staged: the file itself is not tracked.
+	if err := os.MkdirAll(filepath.Join(repo, "dir.secret"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "dir.secret/inside", "x\n")
+	runGit(t, repo, "add", "-f", "dir.secret/inside")
+	if err := os.RemoveAll(filepath.Join(repo, "dir.secret")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, repo, "dir.secret", "x\n")
 	writeFile(t, repo, "tracked.secret", "x\n")
 	writeFile(t, repo, "untracked.txt", "x\n")
 	runGit(t, repo, "add", "-f", "tracked.secret")
@@ -492,6 +503,7 @@ func TestIgnored(t *testing.T) {
 		filepath.Join(repo, ":(top)untracked.txt"): true,
 		filepath.Join(repo, "b[1].secret"):         true,
 		filepath.Join(repo, "b1.secret"):           false,
+		filepath.Join(repo, "dir.secret"):          true,
 		filepath.Join(repo, "committed.txt"):       false,
 	} {
 		if got, err := Ignored(ctx, repo, path); err != nil || got != want {
