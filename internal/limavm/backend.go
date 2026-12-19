@@ -317,7 +317,7 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start, Healthcheck, Probe and Artifacts go straight to the warden, and
+// Start, Healthcheck, Probe, Artifacts and RemoveLogs go straight to the warden, and
 // Status's LogPath is rewritten from the VM's share path to the Mac's. It
 // does nothing to the VM and counts no runs.
 //
@@ -380,6 +380,12 @@ func (v WardenView) Probe(ctx context.Context, r warden.ProbeRequest) (warden.Pr
 // Artifacts asks the warden to archive a stopped run's artifacts directory.
 func (v WardenView) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	return v.h.Artifacts(ctx, r)
+}
+
+// RemoveLogs asks the warden to delete a stopped run's logs: the egress
+// self-check's probe, whose log nothing reads after the check.
+func (v WardenView) RemoveLogs(ctx context.Context, runID string) error {
+	return v.h.RemoveLogs(ctx, runID)
 }
 
 // translateLogPath maps a path under the share in the VM to the same file on

@@ -155,6 +155,13 @@ type fakeBackend struct {
 	// tracker, if set, is checked at Create for the probe's run ID.
 	tracker         *fakeTracker
 	trackedAtCreate bool
+	// removedLogs lists RemoveLogs calls.
+	removedLogs []string
+}
+
+func (f *fakeBackend) RemoveLogs(_ context.Context, id string) error {
+	f.removedLogs = append(f.removedLogs, id)
+	return nil
 }
 
 func (f *fakeBackend) Create(_ context.Context, r warden.CreateRequest) (warden.CreateResponse, error) {
@@ -227,6 +234,10 @@ func TestRunReadsTheProbesOutput(t *testing.T) {
 	if len(b.stopped) != 1 || b.stopped[0] != b.created.RunID {
 		t.Errorf("stopped %v, created %s", b.stopped, b.created.RunID)
 	}
+	// Nothing reads a passed check's log again.
+	if !slices.Equal(b.removedLogs, []string{b.created.RunID}) {
+		t.Errorf("removed logs %v; want the passed probe's %s", b.removedLogs, b.created.RunID)
+	}
 	if entries, _ := os.ReadDir(staging); len(entries) != 0 {
 		t.Errorf("staging dir not cleaned: %v", entries)
 	}
@@ -253,6 +264,9 @@ func TestRunFailsWhenTheProbeCannotBeStopped(t *testing.T) {
 	}
 	if len(tracker.tracked) != 1 || len(tracker.untracked) != 0 {
 		t.Errorf("tracked %v, untracked %v: a probe that may be running must stay tracked for Reconcile", tracker.tracked, tracker.untracked)
+	}
+	if len(b.removedLogs) != 0 {
+		t.Errorf("removed logs %v of a probe that may still be running", b.removedLogs)
 	}
 	if !strings.Contains(logs.String(), "stop the probe job") {
 		t.Errorf("logged %q, want the Stop failure", logs.String())
@@ -651,6 +665,9 @@ func TestRunErrors(t *testing.T) {
 			}
 			if len(tracker.untracked) != 1 {
 				t.Errorf("untracked %v: a stopped probe must be forgotten", tracker.untracked)
+			}
+			if len(tc.b.removedLogs) != 0 {
+				t.Errorf("removed logs %v: a failed check's log stays for the owner to read", tc.b.removedLogs)
 			}
 		})
 	}

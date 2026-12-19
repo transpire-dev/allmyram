@@ -181,6 +181,7 @@ func (s *wardenServer) serve(conn net.Conn) {
 		Healthcheck *warden.HealthcheckRequest
 		Probe       *warden.ProbeRequest
 		Artifacts   *warden.ArtifactsRequest
+		RemoveLogs  *warden.RemoveLogsRequest
 	}
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return
@@ -227,6 +228,9 @@ func (s *wardenServer) serve(conn net.Conn) {
 		if req.Artifacts.Discard {
 			resp = testArtifactsRefusal
 		}
+	case req.RemoveLogs != nil:
+		s.ev.add(fmt.Sprintf("warden.RemoveLogs %s (VM %s)", req.RemoveLogs.RunID, s.m.state()))
+		resp = warden.RemoveLogsResponse{}
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
@@ -703,8 +707,11 @@ func TestWardenViewOnlyCallsWarden(t *testing.T) {
 	if resp, err := v.Stop(ctx, run1); err != nil || !isTestStopResponse(resp) {
 		t.Fatalf("Stop = %+v, %v; want the warden's %+v", resp, err, testStopResponse())
 	}
+	if err := v.RemoveLogs(ctx, run1); err != nil {
+		t.Fatalf("RemoveLogs: %v", err)
+	}
 	assertEvents(t, f.ev.take(), "warden.Create "+run1+" (VM running)",
-		"warden.Status "+run1+" (VM running)", "warden.Stop "+run1+" (VM running)")
+		"warden.Status "+run1+" (VM running)", "warden.Stop "+run1+" (VM running)", "warden.RemoveLogs "+run1+" (VM running)")
 }
 
 func TestStopIfRunning(t *testing.T) {
