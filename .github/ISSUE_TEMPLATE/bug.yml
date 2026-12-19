@@ -41,10 +41,11 @@ body:
       label: Versions
       description: |
         One line for each part involved. If you can't run a command, give the release you installed.
-        Hoard: `/Applications/Hoard.app/Contents/Helpers/allmyram --version`, and say so if Settings names another `allmyram`.
+        Hoard: `/Applications/Hoard.app/Contents/Helpers/allmyram --version`. If Settings names another `allmyram`, that one's `--version` too.
         The command on your laptop: `allmyram --version`.
         Linux runner or sink: `/usr/local/bin/allmyram --version` on that machine.
         Mac runner: `~/Library/Application\ Support/allmyram/bin/allmyram --version`. Mac sink: the same with `allmyram-sink` for the directory `allmyram`.
+        Installing or upgrading: the release you were installing, as well as the one already there.
         On v0.1.2 and older it is `version`, not `--version`.
       render: text
     validations:
