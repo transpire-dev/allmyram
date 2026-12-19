@@ -200,6 +200,9 @@ what they know without it.
   binary** and reports whether the login shell's PATH finds it and whether
   another `allmyram` comes first. `--check` only reports; `--json` is
   described in [link-cli](docs/reference/link-cli.md).
+- **`--version` replaces the `version` command**, in `allmyram` and
+  `allmyram-warden`. A script that runs `allmyram version` needs changing.
+  `info` now starts with the same details: version, commit and Go.
 - `runs`, `hoard` and `sink-query` never prompt for Touch ID. When an
   expired day key stops them asking the sink, `runs` and `hoard` leave the
   sink out and `sink-query` exits 1, each naming `allmyram renew-day-key`.

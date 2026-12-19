@@ -64,7 +64,7 @@ Settings. To use `allmyram` in Terminal as well:
    change, and check:
 
     ```sh
-    allmyram version
+    allmyram --version
     ```
 
     The first line is `allmyram vX.Y.Z`, the version of the Hoard you

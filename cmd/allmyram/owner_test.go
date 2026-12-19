@@ -23,6 +23,7 @@ import (
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
+	"allmyram.org/internal/version"
 )
 
 func TestRemovedCommandsFail(t *testing.T) {
@@ -182,10 +183,11 @@ func TestInfoOutput(t *testing.T) {
 	if agent.Signs() != before {
 		t.Error("info asked the agent to sign")
 	}
-	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 10 {
-		t.Errorf("info printed %d lines, want 10 (owner, agent, client key, day key, client cert, 2 runners, a sink, revocations, laptop clock):\n%s", len(lines), out)
+	if lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n"); len(lines) != 11 {
+		t.Errorf("info printed %d lines, want 11 (allmyram, owner, agent, client key, day key, client cert, 2 runners, a sink, revocations, laptop clock):\n%s", len(lines), out)
 	}
 	checks := []struct{ label, want string }{
+		{"allmyram:", version.Summary()},
 		{"owner key:", ssh.FingerprintSHA256(ownerPub)},
 		{"agent:", "offers the owner key"},
 		{"client key:", "approval valid, not revoked"},

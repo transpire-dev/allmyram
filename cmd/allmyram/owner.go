@@ -26,6 +26,7 @@ import (
 	"allmyram.org/internal/owner"
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/version"
 )
 
 // openLaptop opens the laptop whose client config is configPath, or the
@@ -268,6 +269,7 @@ func runInfo(args []string, stdout, stderr io.Writer) int {
 // printInfo writes info as one line per item.
 func printInfo(w io.Writer, info owner.Info, configPath string, now time.Time) {
 	tw := tabwriter.NewWriter(w, 0, 0, 1, ' ', 0)
+	fmt.Fprintf(tw, "allmyram:\t%s\n", version.Summary())
 	fmt.Fprintf(tw, "owner key:\t%s\n", info.OwnerFingerprint)
 	switch {
 	case info.AgentErr != nil:

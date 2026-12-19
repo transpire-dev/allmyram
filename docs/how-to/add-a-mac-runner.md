@@ -214,7 +214,7 @@ Then check that the runner's copy is the new version. The first line is
 `allmyram vX.Y.Z`:
 
 ```sh
-~/Library/Application\ Support/allmyram/bin/allmyram version
+~/Library/Application\ Support/allmyram/bin/allmyram --version
 ```
 
 The host certificate renews itself as on Linux; after a long absence, run

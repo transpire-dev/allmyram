@@ -46,10 +46,10 @@ commands:
   proxy              serve the egress proxy alone, inside the Mac runner's VM
   git-ssh            git's ssh during run (not for direct use)
   fetch              download a file over HTTPS without privileges (the installer runs it)
-  version            print this binary's version
   link-cli           make ~/.local/bin/allmyram a link to this binary
 
-Run "allmyram <command> -h" for details.
+Run "allmyram <command> -h" for details, or "allmyram --version" for this
+binary's version.
 `
 
 func main() {
@@ -125,22 +125,17 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runInstall(args[1:], stdin, stdout, stderr)
 	case "link-cli":
 		return runLinkCLI(args[1:], stdout, stderr)
-	case "version":
-		return runVersion(args[1:], stdout, stderr)
+	case "--version", "-version":
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "allmyram: --version takes no arguments\n%s", usage)
+			return 2
+		}
+		fmt.Fprint(stdout, version.Describe("allmyram"))
+		return 0
 	default:
 		fmt.Fprintf(stderr, "allmyram: unknown command %q\n%s", args[0], usage)
 		return 2
 	}
-}
-
-// runVersion prints this binary's version. It takes no arguments.
-func runVersion(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("version", "to print this binary's version, the commit it was built from and Go's version.", stderr)
-	if code, ok := parseFlags(fs, args); !ok {
-		return code
-	}
-	fmt.Fprint(stdout, version.Describe("allmyram"))
-	return 0
 }
 
 // newFlagSet makes a flag set whose -h text is "Use <when>" followed by the flags.

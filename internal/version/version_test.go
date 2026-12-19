@@ -65,6 +65,21 @@ func TestDescribeLines(t *testing.T) {
 	}
 }
 
+func TestSummary(t *testing.T) {
+	info := &debug.BuildInfo{
+		GoVersion: "go1.27.1",
+		Main:      debug.Module{Version: "v0.1.0"},
+		Settings:  []debug.BuildSetting{{Key: "vcs.revision", Value: "abcdef1234567890"}, {Key: "vcs.modified", Value: "true"}},
+	}
+	if got, want := summary(info, true), "v0.1.0 (commit abcdef1234567890 (modified), go1.27.1)"; got != want {
+		t.Errorf("summary = %q, want %q", got, want)
+	}
+	info.Settings = nil
+	if got, want := summary(info, true), "v0.1.0 (go1.27.1)"; got != want {
+		t.Errorf("summary with no commit = %q, want %q", got, want)
+	}
+}
+
 func TestDescribe(t *testing.T) {
 	v := Version()
 	if v == "" {

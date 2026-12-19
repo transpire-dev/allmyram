@@ -164,21 +164,23 @@ func loginPATH() (path, reason string) {
 }
 
 // commandVersion asks the allmyram at path for its version, as
-// "allmyram v0.1.3" on the first line of `version`. It returns "unknown"
-// when the command fails, hangs past the limit or answers otherwise.
+// "allmyram v0.1.3" on the first line of `--version`, or of `version`, which
+// is what v0.1.2 and older take. It returns "unknown" when both fail, hang
+// past the limit or answer otherwise.
 func commandVersion(path string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), linkCLITimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "version")
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		return "unknown"
+	for _, arg := range []string{"--version", "version"} {
+		cmd := exec.CommandContext(ctx, path, arg)
+		cmd.WaitDelay = time.Second
+		out, err := cmd.Output()
+		if err != nil {
+			continue
+		}
+		line, _, _ := strings.Cut(string(out), "\n")
+		if f := strings.Fields(line); len(f) >= 2 {
+			return f[1]
+		}
 	}
-	line, _, _ := strings.Cut(string(out), "\n")
-	f := strings.Fields(line)
-	if len(f) < 2 {
-		return "unknown"
-	}
-	return f[1]
+	return "unknown"
 }

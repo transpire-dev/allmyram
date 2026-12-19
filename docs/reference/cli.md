@@ -30,7 +30,7 @@ message printed on a runner, such as the one that says to run
 | `serve` | answers the hoard's questions over HTTP on loopback, for the Mac app; a viewer starts it (see [`allmyram serve`](#allmyram-serve)) |
 | `init` | sets up the laptop from the owner key in an ssh-agent |
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
-| `info` | prints the keys, certificates, runners, sink and revocations; never prompts |
+| `info` | prints this `allmyram`'s version, the keys, certificates, runners, sink and revocations; never prompts |
 | `renew-day-key` | gets a new day key now (one Touch ID prompt) |
 | `renew NAME` | sends a runner or the sink a new host certificate now, also after it expired |
 | `revoke KEY` | revokes a client key on every runner and the sink |
@@ -66,16 +66,16 @@ holds it.
 
 | Command | Does |
 |---|---|
-| `version` | prints this binary's version (see [`allmyram version`](#allmyram-version)) |
+| `--version` | prints this binary's version (see [`allmyram --version`](#allmyram-version)) |
 
-## `allmyram version`
+## `allmyram --version`
 
 ```
-allmyram version
-allmyram-warden version
+allmyram --version
+allmyram-warden --version
 ```
 
-`version` takes no arguments. It prints the version, the commit and the Go
+`--version` takes no arguments. It prints the version, the commit and the Go
 version, one per line, and exits 0. A release binary prints:
 
 ```
@@ -123,7 +123,7 @@ it installs, since it copies `allmyram` into `/usr/local/bin`.
 |---|---|
 | `install` | installs a runner (the default) or a sink, joins it, and starts it |
 | `uninstall` | removes what install added; `--purge` also removes settings, keys, data and users |
-| `version` | prints this binary's version (see [`allmyram version`](#allmyram-version)) |
+| `--version` | prints this binary's version (see [`allmyram --version`](#allmyram-version)) |
 
 | Exit | Meaning |
 |---|---|

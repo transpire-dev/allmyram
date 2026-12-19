@@ -34,7 +34,7 @@ const usage = `usage:
   allmyram-warden [-config FILE]     serve the runner (what allmyram-warden.service runs)
   sudo allmyram-warden install [flags]  install allmyram on this host (install -h for its flags)
   sudo allmyram-warden uninstall [--role runner|sink] [--purge]  remove what install added
-  allmyram-warden version            print this binary's version
+  allmyram-warden --version          print this binary's version
 `
 
 func main() {
@@ -49,9 +49,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return install(args[1:], stdin, stdout, stderr)
 		case "uninstall":
 			return uninstall(args[1:], stdout, stderr)
-		case "version":
+		case "--version", "-version":
 			if len(args) > 1 {
-				fmt.Fprintf(stderr, "allmyram-warden: version takes no arguments\n%s", usage)
+				fmt.Fprintf(stderr, "allmyram-warden: --version takes no arguments\n%s", usage)
 				return 2
 			}
 			fmt.Fprint(stdout, version.Describe("allmyram-warden"))

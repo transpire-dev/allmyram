@@ -260,7 +260,7 @@ Upgrading the runner first, as [Upgrade a
 runner](add-a-linux-runner.md#upgrade-a-runner) says, upgrades the sink with
 it.
 
-Then check that `allmyram version`, on the sink machine, prints the new
+Then check that `allmyram --version`, on the sink machine, prints the new
 version first.
 
 ## Upgrade the sink on a Mac
@@ -295,7 +295,7 @@ Then check that the sink's copy is the new version. The first line is
 `allmyram vX.Y.Z`:
 
 ```sh
-~/Library/Application\ Support/allmyram-sink/bin/allmyram version
+~/Library/Application\ Support/allmyram-sink/bin/allmyram --version
 ```
 
 If the Local Network failures come back after an upgrade, check the

@@ -263,8 +263,8 @@ Then check, on the host, that the installed binaries are the new version.
 Their first lines are `allmyram-warden vX.Y.Z` and `allmyram vX.Y.Z`:
 
 ```sh
-allmyram-warden version
-allmyram version
+allmyram-warden --version
+allmyram --version
 ```
 
 To do this to hosts you upgrade often with one command, see [Upgrade runners

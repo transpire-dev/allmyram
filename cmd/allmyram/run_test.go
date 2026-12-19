@@ -1042,12 +1042,16 @@ func TestEntrypointFlag(t *testing.T) {
 }
 
 func TestRunVersion(t *testing.T) {
-	code, out, errs := runCmd(t, "version")
-	if code != 0 || errs != "" || out != version.Describe("allmyram") {
-		t.Errorf("version = %d, stdout %q, stderr %q; want 0, %q, empty", code, out, errs, version.Describe("allmyram"))
+	for _, flag := range []string{"--version", "-version"} {
+		code, out, errs := runCmd(t, flag)
+		if code != 0 || errs != "" || out != version.Describe("allmyram") {
+			t.Errorf("%s = %d, stdout %q, stderr %q; want 0, %q, empty", flag, code, out, errs, version.Describe("allmyram"))
+		}
 	}
-	if code, out, errs := runCmd(t, "version", "extra"); code != 2 || out != "" || !strings.Contains(errs, "usage") {
-		t.Errorf("version extra = %d, stdout %q, stderr %q; want 2 with usage", code, out, errs)
+	for _, args := range [][]string{{"--version", "extra"}, {"version"}} {
+		if code, out, errs := runCmd(t, args...); code != 2 || out != "" || !strings.Contains(errs, "usage") {
+			t.Errorf("%v = %d, stdout %q, stderr %q; want 2 with usage", args, code, out, errs)
+		}
 	}
 }
 

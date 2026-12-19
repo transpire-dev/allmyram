@@ -169,6 +169,16 @@ func TestCommandVersion(t *testing.T) {
 	})
 }
 
+// Up to v0.1.2, allmyram had a version command and no --version flag.
+func TestCommandVersionOfEitherKind(t *testing.T) {
+	for arg, want := range map[string]string{"--version": "v0.1.3", "version": "v0.1.2"} {
+		p := writeScript(t, "#!/bin/sh\n[ \"$1\" = "+arg+" ] || { echo usage >&2; exit 2; }\necho allmyram "+want+"\n", 0o755)
+		if got := commandVersion(p); got != want {
+			t.Errorf("commandVersion of one that takes %s = %q, want %s", arg, got, want)
+		}
+	}
+}
+
 func TestCommandVersionHangs(t *testing.T) {
 	p := writeScript(t, "#!/bin/sh\nexec sleep 10\n", 0o755)
 	start := time.Now()

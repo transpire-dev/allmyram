@@ -43,12 +43,24 @@ func line(program string, info *debug.BuildInfo, ok bool) string {
 	return program + " " + fromBuildInfo(info, ok)
 }
 
-// Describe returns the text of a program's version command: its version, the
+// Describe returns the text of a program's --version: its version, the
 // commit it was built from (when the build recorded one, marked when the
 // tree was modified) and Go's version, one per line.
 func Describe(program string) string {
 	info, ok := debug.ReadBuildInfo()
 	return describe(program, info, ok)
+}
+
+// Summary returns what Describe does, without the program, on one line:
+// v0.1.3 (commit 7e5ca91a, go1.27.4).
+func Summary() string {
+	info, ok := debug.ReadBuildInfo()
+	return summary(info, ok)
+}
+
+func summary(info *debug.BuildInfo, ok bool) string {
+	lines := strings.Split(strings.TrimSpace(describe("", info, ok)), "\n")
+	return lines[0] + " (" + strings.Join(lines[1:], ", ") + ")"
 }
 
 func describe(program string, info *debug.BuildInfo, ok bool) string {

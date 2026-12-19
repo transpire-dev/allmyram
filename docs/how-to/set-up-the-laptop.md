@@ -77,7 +77,7 @@ Skip the rest of this section if you do. To install the binary alone, follow the
 4. Check the version:
 
     ```sh
-    allmyram version
+    allmyram --version
     ```
 
     The first line is `allmyram vX.Y.Z`, followed by the commit it was
@@ -165,6 +165,7 @@ Touch ID sensor.
     It never asks for Touch ID. On a new laptop it shows something like:
 
     ```
+    allmyram:     vX.Y.Z (commit 7e5ca91a5a39e97f1409664e4dc96ccd1c5cfe4d, go1.27.4)
     owner key:    SHA256:...
     agent:        offers the owner key
     client key:   SHA256:... (approval valid, not revoked)
@@ -235,7 +236,7 @@ copy its `allmyram` over the one in `/usr/local/bin`. Then check that the
 first line is the new version:
 
 ```sh
-allmyram version
+allmyram --version
 ```
 
 ## Choosing the unlock mode
