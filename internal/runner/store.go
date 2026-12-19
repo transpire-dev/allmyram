@@ -4,9 +4,13 @@
 package runner
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -204,37 +208,139 @@ func (s *Store) ListAll() (recs []Record, unreadable []string, err error) {
 	return recs, unreadable, nil
 }
 
-// UnreadableRecordsError refuses a keyed lookup while records can't be
-// read: any of them might hold the key. Its text is fit for a client.
+// UnreadableRecordsError refuses a keyed lookup while the record its key
+// names can't be read: it might be the run. Its text is fit for a client.
 type UnreadableRecordsError struct{ RunIDs []string }
 
 func (e *UnreadableRecordsError) Error() string {
 	return fmt.Sprintf("this runner can't read the records of runs %s, so it can't tell whether this idempotency key was used already; the owner must repair or remove them (see the runner's log)", strings.Join(e.RunIDs, ", "))
 }
 
-// FindByIdempotencyKey returns the run submitted with key, if any. It reads
-// every record. Records are small, but nothing prunes them yet, so this grows
-// with the runner's history; an index would be one more thing to keep
-// consistent with the files, so it waits until the scan is measurably slow.
-// While a record can't be read it refuses with an *UnreadableRecordsError,
-// rather than risk starting the same job twice.
-func (s *Store) FindByIdempotencyKey(key string) (Record, bool, error) {
+// The idempotency index is <Dir>/idempotency/<hash>.json, one entry per
+// key a client has used, naming the run it was used for. ListAll skips the
+// directory, whose name has no .json suffix. Nothing deletes an entry: one
+// whose record is gone is no run.
+const idempotencyDir = "idempotency"
+
+type idempotencyEntry struct{ RunID string }
+
+func (s *Store) indexDir() string { return filepath.Join(s.Dir, idempotencyDir) }
+
+// indexPath is the index entry for a key from one client. Each field is
+// length-prefixed before hashing, so no two pairs hash the same bytes.
+func (s *Store) indexPath(clientKeyID, key string) string {
+	h := sha256.New()
+	for _, f := range []string{clientKeyID, key} {
+		h.Write(binary.AppendUvarint(nil, uint64(len(f))))
+		h.Write([]byte(f))
+	}
+	return filepath.Join(s.indexDir(), hex.EncodeToString(h.Sum(nil))+".json")
+}
+
+func (s *Store) writeIndexEntry(r Record) error {
+	b, err := json.Marshal(idempotencyEntry{r.RunID})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.indexDir(), 0o755); err != nil {
+		return err
+	}
+	return renameio.WriteFile(s.indexPath(r.ClientKeyID, r.IdempotencyKey), b, 0o644, renameio.WithTempDir(s.indexDir()))
+}
+
+// Create records a new run, and indexes its idempotency key if it has one.
+// The entry is written before the record, so a crash between the two
+// leaves an entry with no record, which FindByIdempotencyKey treats as no
+// run, rather than a record that a retry of its submit can't find.
+// Callers serialise Create and FindByIdempotencyKey.
+func (s *Store) Create(r Record) error {
+	if err := checkRunID(r.RunID); err != nil {
+		return err
+	}
+	if r.IdempotencyKey != "" {
+		if err := s.writeIndexEntry(r); err != nil {
+			return err
+		}
+	}
+	return s.Put(r)
+}
+
+// IndexKeys indexes keyed records that a lookup would not find: those a
+// runner from before the index, or one rolled back to such a release,
+// recorded. An entry is replaced only when the record it names is missing
+// or the entry itself is damaged; any other doubt keeps it, and lookups of
+// that key refuse until the owner repairs it. Reconcile calls it with every
+// record it can read, before the runner takes submits. A record that can't
+// be read gets no entry (ListAll logs it), so a repeated submit of that run
+// starts a new one; the other choice is refusing every keyed submit until
+// the owner repairs it. One entry it can't write does not stop the rest.
+func (s *Store) IndexKeys(recs []Record) error {
+	var errs []error
+	for _, r := range recs {
+		if r.IdempotencyKey == "" {
+			continue
+		}
+		_, found, err := s.findIndexed(r.ClientKeyID, r.IdempotencyKey)
+		if found || (err != nil && !errors.Is(err, errIndexEntryDamaged)) {
+			continue
+		}
+		if err := s.writeIndexEntry(r); err != nil {
+			errs = append(errs, fmt.Errorf("run %s: %w", r.RunID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// errIndexEntryDamaged is in the error a lookup returns for an index entry
+// that is there but names no run: it doesn't parse, or its run ID is not
+// one.
+var errIndexEntryDamaged = errors.New("idempotency index entry is damaged")
+
+// FindByIdempotencyKey returns the run that the client with clientKeyID
+// submitted with key, if any. It reads the key's index entry and the one
+// record that names, so other runs' records, damaged or not, don't matter.
+// While that record can't be read it refuses with an
+// *UnreadableRecordsError, rather than risk starting the same job twice.
+func (s *Store) FindByIdempotencyKey(clientKeyID, key string) (Record, bool, error) {
 	if key == "" {
 		return Record{}, false, nil // records submitted without a key are not duplicates of each other
 	}
-	recs, unreadable, err := s.ListAll()
+	r, found, err := s.findIndexed(clientKeyID, key)
+	if found || err != nil || clientKeyID == "" {
+		return r, found, err
+	}
+	// Runners before v0.1.4 recorded no client key, so a run they started is
+	// indexed under none; a retry of its submit now comes with one.
+	return s.findIndexed("", key)
+}
+
+func (s *Store) findIndexed(clientKeyID, key string) (Record, bool, error) {
+	path := s.indexPath(clientKeyID, key)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Record{}, false, nil
+	}
 	if err != nil {
 		return Record{}, false, err
 	}
-	if len(unreadable) > 0 {
-		return Record{}, false, &UnreadableRecordsError{unreadable}
+	var e idempotencyEntry
+	if err := json.Unmarshal(b, &e); err != nil {
+		return Record{}, false, fmt.Errorf("%s: %w: %w", path, errIndexEntryDamaged, err)
 	}
-	for _, r := range recs {
-		if r.IdempotencyKey == key {
-			return r, true, nil
-		}
+	if err := checkRunID(e.RunID); err != nil {
+		return Record{}, false, fmt.Errorf("%s: %w: %w", path, errIndexEntryDamaged, err)
 	}
-	return Record{}, false, nil
+	r, err := s.Get(e.RunID)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return Record{}, false, nil // written by a Create that stopped short, or its record was pruned
+	case errors.Is(err, errRecordDamaged):
+		s.logger().Error("unreadable run record", "run_id", e.RunID, "file", s.path(e.RunID), "err", err)
+		return Record{}, false, &UnreadableRecordsError{[]string{e.RunID}}
+	case err != nil:
+		return Record{}, false, fmt.Errorf("idempotency index entry %s: %w", path, err)
+	}
+	return r, true, nil
 }
 
 func (s *Store) logger() *slog.Logger {

@@ -121,15 +121,15 @@ func TestStoreGetMissing(t *testing.T) {
 func TestStoreFindByIdempotencyKey(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
 	for _, r := range []Record{sampleRecord("a", "ka"), sampleRecord("b", "kb")} {
-		if err := s.Put(r); err != nil {
+		if err := s.Create(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rec, ok, err := s.FindByIdempotencyKey("kb")
+	rec, ok, err := s.FindByIdempotencyKey("", "kb")
 	if err != nil || !ok || rec.RunID != "b" {
 		t.Fatalf("got %+v %v %v", rec, ok, err)
 	}
-	_, ok, err = s.FindByIdempotencyKey("zz")
+	_, ok, err = s.FindByIdempotencyKey("", "zz")
 	if err != nil || ok {
 		t.Fatalf("got ok=%v err=%v", ok, err)
 	}
@@ -137,18 +137,252 @@ func TestStoreFindByIdempotencyKey(t *testing.T) {
 
 func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
-	if err := s.Put(sampleRecord("nokey", "")); err != nil {
+	if err := s.Create(sampleRecord("nokey", "")); err != nil {
 		t.Fatal(err)
 	}
-	_, ok, err := s.FindByIdempotencyKey("")
+	_, ok, err := s.FindByIdempotencyKey("", "")
 	if err != nil || ok {
 		t.Fatalf("empty key matched: ok=%v err=%v", ok, err)
 	}
 }
 
+// A key belongs to the client that sent it: another client's run under the
+// same key is not a duplicate.
+func TestStoreIdempotencyKeyIsPerClient(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	a, b := sampleRecord("a", "k"), sampleRecord("b", "k")
+	a.ClientKeyID, b.ClientKeyID = "SHA256:alice", "SHA256:bob"
+	for _, r := range []Record{a, b} {
+		if err := s.Create(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for client, want := range map[string]string{"SHA256:alice": "a", "SHA256:bob": "b"} {
+		if rec, ok, err := s.FindByIdempotencyKey(client, "k"); err != nil || !ok || rec.RunID != want {
+			t.Errorf("client %s: got %q %v %v, want run %q", client, rec.RunID, ok, err, want)
+		}
+	}
+	if _, ok, err := s.FindByIdempotencyKey("SHA256:carol", "k"); err != nil || ok {
+		t.Errorf("a third client found another's run: ok=%v err=%v", ok, err)
+	}
+	// The fields are kept apart before hashing, so moving text from one to
+	// the other names a different entry.
+	if _, ok, err := s.FindByIdempotencyKey("SHA256:alic", "ek"); err != nil || ok {
+		t.Errorf("a shifted client ID and key found a run: ok=%v err=%v", ok, err)
+	}
+}
+
+// A lookup reads only the record its key names, so a damaged record of
+// another run does not stop keyed submits.
+func TestStoreFindByIdempotencyKeyIgnoresOtherDamagedRecords(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
+	if err := s.Create(sampleRecord("good", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "good" {
+		t.Errorf("hit: %+v %v %v", rec, ok, err)
+	}
+	if _, ok, err := s.FindByIdempotencyKey("", "other"); err != nil || ok {
+		t.Errorf("miss: ok=%v err=%v", ok, err)
+	}
+}
+
+// A damaged record that the key names might be the run: the lookup refuses
+// rather than start the job twice.
+func TestStoreFindByIdempotencyKeyRefusesItsOwnDamagedRecord(t *testing.T) {
+	logs := &logBuffer{}
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
+	if err := s.Create(sampleRecord("r-00000000000000bd", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := s.FindByIdempotencyKey("", "k")
+	var unreadable *UnreadableRecordsError
+	if !errors.As(err, &unreadable) || !slices.Equal(unreadable.RunIDs, []string{"r-00000000000000bd"}) {
+		t.Errorf("got %v, want an UnreadableRecordsError naming the run", err)
+	}
+	if got := logs.String(); !strings.Contains(got, "unreadable run record") || !strings.Contains(got, "run_id=r-00000000000000bd") {
+		t.Errorf("the damaged record is not logged:\n%s", got)
+	}
+}
+
+// An entry whose record is gone, because the runner stopped between the
+// two writes or the record was pruned, is no run: the key is free again.
+func TestStoreDanglingIdempotencyEntry(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Create(sampleRecord("gone", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.Dir, "gone.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || ok {
+		t.Fatalf("dangling entry: ok=%v err=%v", ok, err)
+	}
+	if err := s.Create(sampleRecord("new", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "new" {
+		t.Errorf("after a new run: %+v %v %v", rec, ok, err)
+	}
+}
+
+// IndexKeys gives the keyed records of a runner from before the index, or
+// of one rolled back to such a release, their entries; until then a lookup
+// does not find them, which shows it no longer scans the records.
+func TestStoreIndexKeysCatchesUpOldRecords(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
+	if err := s.Create(sampleRecord("indexed", "k1")); err != nil {
+		t.Fatal(err)
+	}
+	old := sampleRecord("old", "k2")
+	old.ClientKeyID = "SHA256:alice"
+	for _, r := range []Record{old, sampleRecord("nokey", "")} {
+		if err := s.Put(r); err != nil { // Put alone, as runners before the index did
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.FindByIdempotencyKey("SHA256:alice", "k2"); err != nil || ok {
+		t.Fatalf("an unindexed record was found: ok=%v err=%v", ok, err)
+	}
+	recs, unreadable, err := s.ListAll()
+	if err != nil || len(recs) != 3 || len(unreadable) != 1 {
+		t.Fatalf("ListAll = %d records, %v, %v; the index must not be listed as a record", len(recs), unreadable, err)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ client, key, want string }{{"SHA256:alice", "k2", "old"}, {"", "k1", "indexed"}} {
+		if rec, ok, err := s.FindByIdempotencyKey(c.client, c.key); err != nil || !ok || rec.RunID != c.want {
+			t.Errorf("key %s: %q %v %v, want run %q", c.key, rec.RunID, ok, err, c.want)
+		}
+	}
+}
+
+// IndexKeys leaves an entry that is there alone, even when another record
+// holds the same key.
+func TestStoreIndexKeysKeepsExistingEntries(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Create(sampleRecord("first", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(sampleRecord("second", "k")); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "first" {
+		t.Errorf("got %q %v %v, want run first", rec.RunID, ok, err)
+	}
+}
+
+// An entry that names no record, as one a crash left before its record was
+// written, is replaced by IndexKeys when a record holds its key.
+func TestStoreIndexKeysReplacesADanglingEntry(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Create(sampleRecord("gone", "k")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(s.Dir, "gone.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(sampleRecord("later", "k")); err != nil { // as a rolled-back runner would
+		t.Fatal(err)
+	}
+	recs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "later" {
+		t.Errorf("got %q %v %v, want run later", rec.RunID, ok, err)
+	}
+}
+
+// IndexKeys replaces a damaged entry, keeps one it can't read or whose
+// record is damaged (lookups of that key refuse), and indexes the rest.
+func TestStoreIndexKeysWithDamagedEntries(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
+	if err := s.Create(sampleRecord("r-00000000000000bd", "damaged-record")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.indexPath("", "directory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.indexPath("", "damaged-entry"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var recs []Record
+	for _, r := range []Record{sampleRecord("a", "directory"), sampleRecord("b", "damaged-entry"), sampleRecord("c", "damaged-record"), sampleRecord("d", "new")} {
+		if err := s.Put(r); err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, r)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatalf("IndexKeys: %v", err)
+	}
+	for key, want := range map[string]string{"damaged-entry": "b", "new": "d"} {
+		if rec, ok, err := s.FindByIdempotencyKey("", key); err != nil || !ok || rec.RunID != want {
+			t.Errorf("key %s: %q %v %v, want run %q", key, rec.RunID, ok, err, want)
+		}
+	}
+	var unreadable *UnreadableRecordsError
+	if _, _, err := s.FindByIdempotencyKey("", "damaged-record"); !errors.As(err, &unreadable) {
+		t.Errorf("key damaged-record: %v, want the entry kept and the lookup refused", err)
+	}
+	if _, _, err := s.FindByIdempotencyKey("", "directory"); err == nil {
+		t.Error("key directory: the lookup did not refuse")
+	}
+}
+
+// Runners before v0.1.4 recorded no client key, so a retry that now comes
+// with one still finds the run they started; a run of its own client wins.
+func TestStoreFindsARunRecordedWithoutAClientKey(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Put(sampleRecord("legacy", "k")); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("SHA256:alice", "k"); err != nil || !ok || rec.RunID != "legacy" {
+		t.Errorf("got %q %v %v, want run legacy", rec.RunID, ok, err)
+	}
+	own := sampleRecord("own", "k")
+	own.ClientKeyID = "SHA256:bob"
+	if err := s.Create(own); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("SHA256:bob", "k"); err != nil || !ok || rec.RunID != "own" {
+		t.Errorf("got %q %v %v, want run own", rec.RunID, ok, err)
+	}
+}
+
 // One damaged record must not take every other run with it, but it must
-// not vanish either: ListAll names it, and keyed lookups refuse while it is
-// there, since it might hold the key.
+// not vanish either: ListAll names it.
 func TestStoreUnreadableRecord(t *testing.T) {
 	logs := &logBuffer{}
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
@@ -173,12 +407,6 @@ func TestStoreUnreadableRecord(t *testing.T) {
 	}
 	if got := logs.String(); !strings.Contains(got, "unreadable run record") || !strings.Contains(got, "run_id=r-00000000000000bd") {
 		t.Errorf("unreadable record not logged with its run ID:\n%s", got)
-	}
-	if _, _, err := s.FindByIdempotencyKey("other"); err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") {
-		t.Errorf("keyed lookup with an unreadable record: %v, want a refusal naming it", err)
-	}
-	if _, found, err := s.FindByIdempotencyKey(""); err != nil || found {
-		t.Errorf("unkeyed lookup: %v %v", found, err)
 	}
 }
 

@@ -652,7 +652,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	}
 	var ctl *runCtl
 	r.submitMu.Lock()
-	prev, found, err := r.store.FindByIdempotencyKey(req.IdempotencyKey)
+	prev, found, err := r.store.FindByIdempotencyKey(rec.ClientKeyID, req.IdempotencyKey)
 	if err == nil && !found {
 		// Only a new run is refused for the disk: a repeated key finds the
 		// run it already has.
@@ -664,7 +664,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		// finds an owner and a crash from here on leaves a record for
 		// Reconcile.
 		ctl = r.newCtl(rec.RunID, native)
-		if err = r.store.Put(rec); err != nil {
+		if err = r.store.Create(rec); err != nil {
 			r.releaseCtl(ctl, rec.RunID)
 		}
 	}
@@ -1770,6 +1770,11 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	recs, unreadable, err := r.store.ListAll()
 	if err != nil {
 		return err
+	}
+	if err := r.store.IndexKeys(recs); err != nil {
+		// A key left out is found by no repeat of its submit, which starts
+		// a new run; refusing to start would stop every run instead.
+		r.log.Error("could not index the idempotency keys of earlier runs", "err", err)
 	}
 	if r.cfg.Backend == BackendMacOS {
 		if err := r.checkNativeState(recs, unreadable); err != nil {
