@@ -30,6 +30,21 @@ number means anything else.
   fails if the proxy opens a tunnel to any of them. It used to try them
   only directly, and only the first 8.
 
+### Runners
+
+- **A runner whose disk filled with logs gets going again by itself.**
+  Below the [free-space floor](docs/reference/linux-runner.md#the-free-space-floor),
+  once deleting unfetched artifacts is not enough, the runner deletes
+  finished runs' logs, oldest finished first, until it is back above the
+  floor. It used to refuse every run until someone deleted files by hand.
+  `allmyram attach` to such a run prints no output, warns that the runner
+  deleted it to free disk space, and exits with the job's status; output
+  the sink had not yet received is lost. The warden deletes them, through a
+  new operation; with an older warden the runner logs an error for each
+  run and the logs stay.
+- **The egress self-check no longer leaves its probe's logs behind**, one
+  directory per check; a failed check's are kept.
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.
