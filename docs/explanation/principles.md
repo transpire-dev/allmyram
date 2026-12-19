@@ -79,8 +79,8 @@ installs as the owner's user, and the only root is inside its VM.
   warden reads from root-owned config, never from a request. The warden
   checks the registry an image names, but the registry still decides where
   its blobs come from, so on a Linux runner containerd fetches them through
-  the jobs' egress proxy, and a redirect to the owner's network is refused
-  like a job's request. The Mac runner's VM does not do this yet: its
+  the jobs' egress proxy, and a redirect is held to the same address
+  checks as a job's request. The Mac runner's VM does not do this yet: its
   containerd fetches directly.
 
 ## Closed unless deliberately opened
