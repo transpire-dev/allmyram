@@ -47,7 +47,7 @@ The documentation site lives at [docs.allmyram.org](https://docs.allmyram.org/) 
 
 ## Contributing and security
 
-- See [CONTRIBUTING.md](CONTRIBUTING.md) to report a problem, or to build, test and change allmyram.
+- See [CONTRIBUTING.md](CONTRIBUTING.md) to report a problem or offer a change. allmyram does not accept pull requests at the moment.
 - See [SECURITY.md](SECURITY.md) to report a security issue privately.
 
 ## License

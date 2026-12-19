@@ -1,6 +1,6 @@
 # How to run the tests
 
-## Before a pull request
+## Before you offer a change
 
 Run the local checks from the root of a checkout:
 

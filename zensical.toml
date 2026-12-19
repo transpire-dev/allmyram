@@ -59,6 +59,7 @@ nav = [
     { "Developing allmyram" = [
         "development/index.md",
         { "How-to guides" = [
+            { "Help with allmyram" = "development/how-to/help-with-allmyram.md" },
             { "Run the tests" = "development/how-to/run-the-tests.md" },
             { "Build and test Hoard" = "development/how-to/build-and-test-hoard.md" },
             { "Upgrade runners with Ansible" = "development/how-to/upgrade-runners-with-ansible.md" },

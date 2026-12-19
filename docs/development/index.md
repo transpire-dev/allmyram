@@ -4,14 +4,17 @@ These pages are for people, and agents, changing allmyram: its code, its
 documentation and its releases. To run allmyram, start at the
 [home page](../index.md) instead.
 
-[CONTRIBUTING.md](https://github.com/transpire-dev/allmyram/blob/main/CONTRIBUTING.md)
-in the repository is the short version: how to report a problem, and the
-checks to run before a pull request.
+To report a problem or offer a change, start with [How to help with
+allmyram](how-to/help-with-allmyram.md). allmyram does not accept pull
+requests at the moment; an issue with a link to a branch of your fork is
+the way to offer one.
 
 ## How-to guides
 
-- [How to run the tests](how-to/run-the-tests.md): the checks before a pull
-  request, and where each kind of test can run.
+- [How to help with allmyram](how-to/help-with-allmyram.md): report a
+  problem, offer a change, and the checks to run first.
+- [How to run the tests](how-to/run-the-tests.md): the local checks, and
+  where each kind of test can run.
 - [How to build and test Hoard](how-to/build-and-test-hoard.md): the Mac
   app, its unit tests, and its UI tests in a disposable VM.
 - [How to upgrade runners with Ansible](how-to/upgrade-runners-with-ansible.md):
