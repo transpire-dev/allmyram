@@ -832,6 +832,31 @@ func TestKeyedSubmitWithAnotherRunsRecordUnreadable(t *testing.T) {
 	}
 }
 
+// A keyed run that a runner from before the idempotency index recorded is
+// found by a repeat of its submit once Reconcile has indexed it.
+func TestReconcileIndexesKeysOfEarlierRuns(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"}
+	old := Record{
+		RunID: job.NewRunID(), ContentHash: req.Job.ContentHash(snap), IdempotencyKey: "k",
+		Repo: repo, Snapshot: snap, Job: req.Job, State: Exited, Reason: "Completed",
+		Created: time.Now().UTC(), Finished: time.Now().UTC(),
+	}
+	if err := g.r.store.Put(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if id, err := g.r.Submit(context.Background(), req); err != nil || id != old.RunID {
+		t.Errorf("repeated keyed Submit: %q %v, want %q", id, err, old.RunID)
+	}
+	if n := g.backend.createCount(); n != 0 {
+		t.Errorf("Create called %d times, want 0", n)
+	}
+}
+
 // Two clients that happen to send the same key get a run each.
 func TestKeyedSubmitIsPerClient(t *testing.T) {
 	g := newTestRig(t)

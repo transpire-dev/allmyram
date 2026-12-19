@@ -209,32 +209,32 @@ func (e *UnreadableRecordsError) Error() string {
 // key a client has used, naming the run it was used for. ListAll skips the
 // directory, whose name has no .json suffix. Nothing deletes an entry: one
 // whose record is gone is no run.
-const (
-	idempotencyDir      = "idempotency"
-	idempotencyBuildDir = ".idempotency-build"
-)
+const idempotencyDir = "idempotency"
 
 type idempotencyEntry struct{ RunID string }
 
 func (s *Store) indexDir() string { return filepath.Join(s.Dir, idempotencyDir) }
 
-// idempotencyHash names the index entry for a key from one client. Each
-// field is length-prefixed, so no two pairs hash the same bytes.
-func idempotencyHash(clientKeyID, key string) string {
+// indexPath is the index entry for a key from one client. Each field is
+// length-prefixed before hashing, so no two pairs hash the same bytes.
+func (s *Store) indexPath(clientKeyID, key string) string {
 	h := sha256.New()
 	for _, f := range []string{clientKeyID, key} {
 		h.Write(binary.AppendUvarint(nil, uint64(len(f))))
 		h.Write([]byte(f))
 	}
-	return hex.EncodeToString(h.Sum(nil)) + ".json"
+	return filepath.Join(s.indexDir(), hex.EncodeToString(h.Sum(nil))+".json")
 }
 
-func writeIdempotencyEntry(dir string, r Record) error {
+func (s *Store) writeIndexEntry(r Record) error {
 	b, err := json.Marshal(idempotencyEntry{r.RunID})
 	if err != nil {
 		return err
 	}
-	return renameio.WriteFile(filepath.Join(dir, idempotencyHash(r.ClientKeyID, r.IdempotencyKey)), b, 0o644, renameio.WithTempDir(dir))
+	if err := os.MkdirAll(s.indexDir(), 0o755); err != nil {
+		return err
+	}
+	return renameio.WriteFile(s.indexPath(r.ClientKeyID, r.IdempotencyKey), b, 0o644, renameio.WithTempDir(s.indexDir()))
 }
 
 // Create records a new run, and indexes its idempotency key if it has one.
@@ -247,49 +247,35 @@ func (s *Store) Create(r Record) error {
 		return err
 	}
 	if r.IdempotencyKey != "" {
-		if err := s.ensureIndex(); err != nil {
-			return err
-		}
-		if err := writeIdempotencyEntry(s.indexDir(), r); err != nil {
+		if err := s.writeIndexEntry(r); err != nil {
 			return err
 		}
 	}
 	return s.Put(r)
 }
 
-// ensureIndex builds the index from the records, once, for a state
-// directory from before it. It builds in a temp directory and renames that
-// into place, so a crash leaves no index and the next call starts over. A
-// record it can't read is left out (ListAll logs it): a retry of that run's
-// submit would start a new run, but the other choice is refusing every keyed
-// submit until the owner repairs it.
-func (s *Store) ensureIndex() error {
-	if _, err := os.Stat(s.indexDir()); !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	recs, unreadable, err := s.ListAll()
-	if err != nil {
-		return err
-	}
-	build := filepath.Join(s.Dir, idempotencyBuildDir)
-	if err := os.RemoveAll(build); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(build, 0o755); err != nil {
-		return err
-	}
+// IndexKeys writes the missing index entries of keyed records: those a
+// runner from before the index, or one rolled back to such a release,
+// recorded. Reconcile calls it with every record it can read, before the
+// runner takes submits. A record that can't be read has no entry (ListAll
+// logs it), so a repeated submit of that run starts a new one; the other
+// choice is refusing every keyed submit until the owner repairs it.
+func (s *Store) IndexKeys(recs []Record) error {
 	for _, r := range recs {
 		if r.IdempotencyKey == "" {
 			continue
 		}
-		if err := writeIdempotencyEntry(build, r); err != nil {
+		if _, err := os.Lstat(s.indexPath(r.ClientKeyID, r.IdempotencyKey)); !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if err := s.writeIndexEntry(r); err != nil {
 			return err
 		}
 	}
-	if len(unreadable) > 0 {
-		s.logger().Warn("the idempotency index leaves out run records that can't be read; a repeated submit of one of those runs starts a new run", "run_ids", unreadable)
-	}
-	return os.Rename(build, s.indexDir())
+	return nil
 }
 
 // FindByIdempotencyKey returns the run that the client with clientKeyID
@@ -301,10 +287,17 @@ func (s *Store) FindByIdempotencyKey(clientKeyID, key string) (Record, bool, err
 	if key == "" {
 		return Record{}, false, nil // records submitted without a key are not duplicates of each other
 	}
-	if err := s.ensureIndex(); err != nil {
-		return Record{}, false, err
+	r, found, err := s.findIndexed(clientKeyID, key)
+	if found || err != nil || clientKeyID == "" {
+		return r, found, err
 	}
-	path := filepath.Join(s.indexDir(), idempotencyHash(clientKeyID, key))
+	// Runners before v0.1.4 recorded no client key, so a run they started is
+	// indexed under none; a retry of its submit now comes with one.
+	return s.findIndexed("", key)
+}
+
+func (s *Store) findIndexed(clientKeyID, key string) (Record, bool, error) {
+	path := s.indexPath(clientKeyID, key)
 	b, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return Record{}, false, nil

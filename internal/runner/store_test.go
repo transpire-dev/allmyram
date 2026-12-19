@@ -197,13 +197,15 @@ func TestStoreDanglingIdempotencyEntry(t *testing.T) {
 	}
 }
 
-// A state directory from before the index still finds its keyed runs: the
-// first lookup builds the index from the records, skipping (and logging)
-// any it can't read, and later lookups use only the index.
-func TestStoreBuildsIdempotencyIndexFromOldRecords(t *testing.T) {
-	logs := &logBuffer{}
-	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
-	old := sampleRecord("old", "k")
+// IndexKeys gives the keyed records of a runner from before the index, or
+// of one rolled back to such a release, their entries; until then a lookup
+// does not find them, which shows it no longer scans the records.
+func TestStoreIndexKeysCatchesUpOldRecords(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
+	if err := s.Create(sampleRecord("indexed", "k1")); err != nil {
+		t.Fatal(err)
+	}
+	old := sampleRecord("old", "k2")
 	old.ClientKeyID = "SHA256:alice"
 	for _, r := range []Record{old, sampleRecord("nokey", "")} {
 		if err := s.Put(r); err != nil { // Put alone, as runners before the index did
@@ -213,42 +215,69 @@ func TestStoreBuildsIdempotencyIndexFromOldRecords(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if rec, ok, err := s.FindByIdempotencyKey("SHA256:alice", "k"); err != nil || !ok || rec.RunID != "old" {
-		t.Fatalf("old keyed run: %+v %v %v", rec, ok, err)
+	if _, ok, err := s.FindByIdempotencyKey("SHA256:alice", "k2"); err != nil || ok {
+		t.Fatalf("an unindexed record was found: ok=%v err=%v", ok, err)
 	}
-	if got := logs.String(); !strings.Contains(got, "run_id=r-00000000000000bd") {
-		t.Errorf("the skipped record is not logged:\n%s", got)
+	recs, unreadable, err := s.ListAll()
+	if err != nil || len(recs) != 3 || len(unreadable) != 1 {
+		t.Fatalf("ListAll = %d records, %v, %v; the index must not be listed as a record", len(recs), unreadable, err)
 	}
-	// A record put without the index after it was built is not found, which
-	// shows the lookup no longer scans the records.
-	late := sampleRecord("late", "k2")
-	if err := s.Put(late); err != nil {
+	if err := s.IndexKeys(recs); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := s.FindByIdempotencyKey("", "k2"); err != nil || ok {
-		t.Errorf("lookup scanned the records: ok=%v err=%v", ok, err)
-	}
-	// The index lives beside the records without becoming one.
-	if list, unreadable, err := s.ListAll(); err != nil || len(list) != 3 || len(unreadable) != 1 {
-		t.Errorf("ListAll = %d records, %v, %v", len(list), unreadable, err)
+	for _, c := range []struct{ client, key, want string }{{"SHA256:alice", "k2", "old"}, {"", "k1", "indexed"}} {
+		if rec, ok, err := s.FindByIdempotencyKey(c.client, c.key); err != nil || !ok || rec.RunID != c.want {
+			t.Errorf("key %s: %q %v %v, want run %q", c.key, rec.RunID, ok, err, c.want)
+		}
 	}
 }
 
-// A build of the index cut short by a crash leaves no index, so the next
-// lookup builds it again.
-func TestStoreRebuildsAnUnfinishedIdempotencyIndex(t *testing.T) {
+// IndexKeys leaves an entry that is there alone, even when another record
+// holds the same key.
+func TestStoreIndexKeysKeepsExistingEntries(t *testing.T) {
 	s := &Store{Dir: t.TempDir()}
-	if err := s.Put(sampleRecord("old", "k")); err != nil {
+	if err := s.Create(sampleRecord("first", "k")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(s.Dir, ".idempotency-build"), 0o755); err != nil {
+	if err := s.Put(sampleRecord("second", "k")); err != nil {
 		t.Fatal(err)
 	}
-	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "old" {
-		t.Fatalf("got %+v %v %v", rec, ok, err)
+	recs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(s.Dir, ".idempotency-build")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("the build directory is left behind: %v", err)
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("", "k"); err != nil || !ok || rec.RunID != "first" {
+		t.Errorf("got %q %v %v, want run first", rec.RunID, ok, err)
+	}
+}
+
+// Runners before v0.1.4 recorded no client key, so a retry that now comes
+// with one still finds the run they started; a run of its own client wins.
+func TestStoreFindsARunRecordedWithoutAClientKey(t *testing.T) {
+	s := &Store{Dir: t.TempDir()}
+	if err := s.Put(sampleRecord("legacy", "k")); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := s.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("SHA256:alice", "k"); err != nil || !ok || rec.RunID != "legacy" {
+		t.Errorf("got %q %v %v, want run legacy", rec.RunID, ok, err)
+	}
+	own := sampleRecord("own", "k")
+	own.ClientKeyID = "SHA256:bob"
+	if err := s.Create(own); err != nil {
+		t.Fatal(err)
+	}
+	if rec, ok, err := s.FindByIdempotencyKey("SHA256:bob", "k"); err != nil || !ok || rec.RunID != "own" {
+		t.Errorf("got %q %v %v, want run own", rec.RunID, ok, err)
 	}
 }
 

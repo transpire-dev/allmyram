@@ -1767,6 +1767,11 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := r.store.IndexKeys(recs); err != nil {
+		// A key left out is found by no repeat of its submit, which starts
+		// a new run; refusing to start would stop every run instead.
+		r.log.Error("could not index the idempotency keys of earlier runs", "err", err)
+	}
 	if r.cfg.Backend == BackendMacOS {
 		if err := r.checkNativeState(recs, unreadable); err != nil {
 			return err
