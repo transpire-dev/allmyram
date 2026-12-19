@@ -123,3 +123,46 @@ func TestRemoveLogsRefusesABadRunID(t *testing.T) {
 		t.Errorf("a directory not named by a run id went: %v", err)
 	}
 }
+
+// A pod lookup that fails leaves the logs: the run may still have a pod.
+func TestRemoveLogsKeepsLogsWhenPodsCannotBeListed(t *testing.T) {
+	cfg, _ := testConfig(t)
+	fake := newFakeCRI(false)
+	fake.listErr = errors.New("containerd: unavailable")
+	client := startFakeServer(t, cfg, fake, nil)
+	run := job.NewRunID()
+	dir := writeRunLogs(t, cfg, run)
+	if err := client.RemoveLogs(context.Background(), run); err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Fatalf("RemoveLogs = %v; want the pod lookup's failure", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, mainName+".log")); err != nil {
+		t.Errorf("the log went though the run's pods could not be listed: %v", err)
+	}
+}
+
+// A link where the run's directory should be goes, and what it points to
+// stays: the delete never leaves LogRoot.
+func TestRemoveLogsDoesNotFollowALink(t *testing.T) {
+	cfg, _ := testConfig(t)
+	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
+	run := job.NewRunID()
+	outside := filepath.Join(t.TempDir(), "keep")
+	if err := os.Mkdir(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(cfg.LogRoot, run)); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.RemoveLogs(context.Background(), run); err != nil {
+		t.Fatalf("RemoveLogs: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "file")); err != nil {
+		t.Errorf("RemoveLogs deleted through a link: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(cfg.LogRoot, run)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the link is still there (lstat err %v)", err)
+	}
+}

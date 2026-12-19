@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 )
 
 // A run's CRI logs, <LogRoot>/<runID>/, outlive the run: the runner serves
@@ -38,7 +37,7 @@ func (s *server) removeLogs(ctx context.Context, runID string) RemoveLogsRespons
 // doRemoveLogs deletes <LogRoot>/<runID> unless the run has a Create under
 // way or a pod: either may still write there. The run's lock keeps a
 // Create from making the pod while it looks. LogRoot is the warden's own,
-// so no one else can put a link where the run's directory is.
+// and the delete stays inside it.
 func (s *server) doRemoveLogs(ctx context.Context, runID string) error {
 	if !runIDPattern.MatchString(runID) {
 		return fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
@@ -54,7 +53,15 @@ func (s *server) doRemoveLogs(ctx context.Context, runID string) error {
 	if podID != "" {
 		return refuse(podStillThereDetail, fmt.Errorf("warden: run %s still has pod sandbox %s", runID, podID))
 	}
-	if err := os.RemoveAll(filepath.Join(s.cfg.LogRoot, runID)); err != nil {
+	// Through a Root, so a link anywhere in place of the run's directory
+	// can't take the delete outside LogRoot. In the runner's VM, LogRoot is
+	// in the share, which the Mac side can write.
+	root, err := os.OpenRoot(s.cfg.LogRoot)
+	if err != nil {
+		return fmt.Errorf("warden: open the log root: %w", err)
+	}
+	defer root.Close()
+	if err := root.RemoveAll(runID); err != nil {
 		return fmt.Errorf("warden: remove the run's logs: %w", err)
 	}
 	return nil
