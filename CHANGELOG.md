@@ -38,12 +38,14 @@ number means anything else.
   finished runs' logs, oldest finished first, until it is back above the
   floor. It used to refuse every run until someone deleted files by hand.
   `allmyram attach` to such a run prints no output, warns that the runner
-  deleted it to free disk space, and exits with the job's status; output
-  the sink had not yet received is lost. The warden deletes them, through a
-  new operation; with an older warden the runner logs an error for each
-  run and the logs stay.
-- **The egress self-check no longer leaves its probe's logs behind**, one
-  directory per check; a failed check's are kept.
+  deleted it to free disk space, and exits as it would have by how the run
+  ended. Output the sink had not yet received is not sent, even if the
+  delete then fails. On Linux the warden deletes them, through a new
+  operation; with an older warden the runner logs an error for each run
+  and the logs stay. A Mac runner deletes them itself.
+- **The egress self-check asks the warden to delete its probe's logs**
+  once a check has passed (a failure to is logged); they used to stay, one
+  directory per check. A failed check's are kept.
 
 ## v0.1.4 (2026-12-19)
 
