@@ -105,7 +105,7 @@ runs on (on a Mac, the VM's; see [the Mac runner](../reference/mac-runner.md#ins
 and logs every decision. Every runner that takes Linux jobs checks samples
 of this when it starts (on a Mac, each time its VM starts): direct
 connections fail, a public site answers through the proxy, the proxy
-refuses (403) the IPv4 default gateway, a tailnet address, `localhost`
+refuses (403) the runner host's IPv4 default gateway, a tailnet address, `localhost`
 and the host's bridge address, and it opens no tunnel to a canary port on
 any of the host's interface addresses but loopback and link-local (on a
 Mac, also the VM's gateway, which is the Mac). It takes no
