@@ -208,13 +208,9 @@ are kept. `allmyram runs` shows what each run kept, in `ARTIFACTS`. The
 
 ### Example: the pictures in these docs
 
-The pictures of Hoard, the Mac app, on this site are artifacts. In a clone of
-allmyram, with a Mac runner that takes native macOS jobs, one recipe takes
-them:
-
-```sh
-just app-screenshots
-```
+The pictures of Hoard, the Mac app, on this site are artifacts. A recipe in
+allmyram's own repository, `just app-screenshots`, takes them on a Mac
+runner that takes native macOS jobs.
 
 The recipe generates the Xcode project and the made-up hoard in a temporary
 copy of the repo, and submits a [native macOS

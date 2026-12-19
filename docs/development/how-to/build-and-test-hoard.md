@@ -13,8 +13,11 @@ tests. `just app-previews` draws its views with a made-up hoard.
 `just app-e2e` drives the app with XCUITest, which takes over the whole
 screen, so it runs the tests in a disposable allmyram macOS guest.
 
-On a Mac with Go, XcodeGen and just installed, choose a macOS runner
-from your allmyram client config. Replace `ui-mac` with its name. The
+On a Mac with Go, XcodeGen and just installed, choose a Mac runner from
+your allmyram client config that takes native macOS jobs: one [installed
+for macOS jobs only](../../how-to/add-a-mac-runner.md#install-a-macos-only-runner),
+or one with [macOS jobs enabled
+later](../../how-to/add-a-mac-runner.md#enable-offline-macos-jobs-on-an-existing-runner). Replace `ui-mac` with its name. The
 Git setting stays in this clone and applies to its linked worktrees.
 
 ```sh
