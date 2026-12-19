@@ -1,7 +1,8 @@
 # How to add a Linux runner
 
 This turns a Debian 13 or Bazzite host into a runner in your hoard.
-`allmyram-warden install` is the only step that runs as root. You need a
+`allmyram-warden install` is the only step that runs as root, as is
+`uninstall` if you later remove the runner. You need a
 [set-up laptop](set-up-the-laptop.md) and `sudo` on the host.
 [Linux runner](../reference/linux-runner.md) lists everything install sets
 up.
@@ -300,7 +301,7 @@ a new owner key. A rejoin replaces `trust.json`.
 2. On the host:
 
     ```sh
-    sudo allmyram-warden uninstall
+    sudo /usr/local/bin/allmyram-warden uninstall
     ```
 
     It stops the runner, removes the jobs' pods, stops the units and removes
@@ -309,7 +310,8 @@ a new owner key. A rejoin replaces `trust.json`.
     `/etc/allmyram`, the rest of `/var/lib/allmyram`, a `--data-dir`
     directory and the users, so a
     later `sudo ~/allmyram-install/allmyram-warden install` needs no new
-    join. Add `--role runner` to remove only the runner on a host that also
+    join, as long as the laptop still lists the runner. After `allmyram
+    remove`, add it back with `--join` and a fresh invite. Add `--role runner` to remove only the runner on a host that also
     holds the sink.
     A second uninstall says `nothing installed`, with a pointer to
     `--purge` for what an interrupted install left, and exits 0. Once no role
