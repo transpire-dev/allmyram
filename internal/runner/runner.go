@@ -57,6 +57,7 @@ type Backend interface {
 }
 
 var _ Backend = warden.Client{}
+var _ LogRemover = warden.Client{}
 
 // Config is the runner's configuration, read by LoadConfig from a JSON file
 // (by default /etc/allmyram/runner.json). JSON names are in parentheses.

@@ -200,6 +200,46 @@ type fakeBackend struct {
 	onArtifacts func(ctx context.Context, r warden.ArtifactsRequest) error
 	// artifactsCalls lists every Artifacts call, Discards too.
 	artifactsCalls []warden.ArtifactsRequest
+	// logRoot is where the fake warden keeps runs' logs, one directory per
+	// run, which RemoveLogs deletes for real unless removeLogsErr names
+	// the run. removeLogsCalls lists RemoveLogs' run IDs in call order.
+	logRoot         string
+	removeLogsErr   map[string]error
+	removeLogsCalls []string
+	// hangRemoveLogs makes RemoveLogs wait until its context ends, as a
+	// stuck warden would.
+	hangRemoveLogs bool
+}
+
+func (f *fakeBackend) RemoveLogs(ctx context.Context, runID string) error {
+	f.mu.Lock()
+	f.removeLogsCalls = append(f.removeLogsCalls, runID)
+	err, hang := f.removeLogsErr[runID], f.hangRemoveLogs
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	if f.logRoot == "" || !runIDPattern.MatchString(runID) {
+		return errors.New("fake warden: no log root, or a bad run id")
+	}
+	return os.RemoveAll(filepath.Join(f.logRoot, runID))
+}
+
+// removedLogs returns the runs whose logs RemoveLogs deleted, in order.
+func (f *fakeBackend) removedLogs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []string
+	for _, id := range f.removeLogsCalls {
+		if f.removeLogsErr[id] == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // setJobStarted gives run a pod, in which the job's container started or not.
@@ -633,7 +673,7 @@ func newTestRig(t *testing.T) *testRig {
 	if err := os.Mkdir(cfg.StagingRoot, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	fb := &fakeBackend{podIP: "10.78.0.10", stagingRoot: cfg.StagingRoot}
+	fb := &fakeBackend{podIP: "10.78.0.10", stagingRoot: cfg.StagingRoot, logRoot: filepath.Join(dir, "logs")}
 	r := New(cfg, fb)
 	logs := &logBuffer{}
 	r.log = slog.New(slog.NewTextHandler(logs, nil))

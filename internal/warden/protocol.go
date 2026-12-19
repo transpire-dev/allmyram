@@ -191,6 +191,18 @@ type ArtifactsResponse struct {
 	Detail         string `json:",omitempty"` // as in CreateResponse
 }
 
+// RemoveLogsRequest asks the warden to delete a stopped run's log
+// directory, <LogRoot>/<RunID>, with the job's and its services' CRI logs.
+type RemoveLogsRequest struct {
+	RunID string
+}
+
+// RemoveLogsResponse reports whether the logs went.
+type RemoveLogsResponse struct {
+	Error  string `json:",omitempty"`
+	Detail string `json:",omitempty"` // as in CreateResponse
+}
+
 // Error is a failure the warden reported for an operation whose client
 // method returns only an error. Detail says why in words fit for the client,
 // as CreateResponse.Detail does, and is empty when the reason lies with the
@@ -216,12 +228,13 @@ type request struct {
 	Healthcheck *HealthcheckRequest `json:",omitempty"`
 	Probe       *ProbeRequest       `json:",omitempty"`
 	Artifacts   *ArtifactsRequest   `json:",omitempty"`
+	RemoveLogs  *RemoveLogsRequest  `json:",omitempty"`
 }
 
 // count is how many operations the request names.
 func (r request) count() int {
 	n := 0
-	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil, r.Artifacts != nil} {
+	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil, r.Artifacts != nil, r.RemoveLogs != nil} {
 		if set {
 			n++
 		}
@@ -335,6 +348,19 @@ func (c Client) Artifacts(ctx context.Context, r ArtifactsRequest) (ArtifactsRes
 		return resp, &Error{Message: resp.Error, Detail: resp.Detail}
 	}
 	return resp, nil
+}
+
+// RemoveLogs deletes a stopped run's logs. Logs already gone are no error.
+// A refusal, as of a run that still has a pod, is an *Error.
+func (c Client) RemoveLogs(ctx context.Context, runID string) error {
+	var resp RemoveLogsResponse
+	if err := c.call(ctx, request{RemoveLogs: &RemoveLogsRequest{RunID: runID}}, &resp); err != nil {
+		return err
+	}
+	if resp.Error != "" {
+		return &Error{Message: resp.Error, Detail: resp.Detail}
+	}
+	return nil
 }
 
 func (c Client) call(ctx context.Context, req request, resp any) error {

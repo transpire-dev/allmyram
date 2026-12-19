@@ -98,8 +98,12 @@ type Record struct {
 	// Artifacts is what became of the run's artifacts, written with the
 	// end of its teardown; nil when it had none.
 	Artifacts *ArtifactsResult `json:",omitempty"`
-	Created   time.Time
-	Finished  time.Time
+	// LogsRemoved is when the runner had the run's logs deleted to get its
+	// data filesystem back above the free-space floor; zero while they are
+	// kept. Attach has no output to serve after.
+	LogsRemoved time.Time `json:",omitzero"`
+	Created     time.Time
+	Finished    time.Time
 }
 
 // Store keeps one JSON file per run, <Dir>/<runID>.json.

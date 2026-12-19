@@ -1122,3 +1122,103 @@ func TestJobOutputRejectionsLoggedOncePerRun(t *testing.T) {
 		t.Fatalf("shipper logs for run-2 = %q, want one warning naming it", got)
 	}
 }
+
+// Forget stops a run's follower while it waits for a sink, returns once the
+// follower has let go of the log (the runner is about to delete it, and a
+// file held open keeps its space), and forgets the run's position, so a
+// later shipper does not resume it. Other runs are left alone.
+func TestForgetLetsGoOfARunsLog(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one")
+	savePositionOf(t, dir, "run-1", logPath, env)
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+	otherLog := filepath.Join(t.TempDir(), "1.log")
+	writeCRI(t, otherLog, "2026-11-25T12:00:00Z stdout F other")
+
+	// No sink is attached: the resumed follower waits to send "two".
+	idle := otlplink.NewExporter()
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, dir, idle, log)
+	ctx, _ := start(t, s)
+	s.load()
+	s.FollowRun(ctx, "run-2", otherLog, func() bool { return true })
+	waitFor(t, "the resumed follower", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.following["run-1"]
+	})
+	s.Forget(context.Background(), "run-1")
+	s.mu.Lock()
+	following := s.following["run-1"]
+	_, kept := s.positions["run-1"]
+	otherFollowed := s.following["run-2"]
+	s.mu.Unlock()
+	if following || kept {
+		t.Errorf("after Forget: following %v, position kept %v; want neither", following, kept)
+	}
+	if !otherFollowed {
+		t.Error("Forget stopped another run's follower")
+	}
+	s.save() // what the next checkpoint does
+	positions := readPositions(t, s.PositionsFile)
+	if _, ok := positions["run-1"]; ok {
+		t.Errorf("positions file still holds run-1: %v", positions)
+	}
+	if _, ok := positions["run-2"]; !ok {
+		t.Errorf("positions file lost run-2: %v", positions)
+	}
+	// Forgetting a run no follower has is no error.
+	s.Forget(context.Background(), "run-1")
+	s.Forget(context.Background(), "run-3")
+}
+
+// A run forgotten before Run resumes it is not resumed.
+func TestForgetBeforeResume(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one")
+	savePositionOf(t, dir, "run-1", logPath, env)
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+
+	log, _ := testLogger(t, "shipper")
+	s := newShipper(t, dir, env.exp, log)
+	s.Forget(context.Background(), "run-1")
+	start(t, s)
+	time.Sleep(100 * time.Millisecond)
+	waitFollowers(t, s)
+	if got := streamOutput(t, sinkOutput(t, env.storeDir), "run-1")["stdout"]; got != "one\n" {
+		t.Fatalf("stdout = %q, want only what was sent before Forget", got)
+	}
+}
+
+// A follower whose run was forgotten while it ran, with no cancel to stop
+// it, ends at its next batch instead of writing to a position that is gone.
+func TestFollowerOfAForgottenRunStops(t *testing.T) {
+	env := newSink(t, 0)
+	env.connect()
+	dir := filepath.Join(t.TempDir(), "telemetry")
+	log, logs := testLogger(t, "shipper")
+	s := newShipper(t, dir, env.exp, log)
+	ctx, _ := start(t, s)
+	logPath := filepath.Join(t.TempDir(), "0.log")
+	writeCRI(t, logPath, "2026-11-25T12:00:00Z stdout F one")
+	s.FollowRun(ctx, "run-1", logPath, func() bool { return true })
+	waitFor(t, "the first line", func() bool { return len(sinkOutput(t, env.storeDir)) == 1 })
+	s.mu.Lock()
+	delete(s.positions, "run-1")
+	s.mu.Unlock()
+	writeCRI(t, logPath, "2026-11-25T12:00:01Z stdout F two")
+	waitFor(t, "the follower to stop", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return !s.following["run-1"]
+	})
+	if got := logs.take(); !strings.Contains(got, "stopped following job output whose log is being deleted") {
+		t.Errorf("shipper logs = %q, want the follower's stop", got)
+	}
+}

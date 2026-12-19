@@ -1209,6 +1209,9 @@ type finalLine struct {
 	// OutputMayBeIncomplete: the runner could not stop the run's sandbox in
 	// time to be sure it had sent all of the output.
 	OutputMayBeIncomplete bool `json:"output_may_be_incomplete"`
+	// OutputRemoved: the runner deleted the run's output to free disk
+	// space, so none came.
+	OutputRemoved bool `json:"output_removed"`
 	// Pads is what became of each of the job's pads; PadsPending says the
 	// runner was still publishing them when it sent this line.
 	Pads        []runner.PadResult `json:"pads,omitempty"`
@@ -1437,6 +1440,9 @@ func (f *follower) conclude(ctx context.Context, final finalLine) int {
 	}
 	if final.OutputMayBeIncomplete {
 		fmt.Fprintf(f.stderr, "allmyram: warning: runner %q could not stop run %s's sandbox, so its output may be incomplete; the runner keeps trying to stop it\n", f.c.name, f.runID)
+	}
+	if final.OutputRemoved {
+		fmt.Fprintf(f.stderr, "allmyram: warning: runner %q deleted run %s's output to free disk space\n", f.c.name, f.runID)
 	}
 	f.reportUsage(final.Usage)
 	f.warnOfPads(final)

@@ -116,6 +116,11 @@ type Runner struct {
 	usage     usageBook
 	onRunEnd  func(telemetry.RunEnd)
 	onLogPath func(runID, logPath string)
+	// onLogsRemoving is called before a run's logs are deleted for disk
+	// space (see OnLogsRemoving).
+	onLogsRemoving func(ctx context.Context, runID string)
+	// removeLogsBudget bounds one pass of freeLogsForFloor's deletions.
+	removeLogsBudget time.Duration
 
 	// ctx outlives any one request: Create, Status and monitors use it. Stop
 	// calls do not, so that shutting down cannot abandon a sandbox half
@@ -243,6 +248,7 @@ func New(cfg Config, b Backend) *Runner {
 		outputWait:         defaultStopWait,
 		padResultWait:      defaultPadResultWait,
 		logPathWait:        defaultLogPathWait,
+		removeLogsBudget:   defaultRemoveLogsBudget,
 		artifactsTimeout:   defaultArtifactsTimeout,
 		artifactsWait:      defaultArtifactsWait,
 		artifactSweepEvery: defaultArtifactSweepEvery,
@@ -772,20 +778,22 @@ func (r *Runner) diskLow() (low bool, free, floor uint64) {
 }
 
 // relieveFloor reads the data filesystem and, when it is under its floor,
-// deletes unfetched artifacts and reads it again. Its answer is always the
-// last reading, taken after any freeing, its own or another caller's, so a
-// run is refused or stopped only for a shortfall that freeing did not
-// mend.
+// deletes unfetched artifacts, then finished runs' logs if that was not
+// enough, and reads it again. Its answer is always the last reading, taken
+// after any freeing, its own or another caller's, so a run is refused or
+// stopped only for a shortfall that freeing did not mend.
 func (r *Runner) relieveFloor() (low bool, free, floor uint64) {
 	if low, free, floor = r.diskLow(); !low {
 		return low, free, floor
 	}
 	r.freeArtifactsForFloor()
+	r.freeLogsForFloor()
 	return r.diskLow()
 }
 
 // checkDiskFloor refuses a new run while the data filesystem is under its
-// floor, once deleting unfetched artifacts has not lifted it above.
+// floor, once deleting unfetched artifacts and finished runs' logs has not
+// lifted it above.
 func (r *Runner) checkDiskFloor() error {
 	if low, free, floor := r.relieveFloor(); low {
 		return diskNearlyFullError(free, floor)

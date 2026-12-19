@@ -2208,3 +2208,14 @@ func TestSessionErrorAddsTheLaptopVersion(t *testing.T) {
 		t.Errorf("sessionError = %q, want no laptop version on an unrelated refusal", plain)
 	}
 }
+
+// A run whose output the runner deleted for disk space still ends with its
+// own exit status; the client says why there was no output.
+func TestConcludeWarnsOfRemovedOutput(t *testing.T) {
+	var stderr bytes.Buffer
+	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
+	code := f.conclude(context.Background(), finalLine{State: runner.Exited, ExitCode: 3, Reason: "Error", OutputRemoved: true})
+	if code != 3 || !strings.Contains(stderr.String(), "deleted run r-0123456789abcdef's output to free disk space") {
+		t.Errorf("exit %d, stderr %q; want 3 and a warning that the output was deleted", code, stderr.String())
+	}
+}

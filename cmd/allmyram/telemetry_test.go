@@ -814,3 +814,23 @@ func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
 	}
 	g.logs.take() // the failed open and the opening, both expected
 }
+
+// Before the runner deletes a run's logs for disk space, telemetry stops
+// shipping them and forgets the run's read position.
+func TestLogsRemovingForgetsTheRunsPosition(t *testing.T) {
+	k := newNodeKey()
+	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
+	sink := g.startSink(k)
+	runID := "r-00000000000000ab"
+	logPath := g.startRun(runID, "2026-11-25T12:00:00Z stdout F one")
+	g.tel.followRun(runID, logPath)
+	sink.waitForLine(t, `"one\n"`, runID)
+	g.tel.forgetRun(context.Background(), runID)
+	data, err := os.ReadFile(g.positionsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), runID) {
+		t.Errorf("positions file still holds %s: %s", runID, data)
+	}
+}

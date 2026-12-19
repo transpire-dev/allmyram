@@ -347,6 +347,8 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		resp = s.probe(ctx, *req.Probe)
 	case req.Artifacts != nil:
 		resp = s.artifacts(ctx, *req.Artifacts)
+	case req.RemoveLogs != nil:
+		resp = s.removeLogs(ctx, req.RemoveLogs.RunID)
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	if err := json.NewEncoder(conn).Encode(resp); err != nil {
