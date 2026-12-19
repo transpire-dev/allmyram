@@ -7,6 +7,29 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
+## Unreleased
+
+### Security
+
+- **The egress proxy refuses the networks of the machine it runs on**,
+  even where their addresses are globally routable. On a network with an
+  ISP's IPv6 prefix, the host, its router and every machine on the LAN
+  have such addresses, and a job on a Linux runner could reach their
+  services through the proxy. On a Linux host with a public IPv4 subnet,
+  such as a VPS, a job can no longer reach the other machines on that
+  subnet or its routers. The proxy reads the interface addresses, on-link
+  routes and next hops for each request; if it cannot read them, it
+  refuses the request and logs `local-networks-unknown`. An interface
+  prefix shorter than /8 (IPv4) or /32 (IPv6) counts as the address alone,
+  and a route that short is ignored, as is a route into the NAT64
+  prefix, whose IPv4 is judged instead. On a Mac runner the
+  proxy runs in the VM and sees the VM's networks, not the Mac's: see
+  [Inside the VM](docs/reference/mac-runner.md#inside-the-vm).
+- **The egress self-check asks the proxy for each of the host's
+  addresses** (all but loopback and link-local) on its canary port, and
+  fails if the proxy opens a tunnel to any of them. It used to try them
+  only directly, and only the first 8.
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.

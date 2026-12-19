@@ -5,7 +5,10 @@
 // through: the public internet is reachable, the owner's networks are not.
 package egress
 
-import "net/netip"
+import (
+	"net"
+	"net/netip"
+)
 
 // reserved lists address space that is neither covered by the netip.Addr
 // predicates nor routable on the public internet. Together with those
@@ -39,11 +42,12 @@ var embedsIPv4 = []netip.Prefix{
 }
 
 // Decide reports whether a connection may go to a host that resolved to
-// addrs, and the rule that decided. Every address must be globally routable:
-// one private address in the answer refuses the whole answer. The rule is
-// "public", "no-address", or "not-global:<addr>" naming the first address
+// addrs, and the rule that decided. Every address must be globally routable
+// and off the host's own networks, local: one refused address in the answer
+// refuses the whole answer. The rule is "public", "no-address",
+// "not-global:<addr>" or "local-network:<addr>", naming the first address
 // refused.
-func Decide(addrs []netip.Addr) (allowed bool, rule string) {
+func Decide(addrs []netip.Addr, local []netip.Prefix) (allowed bool, rule string) {
 	if len(addrs) == 0 {
 		return false, "no-address"
 	}
@@ -53,20 +57,30 @@ func Decide(addrs []netip.Addr) (allowed bool, rule string) {
 		if !isGlobal(a) {
 			return false, "not-global:" + a.String()
 		}
+		if onLocalNetwork(a, local) {
+			return false, "local-network:" + a.String()
+		}
 	}
 	return true, "public"
 }
 
-func isGlobal(a netip.Addr) bool {
+// embeddedIPv4 is the IPv4 address a gateway or the host stack delivers a to,
+// if a is in one of the embedsIPv4 prefixes.
+func embeddedIPv4(a netip.Addr) (netip.Addr, bool) {
 	if a.Is6() {
 		for _, p := range embedsIPv4 {
 			if p.Contains(a) {
 				b := a.As16()
-				if !isGlobal(netip.AddrFrom4([4]byte(b[12:]))) {
-					return false
-				}
+				return netip.AddrFrom4([4]byte(b[12:])), true
 			}
 		}
+	}
+	return netip.Addr{}, false
+}
+
+func isGlobal(a netip.Addr) bool {
+	if v4, ok := embeddedIPv4(a); ok && !isGlobal(v4) {
+		return false
 	}
 	if !a.IsValid() || a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() ||
 		a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
@@ -78,4 +92,85 @@ func isGlobal(a netip.Addr) bool {
 		}
 	}
 	return true
+}
+
+// carriesIPv4 reports whether p reaches into a prefix whose addresses carry
+// an IPv4 address. Such a prefix on the host is a translator's, not a LAN:
+// refusing it would refuse every IPv4 destination behind it, which Decide
+// judges by the IPv4 instead.
+func carriesIPv4(p netip.Prefix) bool {
+	for _, e := range embedsIPv4 {
+		if p.Overlaps(e) {
+			return true
+		}
+	}
+	return false
+}
+
+func onLocalNetwork(a netip.Addr, local []netip.Prefix) bool {
+	v4, embeds := embeddedIPv4(a)
+	for _, p := range local {
+		if p.Contains(a) || (embeds && p.Contains(v4)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Prefixes shorter than these are taken as the address alone. No LAN is that
+// large, and refusing the whole prefix would cut a job off from a large part
+// of the internet; such a mask comes from a routing set-up, such as an
+// address given a /0, not from a network of neighbours.
+const (
+	minLocalBitsIPv4 = 8
+	minLocalBitsIPv6 = 32
+)
+
+// localNetworks is the networks of a host whose interfaces have addrs: each
+// address's on-link prefix, which holds the host and its neighbours. A
+// point-to-point address (a tailnet's /32, say) is just itself.
+func localNetworks(addrs []net.Addr) []netip.Prefix {
+	var out []netip.Prefix
+	for _, a := range addrs {
+		var ip net.IP
+		var mask net.IPMask
+		switch a := a.(type) {
+		case *net.IPNet:
+			ip, mask = a.IP, a.Mask
+		case *net.IPAddr:
+			ip = a.IP
+		default:
+			continue
+		}
+		addr, ok := netip.AddrFromSlice(ip)
+		if !ok {
+			continue
+		}
+		addr = addr.Unmap()
+		bits := addr.BitLen()
+		if ones, size := mask.Size(); size != 0 {
+			// An IPv4 address may come with a 16-byte mask.
+			bits = ones - (size - addr.BitLen())
+		}
+		p := netip.PrefixFrom(addr, bits).Masked()
+		if bits < 0 || (addr.Is4() && bits < minLocalBitsIPv4) || (addr.Is6() && bits < minLocalBitsIPv6) || carriesIPv4(p) {
+			p = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// hostNetworks is the networks on this machine's interfaces and its on-link
+// routes, read afresh.
+func hostNetworks() ([]netip.Prefix, error) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	routes, err := hostOnLinkRoutes()
+	if err != nil {
+		return nil, err
+	}
+	return append(localNetworks(addrs), routes...), nil
 }
