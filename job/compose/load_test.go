@@ -274,6 +274,17 @@ func TestInterpolation(t *testing.T) {
 			t.Errorf("Image = %q, want busybox:from-dotenv", res.Job.Image)
 		}
 	})
+	t.Run("COMPOSE_DISABLE_ENV_FILE in the process environment changes nothing", func(t *testing.T) {
+		isolateEnv(t)
+		t.Setenv("COMPOSE_DISABLE_ENV_FILE", "true")
+		res, err := Load(context.Background(), Options{Dir: top, RepoTop: top, Command: []string{"true"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Job.Image != "busybox:from-dotenv" {
+			t.Errorf("Image = %q, want busybox:from-dotenv", res.Job.Image)
+		}
+	})
 	t.Run("nil Env doesn't read the process environment", func(t *testing.T) {
 		isolateEnv(t)
 		t.Setenv("TAG", "from-process")

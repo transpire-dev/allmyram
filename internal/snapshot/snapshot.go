@@ -316,8 +316,10 @@ func Ignored(ctx context.Context, repoDir, path string) (bool, error) {
 		return false, err
 	}
 	// check-ignore exits 0 for an ignored path and 1 for one that isn't;
-	// without --no-index it never counts a tracked file as ignored.
-	_, err = git(ctx, top, nil, nil, "check-ignore", "-q", "--", rel)
+	// without --no-index it never counts a tracked file as ignored. It reads
+	// pathspec magic at the start of a path, such as ":(top)", and refuses
+	// --literal-pathspecs, so "./" keeps the name literal.
+	_, err = git(ctx, top, nil, nil, "check-ignore", "-q", "--", "./"+rel)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

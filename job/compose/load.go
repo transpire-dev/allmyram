@@ -129,20 +129,22 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		return res, err
 	}
 	// compose-go reads the .env beside the first file unasked; one git
-	// ignores is skipped, as the snapshot skips it.
+	// ignores is skipped, as the snapshot skips it. The one checked here is
+	// named to compose-go, so it looks for no other.
 	dotEnv := filepath.Join(filepath.Dir(res.Files[0]), ".env")
-	readDotEnv := true
 	if fileExists(dotEnv) {
 		ignored, err := snapshot.Ignored(ctx, top, dotEnv)
 		if err != nil {
 			return res, fmt.Errorf("compose: %s: %w", dotEnv, err)
 		}
 		if ignored {
-			readDotEnv = false
 			res.Warnings = append(res.Warnings, dotEnv+" is ignored by git, so allmyram does not read it")
+			dotEnv = ""
 		}
+	} else {
+		dotEnv = ""
 	}
-	project, err := loadProject(ctx, res.Files, opts.Env, readDotEnv)
+	project, err := loadProject(ctx, res.Files, opts.Env, dotEnv)
 	if err != nil {
 		return res, err
 	}
@@ -330,14 +332,14 @@ func envOption(env map[string]string) cli.ProjectOptionsFn {
 
 // loadProject loads files as nerdctl compose does, with every profile
 // enabled so that selection follows only depends_on. env is the
-// interpolation environment; nil means an empty one. With readDotEnv, the
-// project's .env fills in what env lacks. Services' environments are left
-// unresolved, for Load to resolve only those it selects, and label_file is
-// never read: allmyram ignores labels.
-func loadProject(ctx context.Context, files []string, env map[string]string, readDotEnv bool) (*types.Project, error) {
+// interpolation environment; nil means an empty one. dotEnv, unless "",
+// is the project's .env, which fills in what env lacks. Services'
+// environments are left unresolved, for Load to resolve only those it
+// selects, and label_file is never read: allmyram ignores labels.
+func loadProject(ctx context.Context, files []string, env map[string]string, dotEnv string) (*types.Project, error) {
 	opts := []cli.ProjectOptionsFn{envOption(env)}
-	if readDotEnv {
-		opts = append(opts, cli.WithEnvFiles(), cli.WithDotEnv)
+	if dotEnv != "" {
+		opts = append(opts, cli.WithEnvFiles(dotEnv), cli.WithDotEnv)
 	}
 	opts = append(opts,
 		cli.WithProfiles([]string{"*"}),
