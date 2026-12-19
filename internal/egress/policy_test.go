@@ -104,6 +104,7 @@ func TestLocalNetworks(t *testing.T) {
 		ipNet("192.0.2.1/0"),           // a default-route-like mask
 		&net.IPAddr{IP: net.ParseIP("2a01:4f8:9::1")},
 		ipNet("10.78.0.1/24"),
+		ipNet("64:ff9b::1/96"), // a NAT64 translator's own address: only itself
 	}
 	var got []string
 	for _, p := range localNetworks(in) {
@@ -112,7 +113,7 @@ func TestLocalNetworks(t *testing.T) {
 	want := []string{
 		"2a01:4f8:1:2::/64", "45.33.32.0/24", "203.0.113.0/28", "100.97.1.2/32",
 		"fd7a:115c:a1e0::5/128", "8.8.4.4/32", "2600::1/128", "192.0.2.1/32",
-		"2a01:4f8:9::1/128", "10.78.0.0/24",
+		"2a01:4f8:9::1/128", "10.78.0.0/24", "64:ff9b::1/128",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)

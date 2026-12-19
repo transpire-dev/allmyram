@@ -94,6 +94,19 @@ func isGlobal(a netip.Addr) bool {
 	return true
 }
 
+// carriesIPv4 reports whether p reaches into a prefix whose addresses carry
+// an IPv4 address. Such a prefix on the host is a translator's, not a LAN:
+// refusing it would refuse every IPv4 destination behind it, which Decide
+// judges by the IPv4 instead.
+func carriesIPv4(p netip.Prefix) bool {
+	for _, e := range embedsIPv4 {
+		if p.Overlaps(e) {
+			return true
+		}
+	}
+	return false
+}
+
 func onLocalNetwork(a netip.Addr, local []netip.Prefix) bool {
 	v4, embeds := embeddedIPv4(a)
 	for _, p := range local {
@@ -139,10 +152,11 @@ func localNetworks(addrs []net.Addr) []netip.Prefix {
 			// An IPv4 address may come with a 16-byte mask.
 			bits = ones - (size - addr.BitLen())
 		}
-		if bits < 0 || (addr.Is4() && bits < minLocalBitsIPv4) || (addr.Is6() && bits < minLocalBitsIPv6) {
-			bits = addr.BitLen()
+		p := netip.PrefixFrom(addr, bits).Masked()
+		if bits < 0 || (addr.Is4() && bits < minLocalBitsIPv4) || (addr.Is6() && bits < minLocalBitsIPv6) || carriesIPv4(p) {
+			p = netip.PrefixFrom(addr, addr.BitLen())
 		}
-		out = append(out, netip.PrefixFrom(addr, bits).Masked())
+		out = append(out, p)
 	}
 	return out
 }

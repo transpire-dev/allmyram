@@ -19,7 +19,7 @@ func TestOnLinkRoutes(t *testing.T) {
 	// /proc/net/route prints each address as one host-order integer; these
 	// are little-endian, as on amd64 and arm64.
 	route := "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
-		"eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" + // default via 192.168.1.1
+		"eth0\t00000000\t0121212D\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" + // default via 45.33.33.1, a public gateway
 		"eth0\t0021212D\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n" + // 45.33.33.0/24, on-link
 		"eth0\t00000080\t0101A8C0\t0003\t0\t0\t0\t00000080\t0\t0\t0\n" + // 128.0.0.0/1 via a gateway
 		"wg0\t00000000\t00000000\t0001\t0\t0\t0\t00000000\t0\t0\t0\n" // default dev wg0: too short
@@ -32,6 +32,11 @@ func TestOnLinkRoutes(t *testing.T) {
 		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000001 00000000 00000003 eth0\n" +
 		// ff00::/8 multicast, too short to count
 		"ff000000000000000000000000000000 08 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 eth0\n" +
+		// 64:ff9b::/96 to a NAT64 translator on this host: public IPv4
+		// through it must stay reachable
+		"0064ff9b000000000000000000000000 60 00000000000000000000000000000000 00 00000000000000000000000000000000 00000400 00000001 00000000 00000001 nat64\n" +
+		// 2a01:4f8:1:b::/64 through a router with a global address
+		"2a0104f80001000b0000000000000000 40 00000000000000000000000000000000 00 2a0104f8000100020000000000000001 00000064 00000001 00000000 00000003 eth0\n" +
 		// a /128 the host holds
 		"2a0104f80001000a0000000000000005 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001 eth0\n"
 	got, err := onLinkRoutes(strings.NewReader(route), strings.NewReader(ipv6))
@@ -42,7 +47,9 @@ func TestOnLinkRoutes(t *testing.T) {
 	for _, p := range got {
 		s = append(s, p.String())
 	}
-	want := []string{"45.33.33.0/24", "2a01:4f8:1:2::/64", "2a01:4f8:1:a::5/128"}
+	// Every next hop is a neighbour, whatever it routes to; the default
+	// route's destination is not.
+	want := []string{"45.33.33.1/32", "45.33.33.0/24", "192.168.1.1/32", "2a01:4f8:1:2::/64", "2a01:4f8:1:2::1/128", "2a01:4f8:1:a::5/128"}
 	if !slices.Equal(s, want) {
 		t.Errorf("got  %q\nwant %q", s, want)
 	}
