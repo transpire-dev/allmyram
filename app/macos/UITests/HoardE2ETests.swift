@@ -31,9 +31,24 @@ final class HoardE2ETests: XCTestCase {
 
         let statusItem = app.statusItems.firstMatch
         XCTAssertTrue(statusItem.waitForExistence(timeout: 10), "Menu bar item did not appear")
+        // The item moves while the menu bar is laid out after a cold launch,
+        // and a click where it was opens no menu. Wait for it to stay put.
+        var frame = statusItem.frame
+        for _ in 0..<20 {
+            Thread.sleep(forTimeInterval: 0.25)
+            if statusItem.frame == frame { break }
+            frame = statusItem.frame
+        }
         statusItem.click()
 
         let openButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open hoard")).firstMatch
+        if !openButton.waitForExistence(timeout: 5) {
+            // Say where the click went, then try once more: a second click
+            // tells a missed click from a menu that never comes.
+            XCTContext.runActivity(named: "menu did not open; item was at \(frame), is at \(statusItem.frame), hittable \(statusItem.isHittable)") { _ in }
+            print("HoardE2E: menu did not open; item was at \(frame), is at \(statusItem.frame), hittable \(statusItem.isHittable)")
+            statusItem.click()
+        }
         XCTAssertTrue(openButton.waitForExistence(timeout: 5),
                       "Open hoard… menu item did not appear; buttons=\(app.buttons.allElementsBoundByIndex.map { $0.label })")
         openButton.click()

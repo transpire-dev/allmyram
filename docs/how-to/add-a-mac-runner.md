@@ -29,6 +29,8 @@ tools](../reference/mac-runner.md#host-tools).
 If this Mac is the laptop and you [installed it from a
 release](set-up-the-laptop.md#install-allmyram), you already have the
 download directory, `allmyram-vX.Y.Z`; `cd` into it and skip to step 3.
+If you installed `allmyram` with Hoard instead, you have no such directory:
+start at step 1.
 
 To build the binary from a checkout instead, run `just build-darwin` in the
 checkout, which writes `dist/darwin-arm64/allmyram`, and skip steps 1 and

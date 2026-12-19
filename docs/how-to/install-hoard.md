@@ -16,7 +16,8 @@ You need an Apple-silicon Mac with macOS 15 or later.
 Hoard only watches: it shows runs and runners, and can cancel a run, but
 setting up the laptop and adding runners is done with the `allmyram`
 command. So Hoard has nothing to show until the laptop is
-[set up](set-up-the-laptop.md) with `allmyram init` and has a runner. You
+[set up](set-up-the-laptop.md) with `allmyram init`; then it shows the
+laptop's keys, and runners and runs as you add runners and send jobs. You
 can install Hoard first and use its command-line tool for `allmyram init`
 and the rest of the set-up.
 
@@ -126,8 +127,10 @@ follows, as above, and Settings are kept.
 ## Uninstall
 
 1. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
-2. If you installed the command-line tool, remove the link, which now
-   points nowhere: `rm ~/.local/bin/allmyram`.
+2. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`
+   shows a link into `Hoard.app`, which now points nowhere; remove it with
+   `rm ~/.local/bin/allmyram`. If it shows anything else, it is another
+   copy of `allmyram`: leave it.
 3. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
 
 This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to

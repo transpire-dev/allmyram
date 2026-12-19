@@ -10,7 +10,7 @@ You need:
 
 - An Apple-silicon Mac with Touch ID, as the laptop you run jobs from.
 - A machine to be a runner: a Debian 13 or Bazzite host (amd64) where you
-  have `sudo`, or another Apple-silicon Mac.
+  have `sudo`, or an Apple-silicon Mac, which can be the laptop itself.
 
 Then:
 
@@ -18,11 +18,14 @@ Then:
    [releases page](https://github.com/transpire-dev/allmyram/releases). On
    the Mac, the easiest start is `Hoard-vX.Y.Z.zip`:
    [Hoard](docs/how-to/install-hoard.md) is a menu bar app that shows your
-   runners and runs, and it installs the `allmyram` command too.
+   runners and runs, and it installs the `allmyram` command too. Hoard needs
+   macOS 15 or later; [Set up the laptop](docs/how-to/set-up-the-laptop.md#install-allmyram)
+   has the steps for the command alone.
 2. [Set up the laptop](docs/how-to/set-up-the-laptop.md).
 3. Add a [Linux](docs/how-to/add-a-linux-runner.md) or
    [Mac](docs/how-to/add-a-mac-runner.md) runner.
-4. [Run a job](docs/how-to/run-a-job.md).
+4. [Run a job](docs/how-to/run-a-job.md), with `--runner` and the name you
+   gave your runner; the guides' examples call theirs `smaug`.
 
 Something not working? Each guide ends with what to do when a step fails;
 [Look after keys and machines](docs/how-to/look-after-keys-and-machines.md)

@@ -62,9 +62,10 @@ up.
     The tarball unpacks into `allmyram-vX.Y.Z-linux-amd64/`, which holds
     `allmyram` and `allmyram-warden`.
 
-3. Copy the two binaries to the host, side by side. `smaug` is the host in
-   these examples, and the name its runner is given; put your own in its
-   place:
+3. Copy the two binaries to the host, side by side. In these examples
+   `smaug` is both what `ssh` calls the host and, from step 5, the name its
+   runner is given. Put your own in their places; the runner's name is a
+   short one of your choosing, not a full host name:
 
     ```sh
     ssh smaug mkdir -p allmyram-install
