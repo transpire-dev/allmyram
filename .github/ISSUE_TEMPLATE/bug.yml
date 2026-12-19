@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **This issue will be public.** Before you paste output or add a screenshot, take out host names, IP addresses, tailnet names, keys, tokens and join invites. `allmyram info`, `allmyram hoard` and Hoard's window show the names of your machines.
+        **This issue will be public, and so is everything you type in this form**: commands and flags as well as output, logs and screenshots. Replace host names, IP addresses, tailnet names, keys, tokens and join invites with placeholders, such as `--runner RUNNER` or `--env NAME=VALUE`. `allmyram info`, `allmyram hoard` and Hoard's window show the names of your machines.
 
         If this is a security problem, don't report it here: [report it privately](https://github.com/transpire-dev/allmyram/security/advisories/new).
   - type: checkboxes
@@ -32,14 +32,20 @@ body:
     id: steps
     attributes:
       label: How can we make it happen?
-      description: The command you ran with its flags, or what you clicked. If it doesn't happen every time, say how often.
+      description: The command you ran with its flags, with placeholders for private values, or what you clicked. If it doesn't happen every time, say how often.
     validations:
       required: true
   - type: textarea
     id: version
     attributes:
-      label: Version
-      description: What `allmyram --version` prints on your laptop, or `allmyram version` on v0.1.2 and older. If a runner or the sink is involved, add what it prints there too. If you can't run it, give the release you downloaded.
+      label: Versions
+      description: |
+        One line for each part involved. If you can't run a command, give the release you installed.
+        Hoard: `/Applications/Hoard.app/Contents/Helpers/allmyram --version`, and say so if Settings names another `allmyram`.
+        The command on your laptop: `allmyram --version`.
+        Linux runner or sink: `/usr/local/bin/allmyram --version` on that machine.
+        Mac runner: `~/Library/Application\ Support/allmyram/bin/allmyram --version`. Mac sink: the same with `allmyram-sink` for the directory `allmyram`.
+        On v0.1.2 and older it is `version`, not `--version`.
       render: text
     validations:
       required: true
