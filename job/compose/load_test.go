@@ -309,12 +309,13 @@ func TestInterpolation(t *testing.T) {
 // .gitignore says: git's global and system config are left out, and so is
 // the global ignore file git reads without being configured to. A
 // GIT_DIR or GIT_WORK_TREE the tests inherit, as from a git hook, is
-// unset, so the repo is the directory's own.
+// unset, so the repo is the directory's own, and so is GIT_CONFIG, which
+// would send git config's writes to another file.
 func newGitRepo(t *testing.T) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
-	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG"} {
 		t.Setenv(k, "") // restores the old value after the test
 		os.Unsetenv(k)
 	}

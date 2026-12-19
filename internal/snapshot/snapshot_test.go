@@ -46,6 +46,9 @@ func newRepo(t *testing.T) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	// GIT_CONFIG would send git config's writes below to another file.
+	t.Setenv("GIT_CONFIG", "") // restores the old value after the test
+	os.Unsetenv("GIT_CONFIG")
 	// Resolve symlinks (macOS /var -> /private/var) so paths compare equal.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
