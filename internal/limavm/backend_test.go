@@ -1017,3 +1017,28 @@ func TestRemoveLogsDeletesInTheShareOnTheMac(t *testing.T) {
 		}
 	}
 }
+
+// The VM can write the share: a link it put in place of the share's logs
+// directory can't take RemoveLogs outside the share.
+func TestRemoveLogsStaysInTheShare(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	share := t.TempDir()
+	f.b.h = NewWardenView(warden.Client{Socket: f.h.socket}, share, testShareVM)
+	outside := t.TempDir()
+	victim := filepath.Join(outside, run1)
+	if err := os.Mkdir(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(share, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.b.RemoveLogs(context.Background(), run1); err == nil {
+		t.Error("RemoveLogs through a link out of the share succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(victim, "file")); err != nil {
+		t.Errorf("RemoveLogs deleted outside the share: %v", err)
+	}
+}

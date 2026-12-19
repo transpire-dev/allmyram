@@ -104,8 +104,13 @@ func TestRemoveLogs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	b.current = &run{id: live}
-	if err := b.RemoveLogs(ctx, done); err != nil {
+	b.setCurrent(&run{id: live})
+	// Create holds mu while a guest boots, for minutes; RemoveLogs of
+	// another run must not wait for it.
+	b.mu.Lock()
+	err := b.RemoveLogs(ctx, done)
+	b.mu.Unlock()
+	if err != nil {
 		t.Fatalf("RemoveLogs: %v", err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, done+".log")); !errors.Is(err, os.ErrNotExist) {

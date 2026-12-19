@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"allmyram.org/internal/artifacts"
@@ -28,6 +29,19 @@ type Backend struct {
 	tart, root string
 	mu         sync.Mutex
 	current    *run
+	// currentID is current's run ID, "" with none, readable without mu,
+	// which Create holds while a guest boots.
+	currentID atomic.Pointer[string]
+}
+
+// setCurrent makes r the current run. b.mu must be held.
+func (b *Backend) setCurrent(r *run) {
+	b.current = r
+	id := ""
+	if r != nil {
+		id = r.id
+	}
+	b.currentID.Store(&id)
 }
 
 type run struct {
@@ -159,7 +173,7 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 	}
 	// Stop is called even on a failed Create and retries until teardown succeeds.
 	r := &run{id: id, guestDir: newGuestDir(), status: warden.StatusResponse{State: warden.StateUnknown, LogPath: logPath}}
-	b.current = r
+	b.setCurrent(r)
 	if err := b.call(boot, "clone", "base", id); err != nil {
 		return resp, err
 	}
@@ -313,14 +327,14 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 }
 
 // RemoveLogs deletes a finished run's log, macos-logs/<id>.log, unless its
-// guest is still the current one.
+// guest is still the current one. It does not wait for a guest that is
+// booting. The runner asks only for runs it has torn down, which no
+// Create makes again.
 func (b *Backend) RemoveLogs(_ context.Context, id string) error {
 	if !runID.MatchString(id) {
 		return errors.New("invalid native run ID")
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.current != nil && b.current.id == id {
+	if cur := b.currentID.Load(); cur != nil && *cur == id {
 		return fmt.Errorf("native run %s still has its guest", id)
 	}
 	if err := os.Remove(filepath.Join(b.root, "macos-logs", id+".log")); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -361,7 +375,7 @@ func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, err
 			return resp, err
 		}
 	}
-	b.current = nil
+	b.setCurrent(nil)
 	return resp, nil
 }
 

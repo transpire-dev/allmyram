@@ -273,7 +273,14 @@ func (b *Backend) RemoveLogs(ctx context.Context, runID string) error {
 	if live {
 		return fmt.Errorf("limavm: run %s may still have a sandbox", runID)
 	}
-	if err := os.RemoveAll(filepath.Join(b.h.shareMac, "logs", runID)); err != nil {
+	// The VM can write the share, links included, so the delete goes
+	// through a Root: no link can take it outside the share.
+	root, err := os.OpenRoot(b.h.shareMac)
+	if err != nil {
+		return fmt.Errorf("limavm: open the share: %w", err)
+	}
+	defer root.Close()
+	if err := root.RemoveAll(filepath.Join("logs", runID)); err != nil {
 		return fmt.Errorf("limavm: remove the run's logs: %w", err)
 	}
 	return nil
