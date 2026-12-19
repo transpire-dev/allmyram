@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 17. Lima start and stop
 
 After #16, per-container VMs are out on macOS, and the candidate is one

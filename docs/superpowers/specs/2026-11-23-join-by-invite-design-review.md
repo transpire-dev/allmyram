@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Security Review: Joining the Hoard by Invite
 
 - **Target spec:** `docs/superpowers/specs/2026-11-23-join-by-invite-design.md` (`wip/bootstrap-design` @ `75204be`)

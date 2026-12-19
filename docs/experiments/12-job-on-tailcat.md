@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 12. Job on tailcat
 
 Added after #11 when Gavin asked whether jobs could join the tailcat network

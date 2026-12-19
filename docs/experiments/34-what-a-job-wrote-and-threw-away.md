@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 34. What a job wrote to its own filesystem and threw away
 
 **Result: the number exists on the host only for the root overlay, only while the job's container is

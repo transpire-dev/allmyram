@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Metrics and the sink
 
 ## Intent

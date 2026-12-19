@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 33. Building an image under gVisor
 
 **Result: works, with two changes to the job's security context.** Standalone

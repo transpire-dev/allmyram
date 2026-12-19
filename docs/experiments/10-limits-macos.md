@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 10. Limits (macOS)
 
 **Result: works with nothing to set up.** A container's `--memory` is its

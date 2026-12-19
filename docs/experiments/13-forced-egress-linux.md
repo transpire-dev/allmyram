@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 13. Forced egress (Linux)
 
 **Result: every prediction held, and each layer holds on its own.** A gVisor

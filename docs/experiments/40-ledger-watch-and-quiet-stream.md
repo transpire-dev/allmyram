@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 40. Watching the ledger directory, and a quiet stream through the holder
 
 **Result (fsnotify): one watch on the ledger directory reports each kind of change the ledger

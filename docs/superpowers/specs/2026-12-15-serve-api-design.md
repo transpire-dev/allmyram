@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # The hoard API over HTTP: `allmyram serve`
 
 Status: draft, 2026-12-15. Written and built overnight at Gavin's direction;

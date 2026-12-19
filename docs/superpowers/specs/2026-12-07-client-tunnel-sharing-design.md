@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Sharing one tailcat Client between client processes
 
 Status: built on wip/client-mux, 2026-12-07 (the prototype and amendments sections below say where the build differs). Kata allmyram#x7b8. Evidence:

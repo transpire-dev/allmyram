@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 25. Two sandboxes sharing one directory (scratch pads)
 
 **Learning goal:** whether jobs in separate gVisor sandboxes can share a

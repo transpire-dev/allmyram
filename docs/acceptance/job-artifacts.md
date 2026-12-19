@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Job artifacts acceptance: a Linux runner, a Mac runner and a macOS guest
 
 These runs went from the owner's laptop (macOS 27.2.1, arm64) on

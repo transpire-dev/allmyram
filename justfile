@@ -264,7 +264,7 @@ rollback-runner HOST:
 # isn't on main, so it never counts. Without a main branch to compare with, it fails rather than finding none.
 merged_plans := "git rev-parse --verify --quiet main^{commit} >/dev/null || { echo 'no main branch to compare plans with' >&2; exit 1; }; comm -12 <(git ls-tree -r --name-only HEAD -- docs/superpowers/plans/ | sort) <(git ls-tree -r --name-only main -- docs/superpowers/plans/ | sort)"
 
-[doc("Build the documentation site (docs/ -> site/). Use before committing a docs change; fails on any warning, such as a broken link or a missing diagram file, on a merged plan still in the tree, on a using page that links into the developing half, and on a living page missing from the nav.")]
+[doc("Build the documentation site (docs/ -> site/). Use before committing a docs change; fails on any warning, such as a broken link or a missing diagram file, on a merged plan still in the tree, on a using page that links into the developing half, on a living page missing from its reader's group of the nav, and on an archive record that is in search or in no index.")]
 [group('docs')]
 docs-build *ARGS:
     #!/usr/bin/env bash
@@ -274,7 +274,8 @@ docs-build *ARGS:
         printf 'docs-build: these plans have merged and should be deleted (just drop-merged-plans):\n%s\n' "$merged" >&2
         exit 1
     fi
-    # A using page must not link into the developing half, and every living page needs a nav entry.
+    # A using page must not link into the developing half, every living page needs a nav entry, and the archive stays
+    # out of search and in its indexes.
     uv run -q --no-project --python 3.13 python -B scripts/docs_audience_check.py
     {{zensical}} build --clean --strict {{ARGS}}
 

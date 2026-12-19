@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # allmyram: fundamentals
 
 Status: approved by Gavin, 2026-11-22. Evidence for every measured

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 23. The smallest VM image
 
 #22's image (`fedora-bootc:45` standard, 567 packages with sssd,

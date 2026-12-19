@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # `allmyram serve` acceptance: the laptop, one runner and the sink
 
 These runs went from the owner's laptop (macOS 27.2, arm64) on 2026-12-16

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Response: Simplifying Client Revocation
 
 In reply to `docs/superpowers/specs/2026-11-24-revocation-problem.md` on `wip/bootstrap-design`.

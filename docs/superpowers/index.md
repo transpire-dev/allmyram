@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Design records
 
 A dated archive of how allmyram was decided, kept apart from the living
@@ -23,6 +28,7 @@ merges, so none are listed; git history keeps them.
 ## Releasing the Mac app
 
 - [Design](specs/2026-12-17-mac-app-release-design.md) (2026-12-17; Hoard in the release, signed and notarized, and the darwin `allmyram` signed; built)
+- [Acceptance: the first signed rehearsal](../acceptance/mac-app-release.md) (2026-12-18)
 
 ## Ledger and runs
 
@@ -33,6 +39,26 @@ merges, so none are listed; git history keeps them.
 - [Acceptance: `follow` and `allmyram watch` on three runners and the sink](../acceptance/follow-and-watch.md) (2026-12-15)
 - [Acceptance: `allmyram serve` on the laptop, one runner and the sink](../acceptance/serve.md) (2026-12-16)
 - [The API over HTTP: `allmyram serve`](specs/2026-12-15-serve-api-design.md) (2026-12-15; part 4)
+
+## A job's environment and what it leaves behind
+
+- [Acceptance: a job's proxy variables, accounts, workspace repository and probe](../acceptance/job-environment.md) (2026-12-07)
+- [Acceptance: what a job left behind](../acceptance/job-probe.md) (2026-12-07)
+
+## Releases
+
+- [Design](specs/2026-12-04-release-design.md) (2026-12-04)
+- [Acceptance: v0.1.0 and v0.1.1](../acceptance/release.md) (2026-12-05)
+
+## Job slices
+
+- [Design](specs/2026-12-03-job-slices-design.md) (2026-12-03)
+- [Acceptance: smaug, onyx and the Mac image](../acceptance/job-slices.md) (2026-12-03)
+
+## The Linux installer
+
+- [Design](specs/2026-12-01-linux-installer-design.md) (2026-12-01)
+- [Acceptance: Bazzite and smaug](../acceptance/linux-installer.md) (2026-12-02)
 
 ## Client tunnel sharing
 
@@ -68,6 +94,7 @@ merges, so none are listed; git history keeps them.
 - [Design](specs/2026-11-24-metrics-and-sink-design.md) (2026-11-24)
 - [Design and security review](specs/2026-11-24-metrics-and-sink-design-review.md) (2026-11-24)
 - [Acceptance on smaug](../acceptance/metrics-and-sink.md) (2026-11-25)
+- [Acceptance: the sink on a Mac that is also a runner](../acceptance/mac-sink.md) (2026-12-15)
 
 ## Joining by invite
 

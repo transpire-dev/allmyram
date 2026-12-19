@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 21. Driver ABI diff
 
 **Result: not run.** NVIDIA's open-gpu-kernel-modules has no 620.51.03

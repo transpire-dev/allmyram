@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Jobs from Compose
 
 ## Intent

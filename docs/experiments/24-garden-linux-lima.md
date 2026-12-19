@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 24. Garden Linux under Lima
 
 #23 put Fedora's floor (806–927 MB idle, kernel and systemd only) above

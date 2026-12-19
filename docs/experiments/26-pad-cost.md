@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 26. What a pad costs: copy on first write without root, and eager clones
 
 **Learning goal:** whether a job's pad can be copy-on-first-write (Gavin:

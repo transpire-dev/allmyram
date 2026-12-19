@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 18. Crossing into the Lima VM
 
 Plan 2's Mac runner runs on the Mac and keeps its sandboxes in a Lima VM

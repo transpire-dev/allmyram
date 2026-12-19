@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Job cgroups in systemd slices
 
 Status: draft for Gavin, 2026-12-03. Kata allmyram#befb. Evidence:

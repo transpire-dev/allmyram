@@ -18,6 +18,16 @@ fails when:
     (superpowers/, acceptance/, experiments/, research/) are listed by their
     own index pages instead.
 
+The archive (superpowers/, acceptance/, experiments/, research/) describes
+allmyram on a past date, so it is kept out of the site's search, which has
+no way to rank a page lower. The check also fails when:
+
+  - an archive page does not start with front matter that sets
+    `search.exclude: true`;
+  - an archive record is not linked from superpowers/index.md or
+    experiments/index.md, since without search that link is the way in.
+    Index pages and implementation plans need no such link.
+
 It reads each page's own Markdown: a link that a `--8<--` snippet brings in
 from another file is not seen.
 
@@ -36,6 +46,10 @@ import tomllib
 
 USING = ("how-to/", "reference/", "explanation/")
 DEVELOPING = "development/"
+ARCHIVE = ("superpowers/", "acceptance/", "experiments/", "research/")
+ARCHIVE_INDEXES = ("superpowers/index.md", "experiments/index.md")
+FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
+SEARCH_EXCLUDE = re.compile(r"^search:\n(?:[ \t]+.*\n)*?[ \t]+exclude:[ \t]*true[ \t]*$", re.MULTILINE)
 
 # An inline link's target, which may sit on the line after `](`, and a
 # reference definition's.
@@ -145,6 +159,38 @@ def markdown_pages(docs_dir):
     return sorted(pages)
 
 
+def out_of_search(text):
+    front = FRONT_MATTER.match(text)
+    return bool(front and SEARCH_EXCLUDE.search(front.group(1) + "\n"))
+
+
+def archive_findings(docs_dir):
+    """One line for each archive page still in search, and for each archive
+    record that neither archive index links to."""
+    linked = set()
+    for index in ARCHIVE_INDEXES:
+        path = os.path.join(docs_dir, index)
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            text = without_code(f.read())
+        for match in INLINE.finditer(text):
+            target = match.group(1).split("#", 1)[0]
+            if "://" not in target and target:
+                linked.add(posixpath.normpath(posixpath.join(posixpath.dirname(index), target)))
+    lines = []
+    for page in markdown_pages(docs_dir):
+        if not page.startswith(ARCHIVE):
+            continue
+        with open(os.path.join(docs_dir, page), encoding="utf-8") as f:
+            if not out_of_search(f.read()):
+                lines.append(f"{page}: an archive page must start with front matter that sets search.exclude: true")
+        record = page not in ARCHIVE_INDEXES and not page.startswith("superpowers/plans/")
+        if record and page not in linked:
+            lines.append(f"{page}: an archive record is not linked from superpowers/index.md or experiments/index.md")
+    return lines
+
+
 def main(argv, say):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--docs", default="docs", help="the documentation directory (default: docs)")
@@ -163,6 +209,7 @@ def main(argv, say):
             for number, target in links_into_development(page, f.read()):
                 findings.append(f"{page}:{number}: a using page links into the developing half: {target}")
     findings.extend(misplaced(args.docs, using, others))
+    findings.extend(archive_findings(args.docs))
 
     for line in findings:
         say(line)

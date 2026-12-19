@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # allmyram spike experiments
 
 A working document. Each experiment tests exactly one new thing, so a failure

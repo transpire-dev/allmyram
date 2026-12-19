@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Client tunnel acceptance: the laptop, smaug and a Mac mini
 
 These runs went from Gavin's laptop (macOS 27.2, arm64) over tailcat on

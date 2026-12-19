@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Docs site design
 
 ## Intent

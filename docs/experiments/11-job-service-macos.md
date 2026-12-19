@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 11. Job + service (macOS)
 
 **Result: works.** A job in one VM reaches the emulator in another by IP on

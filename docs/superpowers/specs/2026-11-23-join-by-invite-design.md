@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Joining the hoard by invite
 
 Kata issue 86ta. Brainstormed with Gavin on 2026-11-23.

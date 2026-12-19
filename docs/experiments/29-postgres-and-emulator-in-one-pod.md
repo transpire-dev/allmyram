@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 29. Postgres and the Spanner emulator as services in one pod
 
 **Learning goal:** whether transpire's two services, `postgres:18` and the

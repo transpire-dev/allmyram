@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 32. Job cgroups in systemd slices
 
 **Result: works.** With the systemd cgroup driver, each gVisor pod lands in

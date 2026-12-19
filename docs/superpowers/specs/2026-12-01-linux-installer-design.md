@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Linux runner install, upgrade and GPU
 
 ## Intent

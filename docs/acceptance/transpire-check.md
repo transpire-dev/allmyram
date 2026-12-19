@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Transpire's `just check` as an allmyram job: smaug
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-05 and 6

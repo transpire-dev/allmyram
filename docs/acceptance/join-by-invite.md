@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Join-by-invite acceptance: the laptop and smaug
 
 These runs went from Gavin's laptop (macOS) to smaug (Debian 13, x86-64) over tailcat on 2026-11-24. The client was built from `wip/bootstrap-design` at ea6a309, and smaug ran the Linux binaries from the same commit. To keep the laptop's existing setup and the macOS runner (which has no `--join` yet) working, the laptop side used a separate config, `~/.config/allmyram-join/client.json`. smaug itself moved from the old CA setup to the new one.

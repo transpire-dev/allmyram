@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Seeing the hoard: a ledger, a JSON API and a Mac app
 
 Status: design, 2026-12-14. Not built. Kata allmyram#ja60 (the UI half),

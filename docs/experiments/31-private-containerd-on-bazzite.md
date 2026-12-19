@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 31. allmyram's own containerd on Bazzite under SELinux
 
 **Learning goal:** can allmyram run a containerd of its own next to the

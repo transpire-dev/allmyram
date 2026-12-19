@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 28. A healthcheck through ExecSync under runsc
 
 **Learning goal:** whether the warden can run a service's healthcheck in

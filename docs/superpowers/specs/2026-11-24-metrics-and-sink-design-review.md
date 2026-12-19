@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Design & Security Review: Metrics and the Sink
 
 - **Target spec:** `docs/superpowers/specs/2026-11-24-metrics-and-sink-design.md` (`wip/metrics-design` @ `9f70082`)

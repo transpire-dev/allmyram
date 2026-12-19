@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 1. Transport
 
 **Result: works.** SSH certificate auth to a rootless `sshd` on smaug,

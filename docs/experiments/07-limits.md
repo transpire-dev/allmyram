@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 7. Limits
 
 **Result: works, once each job gets its own cgroup.** Rootful containerd

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 3. Snapshot
 
 **Result: works, exactly.** A throwaway-index snapshot of a Transpire worktree

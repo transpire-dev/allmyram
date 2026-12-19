@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 5. One service
 
 **Result: works, but not with gVisor's default networking.** The Spanner

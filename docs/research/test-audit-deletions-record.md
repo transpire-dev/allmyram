@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Test deletions from the test-suite audit
 
 Branch wip/test-audit, commits 126c06b..1b2570e. Source: docs/research/test-suite-audit.md (117 findings).

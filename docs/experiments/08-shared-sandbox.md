@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 8. Shared sandbox
 
 **Result: works.** The Spanner emulator and a job, as two containers in

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Live events: the format of `follow` and `watch`
 
 Status: approved by Gavin, 2026-12-15. This fills in part 3 of

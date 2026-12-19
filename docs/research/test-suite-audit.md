@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Go Test Suite Audit
 
 ## Summary

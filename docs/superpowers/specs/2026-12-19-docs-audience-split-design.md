@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Docs split by reader: using and developing
 
 2026-12-19. A short design: the change is a reorganisation of pages that
@@ -152,11 +157,15 @@ The writing rules gain the reader question ahead of the form question:
 - A page for both readers lives in the using half and is listed twice,
   rather than copied or moved.
 
-## Open
+## Search
 
-- Search covers the whole site, so a user's search can return development
-  pages. Whether Zensical can rank or exclude them is not yet known; find
-  out, and leave search alone if it cannot.
+Search covers the whole site, and Zensical can only take a page out of it,
+one page at a time, with `search.exclude: true` in the page's front matter;
+it cannot rank a page lower or search one tab. Gavin: a user's search must
+not include the records. So every archive page carries that front matter,
+and the build's check fails on one that does not, and on a record that
+neither archive index links to, since the index is then the way in. The
+developing half's living pages stay in search.
 
 ## Left to the builder
 

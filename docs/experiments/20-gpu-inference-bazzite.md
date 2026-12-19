@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 20. GPU inference (Bazzite)
 
 **Result: works, at 14–29% fewer tokens/s.** Ollama under #19's pinned

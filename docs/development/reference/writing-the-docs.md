@@ -70,6 +70,23 @@ work, reference; cognition and study, explanation.
   living page instead. List each new record in the
   [design records](../../superpowers/index.md) index; records get no nav entry
   of their own.
+- **The archive stays out of search.** A record describes allmyram on a
+  past date, and the site's search can't rank a page lower, so a user's
+  search must not find one. Every page under `docs/superpowers/`,
+  `docs/acceptance/`, `docs/experiments/` and `docs/research/` starts with
+  this front matter, which is settings and not part of the record:
+
+    ```yaml
+    ---
+    search:
+      exclude: true
+    ---
+    ```
+
+    Without search, the index is the way in, so every record is linked from
+    the [design records](../../superpowers/index.md) index or the
+    [spike experiments](../../experiments/index.md) index. `just docs-build`
+    fails on a record that is in search or in neither index.
 - **Plans live only while their branch is open.** An implementation plan
   under `docs/superpowers/plans/` is committed on its branch as the work
   goes, and deleted once the branch merges; the archive doesn't list plans.

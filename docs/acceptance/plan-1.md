@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Plan 1 acceptance: one job on smaug
 
 These runs went from Gavin's laptop (macOS) to smaug (Debian 13, x86-64) over tailcat. They took place on 2026-11-22 and 2026-11-23, with allmyram installed by `deploy/linux/install.sh`. Unless a line says otherwise, the client was built from `impl/plan-1` at 3ad21c1.

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 38. Two clients with one tailcat key
 
 **Result: tailcat does not support two clients with one node key to one server, and the way it

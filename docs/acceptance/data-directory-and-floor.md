@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Data directory and free-space floor acceptance
 
 The steps below are written as "to run". The record of the runs so far is [at the end](#run-on-smaug-2026-12-08): steps 1 to 3 on smaug, with the default data directory, and then [steps 4 to 6 once the installer could set the floor](#steps-4-to-6-with-the-floor-option). Steps 7 to 17 wait. Run the rest on an installed runner, from a build of the branch, and record each run under a new heading.

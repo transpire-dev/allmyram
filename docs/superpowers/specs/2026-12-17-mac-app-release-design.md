@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Releasing the Mac app, signed and notarized
 
 Status: design, 2026-12-17. Not built. Follows the [release

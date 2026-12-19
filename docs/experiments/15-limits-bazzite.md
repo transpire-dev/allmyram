@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 15. Limits (Bazzite)
 
 **Result: works, identically to smaug.** With SELinux enforcing, containerd

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 6. Job + service
 
 **Result: works, on a per-job network.** A job container reached the Spanner

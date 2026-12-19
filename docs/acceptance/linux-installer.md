@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Linux installer acceptance: Bazzite and smaug
 
 `allmyram-warden install` and `uninstall` replace `deploy/linux/install.sh`. These runs used two hosts, driven from Gavin's laptop over ssh and the passwordless sudo grants set up for the plan:

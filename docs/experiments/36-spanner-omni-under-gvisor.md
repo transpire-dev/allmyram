@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 36. Spanner Omni as a job service under gVisor
 
 **Result: it does not start.** The image pulls from `us-docker.pkg.dev` without credentials and a

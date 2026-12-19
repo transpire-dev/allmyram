@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Scratch pads acceptance: the laptop and smaug
 
 These runs went from Gavin's laptop (macOS) to smaug (Debian 13, x86-64, ZFS

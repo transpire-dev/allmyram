@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Ledger and `allmyram runs` acceptance: the laptop and one runner
 
 These runs went from Gavin's laptop (macOS 27.2, arm64) on 2026-12-14, with the

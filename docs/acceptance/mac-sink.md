@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Mac sink acceptance: the sink on a Mac that is also a runner
 
 **Status: not yet run.** Everything below is the plan for the first trial of

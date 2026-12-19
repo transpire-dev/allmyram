@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Review of the 46 Tests Kept as "Audit Wrong"
 
 Source: [test-audit-deletions-record.md](test-audit-deletions-record.md) (section "Kept unchanged: audit wrong") against [test-suite-audit.md](test-suite-audit.md).

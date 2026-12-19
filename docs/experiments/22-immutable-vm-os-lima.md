@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 22. An immutable VM OS under Lima
 
 The Mac runner's VM is Debian 13 provisioned at first boot by `install.sh

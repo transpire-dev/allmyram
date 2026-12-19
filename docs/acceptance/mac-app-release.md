@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Mac app release acceptance: the first signed rehearsal
 
 The release workflow ran twice by hand on 2026-12-19 UTC, both times on

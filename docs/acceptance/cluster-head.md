@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # The head of `wip/cluster-integration` on smaug and onyx
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-07 (UTC

@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 30. Where a container's writes land: file-backed root overlays
 
 **Learning goal:** which medium gVisor's root filesystem overlay uses today

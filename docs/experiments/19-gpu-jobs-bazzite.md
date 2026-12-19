@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 19. GPU jobs (Bazzite)
 
 **Result: works with the driver ABI pinned.** gVisor release-20261116.0

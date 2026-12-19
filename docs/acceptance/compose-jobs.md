@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Jobs from Compose acceptance: smaug and a Mac mini
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-01, with

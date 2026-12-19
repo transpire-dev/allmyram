@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 2. Sandbox
 
 **Result: works rootless, with one important catch.** gVisor runs under

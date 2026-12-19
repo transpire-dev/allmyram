@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # allmyram: the client revocation problem
 
 Design doc: `docs/superpowers/specs/2026-11-23-join-by-invite-design.md`

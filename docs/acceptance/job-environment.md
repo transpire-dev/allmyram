@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # A job's proxy variables, accounts, workspace repository and probe: smaug and the Mac mini
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-07 (UTC

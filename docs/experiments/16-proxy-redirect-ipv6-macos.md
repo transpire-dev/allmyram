@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 16. Proxy redirect and IPv6 (macOS)
 
 Added while planning Plan 2, after probes with `container` 1.7.1 showed that

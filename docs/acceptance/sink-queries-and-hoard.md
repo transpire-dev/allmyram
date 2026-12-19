@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Sink queries and `allmyram hoard` acceptance: the laptop, three runners and the sink
 
 These runs went from Gavin's laptop (macOS 27.2, arm64) on 2026-12-15, between

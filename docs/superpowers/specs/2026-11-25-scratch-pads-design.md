@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Scratch pads: warm caches that carry over between jobs
 
 Kata issue jyck. Brainstormed with Gavin on 2026-11-25; approved by him the

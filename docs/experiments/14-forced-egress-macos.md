@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 14. Forced egress (macOS)
 
 **Result: predictions held, including the gap.** On a host-only network a

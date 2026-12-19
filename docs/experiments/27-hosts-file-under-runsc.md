@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 27. A hosts file mounted at /etc/hosts under runsc
 
 **Learning goal:** whether a file the warden writes can stand in for

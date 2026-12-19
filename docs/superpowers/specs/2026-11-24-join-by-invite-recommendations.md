@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Follow-Up Design Recommendations: Joining the Hoard by Invite
 
 Reviewing `docs/superpowers/specs/2026-11-23-join-by-invite-design.md` @ `9c7a523` (after replacing the versioned `PinnedSet` with per-key approvals and permanent revocations — `pin` is already cleanly gone in `9c7a523`).

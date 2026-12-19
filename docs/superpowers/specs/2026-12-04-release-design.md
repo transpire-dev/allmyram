@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Releases and versions
 
 Status: draft for Gavin, 2026-12-04. Related: kata vqjz (report the

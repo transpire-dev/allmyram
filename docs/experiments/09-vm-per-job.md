@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 9. VM per job
 
 **Result: works, fast to start, heavy to keep.** `apple/container` starts a

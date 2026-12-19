@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 37. Reading a pty in non-canonical mode under gVisor
 
 **Result: it reproduces, and it is gVisor's.** A read of an empty pty slave in non-canonical mode

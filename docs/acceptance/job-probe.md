@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # What a job left behind: smaug
 
 These runs went from Gavin's laptop (macOS) over tailcat on 2026-12-07 (UTC

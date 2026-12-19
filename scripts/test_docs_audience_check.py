@@ -141,6 +141,53 @@ class Misplaced(unittest.TestCase):
         ])
 
 
+class Archive(unittest.TestCase):
+    OUT = "---\nsearch:\n  exclude: true\n---\n\n"
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+
+    def write(self, page, text):
+        path = os.path.join(self.dir.name, page)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def test_a_record_out_of_search_and_in_an_index_passes(self):
+        self.write("superpowers/index.md", self.OUT + "[a](specs/a.md) [b](../acceptance/b.md) [r](../research/r.md)\n")
+        self.write("experiments/index.md", self.OUT + "[1](01.md)\n")
+        for page in ["superpowers/specs/a.md", "acceptance/b.md", "research/r.md", "experiments/01.md"]:
+            self.write(page, self.OUT + "# record\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [])
+
+    def test_a_record_still_in_search_is_reported(self):
+        self.write("superpowers/index.md", self.OUT + "[b](../acceptance/b.md)\n")
+        self.write("acceptance/b.md", "# record\n\nsearch:\n  exclude: true\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [
+            "acceptance/b.md: an archive page must start with front matter that sets search.exclude: true",
+        ])
+
+    def test_a_record_in_no_index_is_reported(self):
+        self.write("superpowers/index.md", self.OUT + "nothing\n")
+        self.write("acceptance/b.md", self.OUT + "# record\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [
+            "acceptance/b.md: an archive record is not linked from superpowers/index.md or experiments/index.md",
+        ])
+
+    def test_a_plan_needs_no_index_entry_but_stays_out_of_search(self):
+        self.write("superpowers/index.md", self.OUT + "nothing\n")
+        self.write("superpowers/plans/p.md", "# plan\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [
+            "superpowers/plans/p.md: an archive page must start with front matter that sets search.exclude: true",
+        ])
+
+    def test_a_living_page_is_not_an_archive_page(self):
+        self.write("how-to/run.md", "# run\n")
+        self.write("development/index.md", "# dev\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [])
+
+
 class Main(unittest.TestCase):
     def test_reports_both_kinds_and_fails(self):
         with tempfile.TemporaryDirectory() as root:

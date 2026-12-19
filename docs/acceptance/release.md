@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Release acceptance: v0.1.0 and v0.1.1
 
 The first tagged release, `v0.1.0`, was cut with `just release v0.1.0` on

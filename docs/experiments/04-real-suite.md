@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 4. Real suite
 
 **Result: works.** `meristem`'s 128 unit tests pass under gVisor on smaug,

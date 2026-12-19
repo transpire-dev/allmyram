@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Plan 2 acceptance: jobs on a Mac mini
 
 These runs went from Gavin's laptop (a MacBook Pro, macOS) to his Mac mini (Apple silicon, 16 GB, macOS 27.2.1) over tailcat, on 2026-11-25.

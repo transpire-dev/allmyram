@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Job slices acceptance: smaug, onyx and the Mac image
 
 Each job now runs in its own transient systemd slice,

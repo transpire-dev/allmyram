@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 39. The Mac runner and macOS Local Network privacy
 
 **Result: it is Local Network privacy, as far as can be shown without changing the setting.** A

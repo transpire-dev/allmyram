@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 ## 35. A probe program that walks a job's discarded filesystem from inside
 
 **Result: works, and cheap enough to run on every poll.** `allmyram-probe`, a static Go program of
