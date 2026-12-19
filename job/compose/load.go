@@ -132,7 +132,11 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	// ignores is skipped, as the snapshot skips it. The one checked here is
 	// named to compose-go, so it looks for no other.
 	dotEnv := filepath.Join(filepath.Dir(res.Files[0]), ".env")
-	if fileExists(dotEnv) {
+	info, err := os.Stat(dotEnv)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return res, fmt.Errorf("compose: %w", err)
+	}
+	if err == nil && !info.IsDir() {
 		ignored, err := snapshot.Ignored(ctx, top, dotEnv)
 		if err != nil {
 			return res, fmt.Errorf("compose: %s: %w", dotEnv, err)

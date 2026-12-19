@@ -315,11 +315,17 @@ func Ignored(ctx context.Context, repoDir, path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	// check-ignore exits 0 for an ignored path and 1 for one that isn't;
-	// without --no-index it never counts a tracked file as ignored. It reads
-	// pathspec magic at the start of a path, such as ":(top)", and refuses
-	// --literal-pathspecs, so "./" keeps the name literal.
-	_, err = git(ctx, top, nil, nil, "check-ignore", "-q", "--", "./"+rel)
+	// A tracked file is in the snapshot whatever .gitignore says.
+	tracked, err := git(ctx, top, nil, nil, "--literal-pathspecs", "ls-files", "--", rel)
+	if err != nil || len(tracked) > 0 {
+		return false, err
+	}
+	// check-ignore exits 0 for an ignored path and 1 for one that isn't. It
+	// reads pathspec magic at the start of a path, such as ":(top)", and
+	// refuses --literal-pathspecs, so "./" keeps the name literal; without
+	// --no-index it would also take wildcards in the name as a pattern
+	// matching tracked files, and answer for them.
+	_, err = git(ctx, top, nil, nil, "check-ignore", "--no-index", "-q", "--", "./"+rel)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

@@ -1795,15 +1795,15 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			r.log.Warn("shut down while reconciling; the next start stops the runs left", "err", ctx.Err())
 			return nil
 		}
+		// A runner from before records kept environments; writing the
+		// record again leaves them out (see Record.Job).
+		if holdsEnvironment(rec.Job) {
+			if _, err := r.update(rec.RunID, func(*Record) bool { return true }); err != nil {
+				r.log.Error("rewrite a run record without its job's environments", "run_id", rec.RunID, "err", err)
+			}
+		}
 		if !active(rec.State) && !rec.TeardownPending {
 			r.removeStaged(rec.RunID)
-			// A runner from before records kept environments; writing the
-			// record again leaves them out (see Record.Job).
-			if holdsEnvironment(rec.Job) {
-				if _, err := r.update(rec.RunID, func(*Record) bool { return true }); err != nil {
-					r.log.Error("rewrite a run record without its job's environments", "run_id", rec.RunID, "err", err)
-				}
-			}
 			continue
 		}
 		e := &ending{runID: rec.RunID, podIP: rec.PodIP, o: outcomeRunnerRestarted, unstarted: jobNeverRan(rec), ctx: ctx}

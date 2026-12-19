@@ -347,6 +347,27 @@ func TestLaptopEnvironmentNotRead(t *testing.T) {
 	}
 }
 
+// A project .env that can't be looked at is an error, not taken for
+// absent: interpolation would quietly go on without it.
+func TestUnreadableDotEnvReported(t *testing.T) {
+	isolateEnv(t)
+	dir := newGitRepo(t)
+	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
+	locked := filepath.Join(dir, "locked")
+	writeFile(t, filepath.Join(locked, "vars"), "TAG=1\n")
+	if err := os.Symlink(filepath.Join(locked, "vars"), filepath.Join(dir, ".env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+	if err == nil || !strings.Contains(err.Error(), ".env") {
+		t.Errorf("err = %v, want the .env that can't be looked at reported", err)
+	}
+}
+
 // An env_file that git ignores is not in the snapshot, so reading it on the
 // laptop would send what the snapshot leaves out: Load refuses it, for a
 // service and for an include.

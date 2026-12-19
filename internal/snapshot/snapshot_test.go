@@ -466,13 +466,17 @@ func TestTopLevel(t *testing.T) {
 // Ignored answers for what Take leaves out: an untracked file .gitignore
 // excludes, and not a tracked one, whatever .gitignore says. A path is
 // placed as TreePath places it, so one reached through a symlink to the
-// tree counts. A name spelled like pathspec magic is that name alone.
+// tree counts. A name spelled like pathspec magic or holding wildcards is
+// that name alone: a tracked file the wildcards match changes nothing.
 func TestIgnored(t *testing.T) {
 	repo := newRepo(t)
 	ctx := context.Background()
 	writeFile(t, repo, ".gitignore", "*.secret\n:(top)*\n")
 	writeFile(t, repo, "a.secret", "x\n")
 	writeFile(t, repo, ":(top)untracked.txt", "x\n")
+	writeFile(t, repo, "b1.secret", "x\n")
+	writeFile(t, repo, "b[1].secret", "x\n")
+	runGit(t, repo, "add", "-f", "b1.secret")
 	writeFile(t, repo, "tracked.secret", "x\n")
 	writeFile(t, repo, "untracked.txt", "x\n")
 	runGit(t, repo, "add", "-f", "tracked.secret")
@@ -486,6 +490,8 @@ func TestIgnored(t *testing.T) {
 		filepath.Join(repo, "tracked.secret"):      false,
 		filepath.Join(repo, "untracked.txt"):       false,
 		filepath.Join(repo, ":(top)untracked.txt"): true,
+		filepath.Join(repo, "b[1].secret"):         true,
+		filepath.Join(repo, "b1.secret"):           false,
 		filepath.Join(repo, "committed.txt"):       false,
 	} {
 		if got, err := Ignored(ctx, repo, path); err != nil || got != want {
