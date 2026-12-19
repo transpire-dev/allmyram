@@ -53,7 +53,7 @@ what they know without it.
   runs `allmyram link-cli`, and reports an older `allmyram` earlier on the
   PATH with the command to remove it. Opened from Downloads, where macOS
   runs it from a temporary location, it asks to be moved to Applications
-  and does not start its `allmyram serve`. [How to install
+  and does not start the `allmyram` inside it. [How to install
   Hoard](docs/how-to/install-hoard.md) has the steps.
 
 ### Files back from a job
