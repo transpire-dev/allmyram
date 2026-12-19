@@ -56,6 +56,9 @@ func newRepo(t *testing.T) string {
 		t.Fatal(err)
 	}
 	runGit(t, repo, "init", "-q")
+	// git reads a global ignore file even unconfigured; the repo ignores
+	// only what its own .gitignore says.
+	runGit(t, repo, "config", "core.excludesFile", "/dev/null")
 	runGit(t, repo, "config", "user.name", "Test")
 	runGit(t, repo, "config", "user.email", "test@example.com")
 	writeFile(t, repo, "committed.txt", "committed\n")

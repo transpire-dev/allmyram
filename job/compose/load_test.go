@@ -305,16 +305,24 @@ func TestInterpolation(t *testing.T) {
 }
 
 // newGitRepo makes an empty git repo in a new directory and returns the
-// directory, as Load is given in production. git's global and system
-// config are left out, so the developer's own ignore rules can't change
-// what it ignores.
+// directory, as Load is given in production. It ignores only what its own
+// .gitignore says: git's global and system config are left out, and so is
+// the global ignore file git reads without being configured to. A
+// GIT_DIR or GIT_WORK_TREE the tests inherit, as from a git hook, is
+// unset, so the repo is the directory's own.
 func newGitRepo(t *testing.T) string {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"} {
+		t.Setenv(k, "") // restores the old value after the test
+		os.Unsetenv(k)
+	}
 	dir := t.TempDir()
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.excludesFile", "/dev/null"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
 	}
 	return dir
 }
