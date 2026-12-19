@@ -90,7 +90,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
 2. Put the job in `compose.allmyram.yaml` as a service named `job`, beside the project's Compose file, with the services it needs under `depends_on`. Services share the job's localhost: reach them by service name or `localhost`.
 3. `allmyram run --dry-run -- COMMAND` (no `--runner` needed) prints the job as JSON without sending it, and reports every Compose field allmyram refuses. Check the image, the command, that each service you need is listed, and that each pad is there. Fix refusals in `compose.allmyram.yaml` (reference.md), not in the project's own Compose file.
 4. Point **every directory a tool writes** at a pad: each tool's home, its download cache, the virtualenv, the build output. One missed directory re-downloads on every run. See the table in reference.md.
-5. Keep secrets out by hand. Values from an `env_file` or `${VAR}` in the Compose files are read on the laptop and sent with the job, and a tracked file is in the snapshot whatever `.gitignore` says. Do not point the job's services at a `.env` that holds credentials.
+5. Keep secrets out by hand. `${VAR}` and bare `environment:` entries never read your shell's environment, and a `.env` or `env_file` that git ignores is skipped or refused. But a tracked `.env` or `env_file` is read and sent with the job, and a tracked file is in the snapshot whatever `.gitignore` says, so do not track credentials. `--env K=V` sends exactly what you give it.
 6. Leave the proxy variables alone. Never unset `NO_PROXY` in a job; use `localhost` or `127.0.0.1`, not `[::1]`.
 
 ### Limits

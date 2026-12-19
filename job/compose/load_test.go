@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -273,15 +274,116 @@ func TestInterpolation(t *testing.T) {
 			t.Errorf("Image = %q, want busybox:from-dotenv", res.Job.Image)
 		}
 	})
-	t.Run("nil Env reads the process environment", func(t *testing.T) {
+	t.Run("nil Env doesn't read the process environment", func(t *testing.T) {
 		isolateEnv(t)
 		t.Setenv("TAG", "from-process")
 		res, err := Load(context.Background(), Options{Dir: top, RepoTop: top, Command: []string{"true"}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Job.Image != "busybox:from-process" {
-			t.Errorf("Image = %q, want busybox:from-process", res.Job.Image)
+		if res.Job.Image != "busybox:from-dotenv" {
+			t.Errorf("Image = %q, want busybox:from-dotenv", res.Job.Image)
+		}
+	})
+}
+
+// newGitRepo makes an empty git repo in a new directory and returns the
+// directory, as Load is given in production. git's global and system
+// config are left out, so the developer's own ignore rules can't change
+// what it ignores.
+func newGitRepo(t *testing.T) string {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	dir := t.TempDir()
+	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	return dir
+}
+
+// Nothing from the laptop reaches the job unless the snapshot carries it
+// or a flag sets it: the process environment is not read for interpolation
+// or for a variable listed without a value, and neither is a .env that git
+// ignores.
+func TestLaptopEnvironmentNotRead(t *testing.T) {
+	isolateEnv(t)
+	t.Setenv("LAPTOP_SECRET", "from-process")
+	dir := newGitRepo(t)
+	writeFile(t, filepath.Join(dir, ".gitignore"), ".env\n")
+	writeFile(t, filepath.Join(dir, "compose.yaml"), `services:
+  job:
+    image: busybox:${TAG:-default}
+    environment:
+      - LAPTOP_SECRET
+      - DOTENV_SECRET
+      - INTERPOLATED=${LAPTOP_SECRET}-${DOTENV_SECRET}
+`)
+	writeFile(t, filepath.Join(dir, ".env"), "TAG=from-dotenv\nDOTENV_SECRET=from-dotenv\n")
+	res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if res.Job.Image != "busybox:default" {
+		t.Errorf("Image = %q, want busybox:default", res.Job.Image)
+	}
+	want := map[string]string{"INTERPOLATED": "-"}
+	if !reflect.DeepEqual(res.Job.Env, want) {
+		t.Errorf("Env = %v, want %v", res.Job.Env, want)
+	}
+	if !slices.ContainsFunc(res.Warnings, func(w string) bool { return strings.Contains(w, ".env") && strings.Contains(w, "ignore") }) {
+		t.Errorf("Warnings = %q, want one saying the ignored .env was not read", res.Warnings)
+	}
+}
+
+// An env_file that git ignores is not in the snapshot, so reading it on the
+// laptop would send what the snapshot leaves out: Load refuses it, for a
+// service and for an include.
+func TestIgnoredEnvFileRefused(t *testing.T) {
+	for name, files := range map[string]map[string]string{
+		"service env_file": {
+			"compose.yaml": "services: {job: {image: a:1, env_file: [vars.secret.env]}}\n",
+		},
+		"include env_file": {
+			"compose.yaml": "include: [{path: inc.yaml, env_file: vars.secret.env}]\nservices: {job: {image: a:1}}\n",
+			"inc.yaml":     "services: {extra: {image: extra:1}}\n",
+		},
+		"include .env": {
+			"compose.yaml": "include: [sub/inc.yaml]\nservices: {job: {image: a:1}}\n",
+			"sub/inc.yaml": "services: {extra: {image: extra:1}}\n",
+			"sub/.env":     "SECRET=from-dotenv\n",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateEnv(t)
+			dir := newGitRepo(t)
+			writeFile(t, filepath.Join(dir, ".gitignore"), ".env\n*.secret.env\n")
+			writeFile(t, filepath.Join(dir, "vars.secret.env"), "SECRET=from-env-file\n")
+			for f, content := range files {
+				writeFile(t, filepath.Join(dir, f), content)
+			}
+			_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			if err == nil || !strings.Contains(err.Error(), "ignored by git") {
+				t.Errorf("err = %v, want the env file refused as ignored by git", err)
+			}
+		})
+	}
+	t.Run("tracked despite .gitignore", func(t *testing.T) {
+		// A tracked file is in the snapshot whatever .gitignore says.
+		isolateEnv(t)
+		dir := newGitRepo(t)
+		writeFile(t, filepath.Join(dir, ".gitignore"), "*.secret.env\n")
+		writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1, env_file: [vars.secret.env]}}\n")
+		writeFile(t, filepath.Join(dir, "vars.secret.env"), "SECRET=tracked\n")
+		if out, err := exec.Command("git", "-C", dir, "add", "-f", "vars.secret.env").CombinedOutput(); err != nil {
+			t.Fatalf("git add: %v\n%s", err, out)
+		}
+		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if res.Job.Env["SECRET"] != "tracked" {
+			t.Errorf("Env = %v, want SECRET=tracked", res.Job.Env)
 		}
 	})
 }
@@ -534,7 +636,7 @@ func TestSymlinkedFilesOutsideRepo(t *testing.T) {
 // /var) keeps its optional env_files that don't exist: nothing of theirs is
 // sent, so they are not outside the repository.
 func TestMissingOptionalEnvFileInSymlinkedCheckout(t *testing.T) {
-	real := t.TempDir()
+	real := newGitRepo(t)
 	link := filepath.Join(t.TempDir(), "checkout")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
@@ -644,7 +746,7 @@ func TestReferencedFilesOutsideRepo(t *testing.T) {
 func TestComposeFileInDotEnvIgnored(t *testing.T) {
 	// nerdctl reads COMPOSE_FILE before it loads .env, so a COMPOSE_FILE
 	// set only in .env doesn't change which files are read.
-	dir := t.TempDir()
+	dir := newGitRepo(t)
 	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
 	writeFile(t, filepath.Join(dir, "custom.yaml"), "services: {job: {image: custom:1}}\n")
 	writeFile(t, filepath.Join(dir, ".env"), "COMPOSE_FILE=custom.yaml\n")
@@ -718,7 +820,7 @@ func TestImplicitDotEnvOutsideRepo(t *testing.T) {
 	}
 	t.Run("include with env_file", func(t *testing.T) {
 		// An include that names its env_file doesn't read its .env.
-		dir := t.TempDir()
+		dir := newGitRepo(t)
 		writeFile(t, filepath.Join(dir, "compose.yaml"), "include: [{path: sub/inc.yaml, env_file: sub/inc.env}]\nservices: {job: {image: a:1}}\n")
 		writeFile(t, filepath.Join(dir, "sub", "inc.yaml"), "services: {extra: {image: extra:1}}\n")
 		writeFile(t, filepath.Join(dir, "sub", "inc.env"), "X=1\n")

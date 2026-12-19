@@ -119,6 +119,12 @@ allmyram does with every field.
 - If your Compose files are named or placed differently, add
   `--compose-file FILE` for each, in order. `COMPOSE_FILE` in your
   environment works too; in `.env` it doesn't, as in nerdctl.
+- If a `${VAR}` in your Compose files needs a value, set it in a tracked
+  `.env` or write it into `compose.allmyram.yaml`: allmyram doesn't read
+  your shell's environment or a `.env` that git ignores (see
+  [Compose files](../reference/compose.md#which-files)). If the job's
+  container needs a variable from your shell, pass it with
+  `--env NAME=value`.
 - If the job's service has another name, add `--service NAME`.
 - If you want a cache volume kept between jobs, make it a pad on the
   top-level volume and mount it on the `job` service (see

@@ -32,11 +32,23 @@ Discovery that finds files only above the repo's top level finds none.
   project's, and an `include`'s that names no `env_file`). A reference
   among those that uses `${VAR}` is refused, since allmyram can't tell
   where it leads.
-- Interpolation reads the laptop's environment, then the project's `.env`
-  for what the environment lacks. The selected services' `env_file`
-  contents are read on the laptop; the other services' are not read at
-  all, so a missing one breaks nothing. The values become part of the job
-  and travel in its request.
+- Interpolation reads nothing from the laptop's environment, unlike
+  nerdctl: it would send the laptop's secrets with the job. Only
+  `COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` are read from it, to choose
+  the files. A `${VAR}` that no `.env` sets is empty, or takes its
+  `${VAR:-default}`, and a variable `environment` lists without a value
+  stays unset. To give the job a value from the laptop, pass it with
+  `--env`.
+- The project's `.env` fills in interpolation, as in nerdctl, unless git
+  ignores it: an ignored `.env` is not in the snapshot, so allmyram skips
+  it and says so on stderr.
+- An `env_file`, an `include`'s `env_file`, or the `.env` an `include`
+  reads without being named, that git ignores is refused, for the same
+  reason. A tracked file is in the snapshot whatever `.gitignore` says, and
+  is read.
+- The selected services' `env_file` contents are read on the laptop; the
+  other services' are not read at all, so a missing one breaks nothing.
+  The values become part of the job and travel in its request.
 - `label_file` is never read: labels are ignored.
 - Every profile is enabled: which services run follows `depends_on`
   alone.
@@ -127,7 +139,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `command` | a service's: replaces the image's default command. The job service's is replaced by the command after `--`. Refused: a service's `command: []` without an `entrypoint`, since the container would run the image's default command instead |
 | `entrypoint` | replaces the image's entrypoint and drops its default command; `[]` or `""` runs `command` itself (see [The command](#the-command)) |
 | `environment` | the container's environment. A variable listed without a value that interpolation can't fill stays unset, as in Compose. `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY`, in any case, are refused: the warden sets them. So is `ALLMYRAM_ARTIFACTS`, which the runner sets in the job's own container, naming the directory whose files come back to the laptop when the run ends (see [Artifacts](../explanation/how-allmyram-runs.md#artifacts)) |
-| `env_file` | read on the laptop into the container's environment; each file must be inside the repo |
+| `env_file` | read on the laptop into the container's environment; each file must be inside the repo, and not ignored by git |
 | `working_dir` | the container's working directory. The job service's must be `/workspace` (the repo) or under it, unless `--workdir` replaces it |
 | `healthcheck` | the service's readiness check; see [Healthchecks](#healthchecks) |
 | `depends_on` | which services join the job, and when each container starts; see [Waiting for services](#waiting-for-services) |

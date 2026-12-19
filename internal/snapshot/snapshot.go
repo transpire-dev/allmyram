@@ -299,6 +299,35 @@ func TopLevel(ctx context.Context, dir string) (string, error) {
 	return strings.TrimSuffix(string(out), "\n"), err
 }
 
+// Ignored reports whether Take leaves path out of the snapshot of the
+// working tree repoDir is in because .gitignore excludes it: it is
+// untracked and ignored. path is placed as TreePath places it; one outside
+// the tree is an error.
+func Ignored(ctx context.Context, repoDir, path string) (bool, error) {
+	rel, err := TreePath(ctx, repoDir, path)
+	if err == nil && rel == "" {
+		err = fmt.Errorf("%s is outside the working tree", path)
+	}
+	if err != nil {
+		return false, err
+	}
+	top, err := TopLevel(ctx, repoDir)
+	if err != nil {
+		return false, err
+	}
+	// check-ignore exits 0 for an ignored path and 1 for one that isn't;
+	// without --no-index it never counts a tracked file as ignored.
+	_, err = git(ctx, top, nil, nil, "check-ignore", "-q", "--", rel)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.As(err, &exit) && exit.ExitCode() == 1:
+		return false, nil
+	}
+	return false, err
+}
+
 // OriginURL returns remote.origin.url without the parts that can hold
 // secrets, or "" when the repo has no origin. A URL loses its user,
 // password, query and fragment. A remote helper's address

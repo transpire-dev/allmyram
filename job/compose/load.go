@@ -5,7 +5,9 @@
 // service, run with the caller's command, plus every service it depends on,
 // as `docker compose run SERVICE CMD` does. It loads the files with
 // compose-go, the library and version nerdctl compose uses, so discovery,
-// override merging, profiles and interpolation match nerdctl.
+// override merging, profiles and interpolation match nerdctl, except that
+// nothing on the laptop the snapshot leaves out is read: not the process
+// environment, and not a .env or env_file that git ignores.
 package compose
 
 import (
@@ -27,6 +29,7 @@ import (
 	"github.com/compose-spec/compose-go/v2/types"
 	"github.com/sirupsen/logrus"
 
+	"allmyram.org/internal/snapshot"
 	"allmyram.org/job"
 )
 
@@ -39,12 +42,17 @@ var allmyramFileNames = []string{"compose.allmyram.yaml", "compose.allmyram.yml"
 
 // Options says where to find the Compose files and which service to run.
 type Options struct {
-	Dir, RepoTop string            // discovery starts at Dir and stops at RepoTop
-	Files        []string          // replaces discovery when set; relative paths are from Dir
-	Service      string            // "" means "job"
-	Command      []string          // replaces the job service's command
-	WorkingDir   *string           // replaces the job service's working_dir: clean, relative to RepoTop, "" for the top; nil keeps Compose's
-	Env          map[string]string // interpolation; nil means the process environment
+	Dir, RepoTop string   // discovery starts at Dir and stops at RepoTop
+	Files        []string // replaces discovery when set; relative paths are from Dir
+	Service      string   // "" means "job"
+	Command      []string // replaces the job service's command
+	WorkingDir   *string  // replaces the job service's working_dir: clean, relative to RepoTop, "" for the top; nil keeps Compose's
+	// Env is the interpolation environment, which the project's .env fills
+	// in. nil means an empty one, but for COMPOSE_FILE and
+	// COMPOSE_PATH_SEPARATOR, which choose the files and come from the
+	// process environment. The rest of the process environment is never
+	// read: it is the laptop's, and holds its secrets.
+	Env map[string]string
 }
 
 // Result is the job Load built, the service it came from, the Compose files
@@ -117,10 +125,24 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		return res, err
 	}
 
-	if err := checkReferences(res.Files, opts.RepoTop, top); err != nil {
+	if err := checkReferences(ctx, res.Files, opts.RepoTop, top); err != nil {
 		return res, err
 	}
-	project, err := loadProject(ctx, res.Files, opts.Env)
+	// compose-go reads the .env beside the first file unasked; one git
+	// ignores is skipped, as the snapshot skips it.
+	dotEnv := filepath.Join(filepath.Dir(res.Files[0]), ".env")
+	readDotEnv := true
+	if fileExists(dotEnv) {
+		ignored, err := snapshot.Ignored(ctx, top, dotEnv)
+		if err != nil {
+			return res, fmt.Errorf("compose: %s: %w", dotEnv, err)
+		}
+		if ignored {
+			readDotEnv = false
+			res.Warnings = append(res.Warnings, dotEnv+" is ignored by git, so allmyram does not read it")
+		}
+	}
+	project, err := loadProject(ctx, res.Files, opts.Env, readDotEnv)
 	if err != nil {
 		return res, err
 	}
@@ -144,7 +166,11 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	}
 	var problems []Problem
 	for _, svc := range services {
-		problems = append(problems, checkEnvFiles(svc, top)...)
+		found, err := checkEnvFiles(ctx, svc, top)
+		if err != nil {
+			return res, err
+		}
+		problems = append(problems, found...)
 	}
 	if len(problems) == 0 {
 		if project, err = project.WithServicesEnvironmentResolved(false); err != nil {
@@ -233,7 +259,7 @@ func composeFiles(opts Options, top string) ([]string, error) {
 	// looking at file names.
 	po, err := cli.NewProjectOptions(nil,
 		cli.WithWorkingDirectory(opts.Dir),
-		envOption(opts.Env),
+		envOption(discoveryEnv(opts.Env)),
 		cli.WithConfigFileEnv,
 		cli.WithDefaultConfigPath,
 	)
@@ -277,12 +303,24 @@ func checkInside(files []string, repoTop, top string) error {
 	return nil
 }
 
-// envOption gives compose-go env as its environment, or the process
-// environment when env is nil.
-func envOption(env map[string]string) cli.ProjectOptionsFn {
-	if env == nil {
-		return cli.WithOsEnv
+// discoveryEnv is the environment that chooses the Compose files: env, or
+// when that is nil the variables that choose them in the process
+// environment.
+func discoveryEnv(env map[string]string) map[string]string {
+	if env != nil {
+		return env
 	}
+	env = map[string]string{}
+	for _, k := range []string{consts.ComposeFilePath, consts.ComposePathSeparator} {
+		if v, ok := os.LookupEnv(k); ok {
+			env[k] = v
+		}
+	}
+	return env
+}
+
+// envOption gives compose-go env as its environment; nil is an empty one.
+func envOption(env map[string]string) cli.ProjectOptionsFn {
 	pairs := make([]string, 0, len(env))
 	for k, v := range env {
 		pairs = append(pairs, k+"="+v)
@@ -292,19 +330,21 @@ func envOption(env map[string]string) cli.ProjectOptionsFn {
 
 // loadProject loads files as nerdctl compose does, with every profile
 // enabled so that selection follows only depends_on. env is the
-// interpolation environment; nil means the process environment. The
+// interpolation environment; nil means an empty one. With readDotEnv, the
 // project's .env fills in what env lacks. Services' environments are left
 // unresolved, for Load to resolve only those it selects, and label_file is
 // never read: allmyram ignores labels.
-func loadProject(ctx context.Context, files []string, env map[string]string) (*types.Project, error) {
-	po, err := cli.NewProjectOptions(files,
-		envOption(env),
-		cli.WithEnvFiles(),
-		cli.WithDotEnv,
+func loadProject(ctx context.Context, files []string, env map[string]string, readDotEnv bool) (*types.Project, error) {
+	opts := []cli.ProjectOptionsFn{envOption(env)}
+	if readDotEnv {
+		opts = append(opts, cli.WithEnvFiles(), cli.WithDotEnv)
+	}
+	opts = append(opts,
 		cli.WithProfiles([]string{"*"}),
 		cli.WithoutEnvironmentResolution,
 		cli.WithoutLabelsResolution,
 	)
+	po, err := cli.NewProjectOptions(files, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("compose: %w", err)
 	}
@@ -323,12 +363,13 @@ func loadProject(ctx context.Context, files []string, env map[string]string) (*t
 // name. compose-go returns it only as text wrapping errdefs.ErrInvalid.
 var noImage = regexp.MustCompile(`^service ("(?:[^"\\]|\\.)*") has neither an image nor a build context specified`)
 
-// checkEnvFiles refuses env_file entries outside the repo: their contents
-// would be sent with the job. It runs before compose-go reads them. An
-// env_file that doesn't exist sends nothing (compose-go refuses it when it
-// resolves the environment, unless it is optional), so it is skipped:
-// resolvePath could not resolve its symlinks to compare with top.
-func checkEnvFiles(svc types.ServiceConfig, top string) []Problem {
+// checkEnvFiles refuses env_file entries outside the repo or ignored by
+// git: their contents would be sent with the job, though the snapshot
+// leaves them out. It runs before compose-go reads them. An env_file that
+// doesn't exist sends nothing (compose-go refuses it when it resolves the
+// environment, unless it is optional), so it is skipped: resolvePath could
+// not resolve its symlinks to compare with top.
+func checkEnvFiles(ctx context.Context, svc types.ServiceConfig, top string) ([]Problem, error) {
 	var problems []Problem
 	for _, f := range svc.EnvFiles {
 		if _, err := os.Stat(f.Path); errors.Is(err, fs.ErrNotExist) {
@@ -337,9 +378,18 @@ func checkEnvFiles(svc types.ServiceConfig, top string) []Problem {
 		if !inside(top, resolvePath(f.Path)) {
 			problems = append(problems, Problem{Service: svc.Name, Field: "env_file",
 				Reason: f.Path + " is outside the repository"})
+			continue
+		}
+		ignored, err := snapshot.Ignored(ctx, top, f.Path)
+		if err != nil {
+			return nil, fmt.Errorf("compose: service %s: env_file %s: %w", svc.Name, f.Path, err)
+		}
+		if ignored {
+			problems = append(problems, Problem{Service: svc.Name, Field: "env_file",
+				Reason: f.Path + " is ignored by git, so it is not in the snapshot and allmyram won't send its values"})
 		}
 	}
-	return problems
+	return problems, nil
 }
 
 // resolvePath returns p absolute, with symlinks resolved when it exists, so
