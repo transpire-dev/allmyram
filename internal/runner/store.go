@@ -256,28 +256,34 @@ func (s *Store) Create(r Record) error {
 
 // IndexKeys indexes keyed records that a lookup would not find: those a
 // runner from before the index, or one rolled back to such a release,
-// recorded. An entry is kept while its run's record exists, readable or
-// not; one that names no record, or can't be read, is replaced. Reconcile
-// calls it with every record it can read, before the runner takes submits.
-// A record that can't be read gets no entry (ListAll logs it), so a
-// repeated submit of that run starts a new one; the other choice is
-// refusing every keyed submit until the owner repairs it.
+// recorded. An entry is replaced only when the record it names is missing
+// or the entry itself is damaged; any other doubt keeps it, and lookups of
+// that key refuse until the owner repairs it. Reconcile calls it with every
+// record it can read, before the runner takes submits. A record that can't
+// be read gets no entry (ListAll logs it), so a repeated submit of that run
+// starts a new one; the other choice is refusing every keyed submit until
+// the owner repairs it. One entry it can't write does not stop the rest.
 func (s *Store) IndexKeys(recs []Record) error {
+	var errs []error
 	for _, r := range recs {
 		if r.IdempotencyKey == "" {
 			continue
 		}
 		_, found, err := s.findIndexed(r.ClientKeyID, r.IdempotencyKey)
-		var unreadable *UnreadableRecordsError
-		if found || errors.As(err, &unreadable) {
+		if found || (err != nil && !errors.Is(err, errIndexEntryDamaged)) {
 			continue
 		}
 		if err := s.writeIndexEntry(r); err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("run %s: %w", r.RunID, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
+
+// errIndexEntryDamaged is in the error a lookup returns for an index entry
+// that is there but names no run: it doesn't parse, or its run ID is not
+// one.
+var errIndexEntryDamaged = errors.New("idempotency index entry is damaged")
 
 // FindByIdempotencyKey returns the run that the client with clientKeyID
 // submitted with key, if any. It reads the key's index entry and the one
@@ -308,7 +314,10 @@ func (s *Store) findIndexed(clientKeyID, key string) (Record, bool, error) {
 	}
 	var e idempotencyEntry
 	if err := json.Unmarshal(b, &e); err != nil {
-		return Record{}, false, fmt.Errorf("idempotency index entry %s is damaged: %w", path, err)
+		return Record{}, false, fmt.Errorf("%s: %w: %w", path, errIndexEntryDamaged, err)
+	}
+	if err := checkRunID(e.RunID); err != nil {
+		return Record{}, false, fmt.Errorf("%s: %w: %w", path, errIndexEntryDamaged, err)
 	}
 	r, err := s.Get(e.RunID)
 	switch {

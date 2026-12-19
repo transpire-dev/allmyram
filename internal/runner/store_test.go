@@ -279,6 +279,46 @@ func TestStoreIndexKeysReplacesADanglingEntry(t *testing.T) {
 	}
 }
 
+// IndexKeys replaces a damaged entry, keeps one it can't read or whose
+// record is damaged (lookups of that key refuse), and indexes the rest.
+func TestStoreIndexKeysWithDamagedEntries(t *testing.T) {
+	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
+	if err := s.Create(sampleRecord("r-00000000000000bd", "damaged-record")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.Dir, "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s.indexPath("", "directory"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.indexPath("", "damaged-entry"), []byte("{half"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var recs []Record
+	for _, r := range []Record{sampleRecord("a", "directory"), sampleRecord("b", "damaged-entry"), sampleRecord("c", "damaged-record"), sampleRecord("d", "new")} {
+		if err := s.Put(r); err != nil {
+			t.Fatal(err)
+		}
+		recs = append(recs, r)
+	}
+	if err := s.IndexKeys(recs); err != nil {
+		t.Fatalf("IndexKeys: %v", err)
+	}
+	for key, want := range map[string]string{"damaged-entry": "b", "new": "d"} {
+		if rec, ok, err := s.FindByIdempotencyKey("", key); err != nil || !ok || rec.RunID != want {
+			t.Errorf("key %s: %q %v %v, want run %q", key, rec.RunID, ok, err, want)
+		}
+	}
+	var unreadable *UnreadableRecordsError
+	if _, _, err := s.FindByIdempotencyKey("", "damaged-record"); !errors.As(err, &unreadable) {
+		t.Errorf("key damaged-record: %v, want the entry kept and the lookup refused", err)
+	}
+	if _, _, err := s.FindByIdempotencyKey("", "directory"); err == nil {
+		t.Error("key directory: the lookup did not refuse")
+	}
+}
+
 // Runners before v0.1.4 recorded no client key, so a retry that now comes
 // with one still finds the run they started; a run of its own client wins.
 func TestStoreFindsARunRecordedWithoutAClientKey(t *testing.T) {
