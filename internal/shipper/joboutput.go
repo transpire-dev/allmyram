@@ -101,6 +101,8 @@ func (s *Shipper) startFollower(ctx context.Context, runID, logPath string, acti
 	s.following[runID] = true
 	ctx, cancel := context.WithCancel(ctx)
 	s.cancels[runID] = cancel
+	done := make(chan struct{})
+	s.done[runID] = done
 	generation := s.generation
 	p, ok := s.positions[runID]
 	if !ok || p.LogPath != logPath || p.From == nil {
@@ -119,9 +121,32 @@ func (s *Shipper) startFollower(ctx context.Context, runID, logPath string, acti
 
 	go func() {
 		defer s.followers.Done()
+		defer close(done)
 		defer cancel()
 		s.follow(ctx, generation, runID, logPath, from, active)
 	}()
+}
+
+// Forget stops following runID's job output and forgets its read position,
+// returning once its follower has let go of the log: the runner is about
+// to delete the log, and a file held open keeps its space. Output not yet
+// sent is not sent.
+func (s *Shipper) Forget(runID string) {
+	s.load()
+	s.mu.Lock()
+	cancel, done := s.cancels[runID], s.done[runID]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+	s.mu.Lock()
+	_, had := s.positions[runID]
+	delete(s.positions, runID)
+	delete(s.saved, runID)
+	s.dirty = s.dirty || had
+	s.mu.Unlock()
+	s.save()
 }
 
 // errReset stops a follower whose run a Reset has forgotten.
@@ -140,6 +165,7 @@ func (s *Shipper) Reset() error {
 		cancel()
 	}
 	s.cancels = map[string]context.CancelFunc{}
+	s.done = map[string]chan struct{}{}
 	s.positions = map[string]position{}
 	s.following = map[string]bool{}
 	s.saved = map[string]string{}
@@ -228,6 +254,7 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 	forgotten := s.generation != generation
 	if !forgotten {
 		delete(s.cancels, runID)
+		delete(s.done, runID)
 	}
 	s.mu.Unlock()
 	if forgotten {
@@ -283,6 +310,7 @@ func (s *Shipper) load() {
 	s.loadOnce.Do(func() {
 		s.following = map[string]bool{}
 		s.cancels = map[string]context.CancelFunc{}
+		s.done = map[string]chan struct{}{}
 		data, err := os.ReadFile(s.PositionsFile)
 		if err == nil {
 			err = json.Unmarshal(data, &s.positions)

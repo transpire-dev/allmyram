@@ -174,6 +174,7 @@ func (t *runnerTelemetry) install(p pipeline) {
 func (t *runnerTelemetry) start() {
 	t.r.OnRunEnd(t.runEnded)
 	t.r.OnLogPath(t.followRun)
+	t.r.OnLogsRemoving(t.forgetRun)
 	t.mu.Lock()
 	if t.buffer == nil {
 		t.mu.Unlock()
@@ -386,6 +387,16 @@ func (t *runnerTelemetry) followRun(runID, logPath string) {
 	defer t.mu.RUnlock()
 	if !t.sink.IsZero() {
 		t.shipper.FollowRun(t.ctx, runID, logPath, func() bool { return t.r.Active(runID) })
+	}
+}
+
+// forgetRun stops shipping a run's job output, letting go of its log, before
+// the runner deletes the log for disk space.
+func (t *runnerTelemetry) forgetRun(runID string) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.shipper != nil {
+		t.shipper.Forget(runID)
 	}
 }
 
