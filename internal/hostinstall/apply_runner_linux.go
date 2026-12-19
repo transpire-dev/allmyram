@@ -94,8 +94,8 @@ type unitFiles struct {
 // starts. The binaries in /usr/local/bin count as files: install rewrites one
 // only when its content changes.
 var runnerUnits = []unitFiles{
-	{"allmyram-containerd", []string{unitDir + "allmyram-containerd.service", unitDir + "allmyram.slice",
-		containerdTOML, etcDir + "/containerd/runsc.toml", etcDir + "/cni/05-allmyram-egress.conflist"}},
+	{"allmyram-containerd", []string{unitDir + "allmyram-containerd.service", hostrender.ContainerdProxyDropIn,
+		unitDir + "allmyram.slice", containerdTOML, etcDir + "/containerd/runsc.toml", etcDir + "/cni/05-allmyram-egress.conflist"}},
 	{"allmyram-egress", []string{unitDir + "allmyram-egress.service", etcDir + "/egress.nft"}},
 	{"allmyram-warden", []string{unitDir + "allmyram-warden.service", unitDir + "allmyram.slice",
 		unitDir + "allmyram-jobs.slice", polkitRule, etcDir + "/warden.json", installedWarden,
@@ -161,13 +161,12 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 		return fail(err)
 	}
 	// systemd-tmpfiles reads /etc/tmpfiles.d, which a host may not have made.
-	// The data directory's drop-ins go in directories of their own.
-	for _, dir := range []string{filepath.Dir(tmpfilesRule), filepath.Dir(hostrender.WardenDataDirDropIn), filepath.Dir(hostrender.RunnerDataDirDropIn)} {
-		if dir != filepath.Dir(tmpfilesRule) && p.DataDir == libDir {
-			continue
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fail(err)
+	// The drop-ins go in directories of their own.
+	for _, f := range files {
+		if dir := filepath.Dir(f.Path); f.Path == tmpfilesRule || strings.HasSuffix(dir, ".service.d") {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fail(err)
+			}
 		}
 	}
 	if err := writeAndLabel(files, f.SELinuxPresent, stdout); err != nil {

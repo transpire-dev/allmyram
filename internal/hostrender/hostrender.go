@@ -20,6 +20,7 @@ import (
 	"text/template"
 
 	"allmyram.org/deploy"
+	"allmyram.org/internal/warden"
 )
 
 // ContainerdSocket is the CRI socket of allmyram's own containerd, which
@@ -36,6 +37,10 @@ const (
 	WardenDataDirDropIn = "/etc/systemd/system/allmyram-warden.service.d/50-data-dir.conf"
 	RunnerDataDirDropIn = "/etc/systemd/system/allmyram-runner.service.d/50-data-dir.conf"
 )
+
+// ContainerdProxyDropIn makes a runner host's containerd pull images through
+// the egress proxy.
+const ContainerdProxyDropIn = "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf"
 
 // RunnerPATH is the runner unit's PATH: systemd's fixed PATH for system
 // services (systemd.exec(5), $PATH), set in the unit so that allmyram-warden
@@ -104,6 +109,7 @@ type values struct {
 	CRISocket      string
 	RegistriesJSON string // the JSON list, or "" for none given
 	RunnerPATH     string
+	ProxyURL       string // the egress proxy containerd pulls through
 }
 
 // spec is one output file and the template it comes from.
@@ -143,7 +149,8 @@ func Runner(v RunnerValues) ([]File, error) {
 	in := values{
 		BinDir: v.BinDir, WardenGID: v.WardenGID, RunnerUID: v.RunnerUID, RunnerGID: v.RunnerGID,
 		Name: v.Name, CRISocket: ContainerdSocket, RunnerPATH: RunnerPATH,
-		DataDir: cmp.Or(v.DataDir, DefaultDataDir),
+		DataDir:  cmp.Or(v.DataDir, DefaultDataDir),
+		ProxyURL: warden.ProxyURL,
 	}
 	if v.DataFreeFloorBytes > 0 {
 		in.FloorLine = fmt.Sprintf("  \"data_free_floor_bytes\": %d,\n", v.DataFreeFloorBytes)
@@ -172,6 +179,7 @@ func Runner(v RunnerValues) ([]File, error) {
 		{units + "allmyram.slice", "allmyram.slice", 0o644, ""},
 		{units + "allmyram-jobs.slice", "allmyram-jobs.slice", 0o644, ""},
 		{units + "allmyram-containerd.service", "allmyram-containerd.service", 0o644, ""},
+		{ContainerdProxyDropIn, "allmyram-containerd-egress-proxy.conf", 0o644, ""},
 		{units + "allmyram-egress.service", "allmyram-egress.service", 0o644, ""},
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-runner.service", "allmyram-runner.service", 0o644, ""},
@@ -196,6 +204,11 @@ func Sink(v SinkValues) ([]File, error) {
 
 // MacImage returns the files the Mac VM image carries, with paths relative to
 // the image's root.
+//
+// Its containerd does not pull through the egress proxy yet: that adds a
+// rendered file, and so needs a new VM image built and pinned
+// (internal/vmimage). With that rebuild, add ContainerdProxyDropIn's template
+// here and set ProxyURL, as Runner does.
 func MacImage(v ImageValues) ([]File, error) {
 	const units = "usr/lib/systemd/system/"
 	return render([]spec{
