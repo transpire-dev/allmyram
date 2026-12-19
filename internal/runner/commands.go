@@ -446,6 +446,9 @@ func (r *Runner) cmdAttach(ctx context.Context, s sshsrv.Session) error {
 		}
 	}
 
+	if !rec.LogsRemoved.IsZero() {
+		return fmt.Errorf("run %s's output was deleted from this runner to free disk space", runID)
+	}
 	if rec.LogPath != "" {
 		enc := json.NewEncoder(s.Stdout())
 		follow := func() bool {

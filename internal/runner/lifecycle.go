@@ -772,20 +772,22 @@ func (r *Runner) diskLow() (low bool, free, floor uint64) {
 }
 
 // relieveFloor reads the data filesystem and, when it is under its floor,
-// deletes unfetched artifacts and reads it again. Its answer is always the
-// last reading, taken after any freeing, its own or another caller's, so a
-// run is refused or stopped only for a shortfall that freeing did not
-// mend.
+// deletes unfetched artifacts, then finished runs' logs if that was not
+// enough, and reads it again. Its answer is always the last reading, taken
+// after any freeing, its own or another caller's, so a run is refused or
+// stopped only for a shortfall that freeing did not mend.
 func (r *Runner) relieveFloor() (low bool, free, floor uint64) {
 	if low, free, floor = r.diskLow(); !low {
 		return low, free, floor
 	}
 	r.freeArtifactsForFloor()
+	r.freeLogsForFloor()
 	return r.diskLow()
 }
 
 // checkDiskFloor refuses a new run while the data filesystem is under its
-// floor, once deleting unfetched artifacts has not lifted it above.
+// floor, once deleting unfetched artifacts and finished runs' logs has not
+// lifted it above.
 func (r *Runner) checkDiskFloor() error {
 	if low, free, floor := r.relieveFloor(); low {
 		return diskNearlyFullError(free, floor)
