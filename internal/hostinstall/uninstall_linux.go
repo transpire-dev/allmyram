@@ -37,6 +37,10 @@ var runnerUnitFiles = []string{
 	"allmyram-egress.service", "allmyram.slice", "allmyram-jobs.slice",
 }
 
+// runnerDropIns are the unit drop-ins install may have written for the
+// runner.
+var runnerDropIns = []string{hostrender.ContainerdProxyDropIn, hostrender.WardenDataDirDropIn, hostrender.RunnerDataDirDropIn}
+
 // runnerRootFiles are the files outside /etc/allmyram and the unit directory
 // that install wrote for the runner.
 var runnerRootFiles = []string{polkitRule, tmpfilesRule}
@@ -145,9 +149,9 @@ func uninstallRunner(stdout io.Writer, dataDir string) error {
 	if err := stopUnits(stdout, "allmyram-jobs.slice", "allmyram.slice"); err != nil {
 		return err
 	}
-	// The data directory's drop-ins go before systemd reloads, so it forgets
-	// them with the units.
-	for _, f := range []string{hostrender.WardenDataDirDropIn, hostrender.RunnerDataDirDropIn} {
+	// The drop-ins go before systemd reloads, so it forgets them with the
+	// units.
+	for _, f := range runnerDropIns {
 		if err := removeFile(f, stdout); err != nil {
 			return err
 		}

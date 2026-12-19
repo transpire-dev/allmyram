@@ -101,6 +101,10 @@ differs from a Linux runner:
   them on its canary port. The proxy does not refuse the
   Mac's LAN neighbours on a globally routable IPv6 prefix by rule; whether
   the VM can route to them at all has not been checked.
+  The VM's containerd does not pull through
+  it: it fetches images, and the redirects registries answer with,
+  directly. The image has no copy of the Linux runner's proxy drop-in for
+  containerd.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
@@ -171,7 +175,7 @@ allmyram install: git 2.39.5 at /usr/bin/git is too old. The runner needs git 2.
 | `--limactl PATH` | absolute path of limactl, Lima 2.3 or later |
 | `--name NAME` | runner name; default the short host name, lowercased |
 | `--host-key FILE` | use this host key and `FILE.pub`; a new key needs a new join |
-| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
+| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden; read as [on Linux](linux-runner.md#allmyram-warden-install) |
 
 `--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns.
 `install` first checks the [host tools](#host-tools), then waits up

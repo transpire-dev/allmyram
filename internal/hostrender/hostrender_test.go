@@ -148,6 +148,7 @@ func TestRunnerMatchesGolden(t *testing.T) {
 		"/etc/allmyram/warden.json",
 		"/etc/polkit-1/rules.d/50-allmyram.rules",
 		"/etc/systemd/system/allmyram-containerd.service",
+		"/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf",
 		"/etc/systemd/system/allmyram-egress.service",
 		"/etc/systemd/system/allmyram-jobs.slice",
 		"/etc/systemd/system/allmyram-runner.service",
@@ -281,6 +282,27 @@ func TestContainerdUnitBinds(t *testing.T) {
 		return
 	}
 	t.Fatal("no containerd unit rendered")
+}
+
+// containerd pulls as root on the host's network, and follows a registry's
+// redirects wherever they point; through the egress proxy a redirect to a
+// private address is refused as a job's request would be. No NO_PROXY the
+// host's manager sets may exempt one.
+func TestContainerdPullsThroughEgressProxy(t *testing.T) {
+	if ContainerdProxyDropIn != "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf" {
+		t.Errorf("ContainerdProxyDropIn = %s, not a drop-in of allmyram-containerd.service", ContainerdProxyDropIn)
+	}
+	want := "\n[Service]\nEnvironment=HTTP_PROXY=" + warden.ProxyURL + " HTTPS_PROXY=" + warden.ProxyURL +
+		"\nUnsetEnvironment=NO_PROXY no_proxy\n"
+	for _, f := range mustRunner(t) {
+		if f.Path == ContainerdProxyDropIn {
+			if !strings.HasSuffix(string(f.Content), want) || f.Mode != 0o644 || f.Group != "" {
+				t.Errorf("the containerd drop-in, mode %o group %q, does not end %q:\n%s", f.Mode, f.Group, want, f.Content)
+			}
+			return
+		}
+	}
+	t.Fatal("no containerd proxy drop-in rendered")
 }
 
 func TestNoTemplateSyntaxLeft(t *testing.T) {
@@ -609,10 +631,11 @@ func TestRunnerDataDirMovesJobData(t *testing.T) {
 	}
 }
 
-// A host that keeps the default has the units as they were: no drop-ins.
+// A host that keeps the default has the units as they were: no data
+// directory drop-ins.
 func TestDefaultDataDirHasNoDropIns(t *testing.T) {
 	for _, f := range mustRunner(t) {
-		if strings.Contains(f.Path, ".service.d/") {
+		if f.Path == WardenDataDirDropIn || f.Path == RunnerDataDirDropIn {
 			t.Errorf("a default data directory renders the drop-in %s", f.Path)
 		}
 	}

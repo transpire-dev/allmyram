@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"allmyram.org/internal/hostrender"
 )
 
 func TestRemoveTreeRemovesDirectoryAndIgnoresMissing(t *testing.T) {
@@ -112,5 +114,21 @@ func TestRunnerUninstallRemovesJobSliceAndRule(t *testing.T) {
 func TestRunnerUninstallRemovesCNICacheRule(t *testing.T) {
 	if !slices.Contains(runnerRootFiles, tmpfilesRule) {
 		t.Errorf("runnerRootFiles %v lacks %s", runnerRootFiles, tmpfilesRule)
+	}
+}
+
+// Uninstall removes every unit drop-in install can render, whatever the
+// data directory.
+func TestRunnerUninstallRemovesEveryDropIn(t *testing.T) {
+	for _, dataDir := range []string{"", "/tank/allmyram"} {
+		files, err := hostrender.Runner(hostrender.RunnerValues{BinDir: "/var/lib/allmyram/bin/x", Name: "r", DataDir: dataDir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.Contains(f.Path, ".service.d/") && !slices.Contains(runnerDropIns, f.Path) {
+				t.Errorf("data dir %q: uninstall leaves the drop-in %s (runnerDropIns %v)", dataDir, f.Path, runnerDropIns)
+			}
+		}
 	}
 }
