@@ -118,7 +118,7 @@ type Runner struct {
 	onLogPath func(runID, logPath string)
 	// onLogsRemoving is called before a run's logs are deleted for disk
 	// space (see OnLogsRemoving).
-	onLogsRemoving func(runID string)
+	onLogsRemoving func(ctx context.Context, runID string)
 	// removeLogsBudget bounds one pass of freeLogsForFloor's deletions.
 	removeLogsBudget time.Duration
 

@@ -216,7 +216,7 @@ func TestFloorTellsReadersBeforeDeletingLogs(t *testing.T) {
 	keep := g.floorByLogs()
 	id := g.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
 	var told []string
-	g.r.OnLogsRemoving(func(runID string) {
+	g.r.OnLogsRemoving(func(_ context.Context, runID string) {
 		if !g.logsThere(runID) {
 			t.Errorf("told of run %s's logs after they went", runID)
 		}

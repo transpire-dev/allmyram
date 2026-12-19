@@ -392,11 +392,11 @@ func (t *runnerTelemetry) followRun(runID, logPath string) {
 
 // forgetRun stops shipping a run's job output, letting go of its log, before
 // the runner deletes the log for disk space.
-func (t *runnerTelemetry) forgetRun(runID string) {
+func (t *runnerTelemetry) forgetRun(ctx context.Context, runID string) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if t.shipper != nil {
-		t.shipper.Forget(runID)
+		t.shipper.Forget(ctx, runID)
 	}
 }
 

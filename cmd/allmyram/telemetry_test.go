@@ -825,7 +825,7 @@ func TestLogsRemovingForgetsTheRunsPosition(t *testing.T) {
 	logPath := g.startRun(runID, "2026-11-25T12:00:00Z stdout F one")
 	g.tel.followRun(runID, logPath)
 	sink.waitForLine(t, `"one\n"`, runID)
-	g.tel.forgetRun(runID)
+	g.tel.forgetRun(context.Background(), runID)
 	data, err := os.ReadFile(g.positionsFile())
 	if err != nil {
 		t.Fatal(err)

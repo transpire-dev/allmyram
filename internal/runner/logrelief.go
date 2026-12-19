@@ -36,8 +36,9 @@ const defaultRemoveLogsBudget = 30 * time.Second
 // OnLogsRemoving sets f to be called before the runner deletes a finished
 // run's logs for disk space, so whatever still reads them (telemetry's
 // shipper) lets go of them first: a file held open keeps its space. f may
-// block briefly. Set it before Reconcile.
-func (r *Runner) OnLogsRemoving(f func(runID string)) { r.onLogsRemoving = f }
+// block until ctx, the relief pass's budget, is done. Set it before
+// Reconcile.
+func (r *Runner) OnLogsRemoving(f func(ctx context.Context, runID string)) { r.onLogsRemoving = f }
 
 // logsRemovable reports whether rec's logs may go for disk space: its run
 // is over and torn down, no part of this process still has it, its logs
@@ -79,7 +80,7 @@ func (r *Runner) freeLogsForFloor() int {
 			break
 		}
 		if r.onLogsRemoving != nil {
-			r.onLogsRemoving(rec.RunID)
+			r.onLogsRemoving(ctx, rec.RunID)
 		}
 		if err := remover.RemoveLogs(ctx, rec.RunID); err != nil {
 			r.log.Error("delete the run's logs for disk space", "run_id", rec.RunID, "err", err)
