@@ -7,7 +7,7 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
-## v0.1.4 (2026-12-18)
+## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.
 

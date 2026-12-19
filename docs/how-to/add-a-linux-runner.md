@@ -147,12 +147,15 @@ gives containerd's, and checks that allmyram's containerd runs as
 
 ## Run your first job
 
-From inside any git working tree on the laptop, with your runner's name in
-place of `NAME`:
+From inside any git repository on the laptop that has at least one commit,
+with your runner's name in place of `NAME`:
 
 ```sh
-allmyram run --runner NAME --image docker.io/library/alpine:3.20 -- echo hello
+allmyram run --runner NAME --no-compose --image docker.io/library/alpine:3.20 -- echo hello
 ```
+
+`--no-compose` keeps the repository's own Compose files out of this first
+run.
 
 It prints `hello`, then a line with the memory and CPU time the run used,
 and exits 0. The first run on a runner also pulls the image, so it takes a
@@ -309,20 +312,30 @@ a new owner key. A rejoin replaces `trust.json`.
     containerd, its binaries and its SELinux labels. It keeps
     `/etc/allmyram`, the rest of `/var/lib/allmyram`, a `--data-dir`
     directory and the users, so a
-    later `sudo ~/allmyram-install/allmyram-warden install` needs no new
-    join, as long as the laptop still lists the runner. After `allmyram
-    remove`, add it back with `--join` and a fresh invite. Add `--role runner` to remove only the runner on a host that also
-    holds the sink.
-    A second uninstall says `nothing installed`, with a pointer to
-    `--purge` for what an interrupted install left, and exits 0. Once no role
-    is left, uninstall removes `/usr/local/bin/allmyram-warden` too, so keep
-    the copy in `~/allmyram-install` for a reinstall or a purge.
+    later `sudo ~/allmyram-install/allmyram-warden install`, with the flags
+    you first installed with (`--name` among them), needs no new join, as
+    long as the laptop still lists the runner. After `allmyram remove`, add
+    it back with `--join` and a fresh invite.
+
+    On a host that also holds the sink, add `--role runner` to remove only
+    the runner, and pass `--role runner` to the later install too.
+
+    Once no role is left, uninstall removes
+    `/usr/local/bin/allmyram-warden` too, so keep the copy in
+    `~/allmyram-install` for a reinstall or a purge. Run from that copy, a
+    second uninstall says `nothing installed`, with a pointer to `--purge`
+    for what an interrupted install left, and exits 0.
 
 3. To remove the settings, keys, data and users too, run
    `sudo ~/allmyram-install/allmyram-warden uninstall --purge`, either
    instead of the uninstall above or after it. The host then needs a new
    join. After a complete uninstall, `--purge` still removes what the
    uninstall kept.
+
+    Without `--role`, `--purge` removes every role on the host. On a host
+    that also holds the sink, that stops the sink and deletes what it has
+    stored. To purge the runner and keep the sink, run
+    `sudo ~/allmyram-install/allmyram-warden uninstall --role runner --purge`.
 
 Uninstall leaves the host's own containerd, Docker and Podman alone. It
 does not remove the empty directory `/run/containerd/s`, which systemd makes

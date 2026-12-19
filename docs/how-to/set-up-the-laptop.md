@@ -11,10 +11,11 @@ and [run jobs](run-a-job.md).
   [Secretive](https://github.com/maxgoedjen/secretive), which keeps the key
   in the Mac's Secure Enclave.
 - Secretive installed and running.
-- No Tailscale account. The machines talk over tailcat, and allmyram's own
-  keys say who may connect.
 - The `allmyram` binary on your `PATH`. [Install allmyram](#install-allmyram)
   says how; check with `command -v allmyram`.
+
+You don't need a Tailscale account, and having one changes nothing: the
+machines talk over tailcat, and allmyram's own keys say who may connect.
 
 ## Install allmyram
 

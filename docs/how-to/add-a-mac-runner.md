@@ -27,10 +27,9 @@ tools](../reference/mac-runner.md#host-tools).
 ## Steps
 
 If this Mac is the laptop and you [installed it from a
-release](set-up-the-laptop.md#install-allmyram), you already have the
-download directory, `allmyram-vX.Y.Z`; `cd` into it and skip to step 3.
-If you installed `allmyram` with Hoard instead, you have no such directory:
-start at step 1.
+release](set-up-the-laptop.md#install-allmyram), and still have the
+download directory, `allmyram-vX.Y.Z`, `cd` into it and skip to step 3.
+If you deleted it, or installed `allmyram` with Hoard, start at step 1.
 
 To build the binary from a checkout instead, run `just build-darwin` in the
 checkout, which writes `dist/darwin-arm64/allmyram`, and skip steps 1 and
@@ -165,12 +164,15 @@ messages you may see and what each means; they are the same on a Mac.
 
 ## Run your first job
 
-From inside any git working tree on the laptop, with your runner's name in
-place of `NAME`:
+From inside any git repository on the laptop that has at least one commit,
+with your runner's name in place of `NAME`:
 
 ```sh
-allmyram run --runner NAME --image docker.io/library/alpine:3.20 -- echo hello
+allmyram run --runner NAME --no-compose --image docker.io/library/alpine:3.20 -- echo hello
 ```
+
+`--no-compose` keeps the repository's own Compose files out of this first
+run.
 
 It prints `hello`, then a line with the memory and CPU time the run used,
 and exits 0. The first run on a runner also pulls the image, so it takes a

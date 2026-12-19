@@ -128,9 +128,10 @@ follows, as above, and Settings are kept.
 
 1. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
 2. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`
-   shows a link into `Hoard.app`, which now points nowhere; remove it with
-   `rm ~/.local/bin/allmyram`. If it shows anything else, it is another
-   copy of `allmyram`: leave it.
+   shows where it points. If that is
+   `Contents/Helpers/allmyram` inside the `Hoard.app` you just trashed, the
+   link now points nowhere; remove it with `rm ~/.local/bin/allmyram`. If
+   it shows a file, or a link into another copy of Hoard, leave it.
 3. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
 
 This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to

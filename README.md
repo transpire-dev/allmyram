@@ -27,7 +27,8 @@ Then:
 3. Add a [Linux](docs/how-to/add-a-linux-runner.md) or
    [Mac](docs/how-to/add-a-mac-runner.md) runner.
 4. [Run a job](docs/how-to/run-a-job.md), with `--runner` and the name you
-   gave your runner; the guides' examples call theirs `smaug`.
+   gave your runner. The guides' examples call theirs `smaug`; put your
+   runner's name in its place.
 
 Something not working? Each guide ends with what to do when a step fails;
 [Look after keys and machines](docs/how-to/look-after-keys-and-machines.md)
