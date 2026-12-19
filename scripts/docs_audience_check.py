@@ -9,10 +9,17 @@ fails when:
 
   - a page of the using half links to a page under development/. The other
     direction is fine, and so is a link to an archive record;
-  - a living page is not in the nav of zensical.toml. Living pages are
-    index.md and every page under how-to/, reference/, explanation/ and
-    development/. Archive records (superpowers/, acceptance/, experiments/,
-    research/) are listed by their own index pages instead.
+  - a living page is not in its reader's group of the nav in zensical.toml.
+    Living pages are index.md and every page under how-to/, reference/,
+    explanation/ and development/. The using group is the top-level group
+    that lists index.md; every using page must be in it, and no page under
+    development/ may be. A development page must be in some other group. A
+    page for both readers is a using page listed in both. Archive records
+    (superpowers/, acceptance/, experiments/, research/) are listed by their
+    own index pages instead.
+
+It reads each page's own Markdown: a link that a `--8<--` snippet brings in
+from another file is not seen.
 
 Usage: docs_audience_check.py [--docs docs] [--config zensical.toml]
 
@@ -30,12 +37,34 @@ import tomllib
 USING = ("how-to/", "reference/", "explanation/")
 DEVELOPING = "development/"
 
-# An inline link's or a reference definition's target, up to a space (which
-# starts a title), a closing bracket or a fragment's end.
+# An inline link's target, which may sit on the line after `](`, and a
+# reference definition's.
 INLINE = re.compile(r"\]\(\s*<?([^)\s>]+)")
-DEFINITION = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?\s*(?:[\"'(].*)?$")
-CODE_SPAN = re.compile(r"`[^`\n]*`")
-FENCE = re.compile(r"^\s*(```|~~~)")
+DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?(\S+?)>?[ \t]*(?:[\"'(].*)?$", re.MULTILINE)
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
+
+
+def without_code(text):
+    """The text with fenced blocks and code spans blanked out, every line
+    break kept, so offsets still give line numbers."""
+    lines = []
+    fence = None  # the opening marker of the fence we are inside
+    for line in text.split("\n"):
+        match = FENCE.match(line)
+        if fence is None:
+            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
+                fence = match.group(1)
+                lines.append("")
+            else:
+                lines.append(line)
+            continue
+        closes = match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence) and not match.group(2).strip()
+        if closes:
+            fence = None
+        lines.append("")
+    blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
+    return CODE_SPAN.sub(blank, "\n".join(lines))
 
 
 def is_using(page):
@@ -51,45 +80,59 @@ def links_into_development(page, text):
     developing half. `page` is the page's path under the docs directory."""
     if not is_using(page):
         return []
+    text = without_code(text)
+    targets = [(m.start(1), m.group(1)) for m in INLINE.finditer(text)]
+    targets += [(m.start(1), m.group(1)) for m in DEFINITION.finditer(text)]
     found = []
-    fenced = False
-    for number, line in enumerate(text.splitlines(), start=1):
-        if FENCE.match(line):
-            fenced = not fenced
+    for offset, target in sorted(targets):
+        if "://" in target or target.startswith(("#", "mailto:", "//")):
             continue
-        if fenced:
-            continue
-        line = CODE_SPAN.sub("", line)
-        targets = INLINE.findall(line)
-        definition = DEFINITION.match(line)
-        if definition:
-            targets.append(definition.group(1))
-        for target in targets:
-            if "://" in target or target.startswith(("#", "mailto:", "/")):
-                continue
-            path = target.split("#", 1)[0]
+        path = target.split("#", 1)[0]
+        if path.startswith("/"):
+            resolved = posixpath.normpath(path.lstrip("/"))
+        else:
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(page), path))
-            if resolved.startswith(DEVELOPING):
-                found.append((number, target))
+        if resolved == DEVELOPING.rstrip("/") or resolved.startswith(DEVELOPING):
+            found.append((text.count("\n", 0, offset) + 1, target))
     return found
 
 
-def nav_pages(config):
-    """Every page the nav of a parsed zensical.toml lists, at any depth."""
-    pages = set()
-
-    def walk(entry):
-        if isinstance(entry, str):
-            pages.add(entry)
-        elif isinstance(entry, list):
-            for item in entry:
-                walk(item)
-        elif isinstance(entry, dict):
-            for value in entry.values():
-                walk(value)
-
-    walk(config.get("project", {}).get("nav", []))
+def collect(entry, pages):
+    if isinstance(entry, str):
+        pages.add(entry)
+    elif isinstance(entry, list):
+        for item in entry:
+            collect(item, pages)
+    elif isinstance(entry, dict):
+        for value in entry.values():
+            collect(value, pages)
     return pages
+
+
+def nav_groups(config):
+    """(the pages of the using group, the pages of every other group). The
+    using group is the top-level nav entry that lists index.md."""
+    using, others = set(), set()
+    for entry in config.get("project", {}).get("nav", []):
+        pages = collect(entry, set())
+        if "index.md" in pages:
+            using |= pages
+        else:
+            others |= pages
+    return using, others
+
+
+def misplaced(docs_dir, using, others):
+    """One line for each living page that is not in its reader's group."""
+    lines = []
+    for page in markdown_pages(docs_dir):
+        if is_using(page) and page not in using:
+            lines.append(f"{page}: not in the nav" if page not in others else f"{page}: a using page is missing from the using group of the nav")
+        elif page.startswith(DEVELOPING) and page in using:
+            lines.append(f"{page}: a developing page is in the using group of the nav")
+        elif page.startswith(DEVELOPING) and page not in others:
+            lines.append(f"{page}: not in the nav")
+    return lines
 
 
 def markdown_pages(docs_dir):
@@ -102,26 +145,24 @@ def markdown_pages(docs_dir):
     return sorted(pages)
 
 
-def unlisted(docs_dir, listed):
-    """The living pages under docs_dir that the nav does not list, sorted."""
-    return [page for page in markdown_pages(docs_dir) if is_living(page) and page not in listed]
-
-
 def main(argv, say):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--docs", default="docs", help="the documentation directory (default: docs)")
     parser.add_argument("--config", default="zensical.toml", help="the site's settings (default: zensical.toml)")
     args = parser.parse_args(argv)
 
+    if not os.path.isdir(args.docs):
+        say(f"{args.docs}: no such documentation directory")
+        return 1
     with open(args.config, "rb") as f:
-        listed = nav_pages(tomllib.load(f))
+        using, others = nav_groups(tomllib.load(f))
 
     findings = []
     for page in markdown_pages(args.docs):
         with open(os.path.join(args.docs, page), encoding="utf-8") as f:
             for number, target in links_into_development(page, f.read()):
                 findings.append(f"{page}:{number}: a using page links into the developing half: {target}")
-    findings.extend(f"{page}: not in the nav" for page in unlisted(args.docs, listed))
+    findings.extend(misplaced(args.docs, using, others))
 
     for line in findings:
         say(line)

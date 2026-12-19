@@ -37,6 +37,22 @@ class LinksIntoDevelopment(unittest.TestCase):
         text = "`[a](../development/x.md)`\n\n```sh\ncat [a](../development/x.md)\n```\n"
         self.assertEqual(self.found("how-to/x.md", text), [])
 
+    def test_a_tilde_line_inside_a_backtick_fence_does_not_end_it(self):
+        text = "```md\n~~~\n[a](../development/x.md)\n```\n[b](../development/y.md)\n"
+        self.assertEqual(self.found("how-to/x.md", text), [(5, "../development/y.md")])
+
+    def test_a_double_backtick_span_is_left_and_a_link_beside_it_is_caught(self):
+        text = "``[a](../development/x.md)`` and [b](../development/y.md)"
+        self.assertEqual(self.found("how-to/x.md", text), [(1, "../development/y.md")])
+
+    def test_a_target_on_the_next_line_is_caught(self):
+        text = "see [the\nguide](\n  ../development/x.md)\n"
+        self.assertEqual(self.found("how-to/x.md", text), [(3, "../development/x.md")])
+
+    def test_a_link_from_the_site_root_is_caught(self):
+        text = "[a](/development/x/) [b](/how-to/run/) [c](//example.org/development/)"
+        self.assertEqual(self.found("how-to/x.md", text), [(1, "/development/x/")])
+
     def test_a_page_of_the_developing_half_may_link_within_it(self):
         self.assertEqual(self.found("development/how-to/a.md", "[b](../reference/b.md) [c](b.md)"), [])
 
@@ -44,30 +60,32 @@ class LinksIntoDevelopment(unittest.TestCase):
         self.assertEqual(self.found("acceptance/a.md", "[b](../development/how-to/b.md)"), [])
 
 
-class NavPages(unittest.TestCase):
-    def test_finds_pages_at_every_depth(self):
+class NavGroups(unittest.TestCase):
+    def test_finds_pages_at_every_depth_and_splits_them_by_group(self):
         config = {"project": {"nav": [
             {"Using": [{"Home": "index.md"}, {"How-to": [{"Run": "how-to/run.md"}]}]},
             {"Developing": ["development/index.md", {"Records": [{"Spikes": ["experiments/index.md"]}]}]},
         ]}}
         self.assertEqual(
-            check.nav_pages(config),
-            {"index.md", "how-to/run.md", "development/index.md", "experiments/index.md"},
+            check.nav_groups(config),
+            ({"index.md", "how-to/run.md"}, {"development/index.md", "experiments/index.md"}),
         )
 
-    def test_a_page_listed_twice_is_one_page(self):
-        config = {"project": {"nav": [{"A": [{"P": "explanation/p.md"}]}, {"B": [{"P": "explanation/p.md"}]}]}}
-        self.assertEqual(check.nav_pages(config), {"explanation/p.md"})
+    def test_a_page_listed_in_both_groups_is_in_both(self):
+        config = {"project": {"nav": [
+            {"A": [{"Home": "index.md"}, {"P": "explanation/p.md"}]},
+            {"B": [{"P": "explanation/p.md"}]},
+        ]}}
+        self.assertEqual(check.nav_groups(config), ({"index.md", "explanation/p.md"}, {"explanation/p.md"}))
 
 
-class Unlisted(unittest.TestCase):
+class Misplaced(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         for page in [
             "index.md",
             "how-to/run.md",
-            "reference/cli.md",
             "explanation/why.md",
             "development/index.md",
             "development/how-to/release.md",
@@ -80,19 +98,47 @@ class Unlisted(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             open(path, "w").close()
 
-    def test_a_living_page_out_of_the_nav_is_reported(self):
-        listed = {"index.md", "how-to/run.md", "reference/cli.md", "development/index.md"}
-        self.assertEqual(
-            check.unlisted(self.dir.name, listed),
-            ["development/how-to/release.md", "explanation/why.md"],
-        )
+    def groups(self, using, developing):
+        return check.nav_groups({"project": {"nav": [{"Using": using}, {"Developing": developing}]}})
 
-    def test_an_archive_page_is_never_reported(self):
-        listed = {
-            "index.md", "how-to/run.md", "reference/cli.md", "explanation/why.md",
-            "development/index.md", "development/how-to/release.md",
-        }
-        self.assertEqual(check.unlisted(self.dir.name, listed), [])
+    def test_each_page_in_its_group_passes_and_archive_pages_are_never_reported(self):
+        using, others = self.groups(
+            ["index.md", "how-to/run.md", "explanation/why.md"],
+            ["development/index.md", "development/how-to/release.md"],
+        )
+        self.assertEqual(check.misplaced(self.dir.name, using, others), [])
+
+    def test_a_shared_page_is_in_both_groups(self):
+        using, others = self.groups(
+            ["index.md", "how-to/run.md", "explanation/why.md"],
+            ["development/index.md", "development/how-to/release.md", "explanation/why.md"],
+        )
+        self.assertEqual(check.misplaced(self.dir.name, using, others), [])
+
+    def test_a_living_page_in_no_group_is_reported(self):
+        using, others = self.groups(["index.md", "how-to/run.md"], ["development/index.md"])
+        self.assertEqual(check.misplaced(self.dir.name, using, others), [
+            "development/how-to/release.md: not in the nav",
+            "explanation/why.md: not in the nav",
+        ])
+
+    def test_a_developing_page_in_the_using_group_is_reported(self):
+        using, others = self.groups(
+            ["index.md", "how-to/run.md", "explanation/why.md", "development/how-to/release.md"],
+            ["development/index.md"],
+        )
+        self.assertEqual(check.misplaced(self.dir.name, using, others), [
+            "development/how-to/release.md: a developing page is in the using group of the nav",
+        ])
+
+    def test_a_using_page_only_in_the_developing_group_is_reported(self):
+        using, others = self.groups(
+            ["index.md", "how-to/run.md"],
+            ["development/index.md", "development/how-to/release.md", "explanation/why.md"],
+        )
+        self.assertEqual(check.misplaced(self.dir.name, using, others), [
+            "explanation/why.md: a using page is missing from the using group of the nav",
+        ])
 
 
 class Main(unittest.TestCase):
@@ -117,6 +163,16 @@ class Main(unittest.TestCase):
             "index.md:1: a using page links into the developing half: development/index.md",
             "how-to/run.md: not in the nav",
         ])
+
+    def test_a_missing_docs_directory_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            config = os.path.join(root, "zensical.toml")
+            with open(config, "w") as f:
+                f.write('[project]\nnav = [{ "Home" = "index.md" }]\n')
+            lines = []
+            missing = os.path.join(root, "nope")
+            self.assertEqual(check.main(["--docs", missing, "--config", config], lines.append), 1)
+            self.assertEqual(lines, [f"{missing}: no such documentation directory"])
 
     def test_a_clean_tree_passes_in_silence(self):
         with tempfile.TemporaryDirectory() as root:

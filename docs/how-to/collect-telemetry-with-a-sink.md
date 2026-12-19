@@ -76,8 +76,8 @@ Run install, the first time and for every upgrade, as the account the sink
 belongs to, while that account is logged in to the Mac's desktop: at the
 Mac itself or over Screen Sharing. Install stops the agent with `launchctl
 bootout` and starts it with `launchctl bootstrap` in that login session. An
-ssh session to an account that is also logged in at the desktop works too,
-as `just upgrade-runner` relies on for a Mac runner. With no desktop login,
+ssh session to an account that is also logged in at the desktop works too.
+With no desktop login,
 the bootstrap fails: install exits 1 saying the agent needs a logged-in
 graphical session, after it has put the new binary and agent file in place,
 so the sink starts at your next login, or when you rerun install in one.

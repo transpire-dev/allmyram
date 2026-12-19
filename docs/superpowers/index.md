@@ -93,3 +93,9 @@ merges, so none are listed; git history keeps them.
 
 [Spike experiments](../experiments/index.md): the measurements the designs rest
 on, numbered and cited as "#n" throughout.
+
+## Test-suite audit
+
+- [Go test suite audit](../research/test-suite-audit.md)
+- [Test deletions from the audit](../research/test-audit-deletions-record.md)
+- [Review of the tests kept as "audit wrong"](../research/test-audit-kept-review.md)

@@ -8,7 +8,7 @@ test-ansible:
 
 # Run the tests of the check that keeps the two halves of the docs apart (scripts/docs_audience_check.py). Needs uv.
 test-docs-check:
-    cd scripts && uv run -q --no-project --python 3.13 python -m unittest test_docs_audience_check
+    cd scripts && uv run -q --no-project --python 3.13 python -B -m unittest test_docs_audience_check
 
 # Vet all packages. Use before committing.
 vet:
@@ -275,7 +275,7 @@ docs-build *ARGS:
         exit 1
     fi
     # A using page must not link into the developing half, and every living page needs a nav entry.
-    uv run -q --no-project --python 3.13 python scripts/docs_audience_check.py
+    uv run -q --no-project --python 3.13 python -B scripts/docs_audience_check.py
     {{zensical}} build --clean --strict {{ARGS}}
 
 [doc("Delete the implementation plans whose branch has merged and commit just those deletions. Use right after merging a branch that brought a plan; git history keeps the plans.")]
