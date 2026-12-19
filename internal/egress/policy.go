@@ -147,11 +147,16 @@ func localNetworks(addrs []net.Addr) []netip.Prefix {
 	return out
 }
 
-// hostNetworks is the networks on this machine's interfaces, read afresh.
+// hostNetworks is the networks on this machine's interfaces and its on-link
+// routes, read afresh.
 func hostNetworks() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err
 	}
-	return localNetworks(addrs), nil
+	routes, err := hostOnLinkRoutes()
+	if err != nil {
+		return nil, err
+	}
+	return append(localNetworks(addrs), routes...), nil
 }

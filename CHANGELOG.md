@@ -17,8 +17,9 @@ number means anything else.
   addresses, and a job could reach their services through the proxy. On a
   host with a public IPv4 subnet, such as a VPS, a job can no longer reach
   the other machines on that subnet, its gateway included. The proxy reads
-  the host's interfaces for each request; if it cannot read them, it
-  refuses the request and logs `local-networks-unknown`. Prefixes shorter
+  the host's interface addresses and on-link routes for each request; if
+  it cannot read them, it refuses the request and logs
+  `local-networks-unknown`. Prefixes shorter
   than /8 (IPv4) or /32 (IPv6) count as the address alone.
 - **The egress self-check asks the proxy for every one of the host's
   addresses** on its canary port, and fails if the proxy opens a tunnel to
