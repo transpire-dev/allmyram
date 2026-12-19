@@ -163,6 +163,20 @@ rerun with `--join`. [If the join
 fails](add-a-linux-runner.md#if-the-join-fails) on the Linux page lists the
 messages you may see and what each means; they are the same on a Mac.
 
+## Run your first job
+
+From inside any git working tree on the laptop, with your runner's name in
+place of `NAME`:
+
+```sh
+allmyram run --runner NAME --image docker.io/library/alpine:3.20 -- echo hello
+```
+
+It prints `hello`, then a line with the memory and CPU time the run used,
+and exits 0. The first run on a runner also pulls the image, so it takes a
+little longer. Outside a git working tree, `run` stops with git's `not a
+git repository`. [Run a job](run-a-job.md) goes on from here.
+
 ## Check that the runner answers during a run
 
 If you want to confirm the runner behaves under load, start a run that

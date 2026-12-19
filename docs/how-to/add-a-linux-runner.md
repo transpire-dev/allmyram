@@ -144,6 +144,20 @@ Bazzite, install gives allmyram's paths the labels the container policy
 gives containerd's, and checks that allmyram's containerd runs as
 `container_runtime_t`.
 
+## Run your first job
+
+From inside any git working tree on the laptop, with your runner's name in
+place of `NAME`:
+
+```sh
+allmyram run --runner NAME --image docker.io/library/alpine:3.20 -- echo hello
+```
+
+It prints `hello`, then a line with the memory and CPU time the run used,
+and exits 0. The first run on a runner also pulls the image, so it takes a
+little longer. Outside a git working tree, `run` stops with git's `not a
+git repository`. [Run a job](run-a-job.md) goes on from here.
+
 ## Check that the runner answers during a run
 
 If you want to confirm the runner behaves under load, start a run that
