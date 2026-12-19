@@ -102,11 +102,13 @@ sit inside the runner's VM. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
 resolved address, refusing private space and the networks of the machine it
 runs on (on a Mac, the VM's; see [the Mac runner](../reference/mac-runner.md#inside-the-vm)),
-and logs every decision. Every runner checks samples of this when it starts
-(on a Mac, each time its VM starts): direct connections fail, a public site
-answers through the proxy, the proxy refuses the LAN gateway, a tailnet
-address and the host's bridge address, and opens no tunnel to any of the
-host's own addresses. It takes no jobs until that passes. The evidence is in the [spike experiments](../experiments/index.md),
+and logs every decision. Every runner that takes Linux jobs checks samples
+of this when it starts (on a Mac, each time its VM starts): direct
+connections fail, a public site answers through the proxy, the proxy
+refuses (403) the LAN gateway, a tailnet address, `localhost` and the
+host's bridge address, and it opens no tunnel to a canary port on any of
+the host's own addresses (all but loopback and link-local). It takes no
+Linux jobs until that passes. The evidence is in the [spike experiments](../experiments/index.md),
 numbers 13, 16 and 17.
 </figcaption>
 </figure>

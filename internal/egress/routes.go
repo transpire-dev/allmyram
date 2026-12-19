@@ -30,9 +30,9 @@ const rtfGateway = 0x2
 // prefixes, and DHCPv6 gives a host a /128 while the /64 arrives as a
 // route. Every next hop is a neighbour, the default route's included,
 // though the default route's destination is not local. Prefixes too short
-// to be a LAN are left out, and so are routes into the prefixes that carry
-// an IPv4 address (a NAT64 translator on the host), whose IPv4 is judged
-// instead.
+// to be a LAN are left out, and so are routes wider than one address into
+// the prefixes that carry an IPv4 address (a NAT64 translator on the host),
+// whose IPv4 is judged instead.
 func onLinkRoutes(route, ipv6Route io.Reader) ([]netip.Prefix, error) {
 	var out []netip.Prefix
 	sc := bufio.NewScanner(route)
@@ -92,7 +92,8 @@ func onLinkRoutes(route, ipv6Route io.Reader) ([]netip.Prefix, error) {
 			continue
 		}
 		p := netip.PrefixFrom(netip.AddrFrom16([16]byte(d)), int(bits)).Masked()
-		if bits >= minLocalBitsIPv6 && !carriesIPv4(p) {
+		// A host route stays: it is one address, not a translator's prefix.
+		if bits >= minLocalBitsIPv6 && (bits == 128 || !carriesIPv4(p)) {
 			out = append(out, p)
 		}
 	}
