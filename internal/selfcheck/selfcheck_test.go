@@ -790,6 +790,22 @@ func TestCanaryReachedFails(t *testing.T) {
 	if !found {
 		t.Errorf("no failing check says %q: %+v", "canary reached 1", rep.Checks)
 	}
+	if len(b.removedLogs) != 0 {
+		t.Errorf("removed logs %v: a failed check's log stays for the owner to read", b.removedLogs)
+	}
+}
+
+// A probe whose report passes but which then exits non-zero fails the
+// check, and its log stays.
+func TestProbeExitingNonZeroKeepsItsLog(t *testing.T) {
+	b := &fakeBackend{logPath: criLog(t, goodOutput), exitCode: 2}
+	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil)
+	if err == nil || !rep.Passed {
+		t.Fatalf("report %+v, err %v; want a passing report and the exit's error", rep, err)
+	}
+	if len(b.removedLogs) != 0 {
+		t.Errorf("removed logs %v: a failed check's log stays for the owner to read", b.removedLogs)
+	}
 }
 
 // The canary exists for the probe's lifetime only: once Run returns, its port

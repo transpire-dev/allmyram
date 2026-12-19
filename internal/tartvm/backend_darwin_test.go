@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/warden"
@@ -108,10 +109,17 @@ func TestRemoveLogs(t *testing.T) {
 	// Create holds mu while a guest boots, for minutes; RemoveLogs of
 	// another run must not wait for it.
 	b.mu.Lock()
-	err := b.RemoveLogs(ctx, done)
-	b.mu.Unlock()
-	if err != nil {
-		t.Fatalf("RemoveLogs: %v", err)
+	removed := make(chan error, 1)
+	go func() { removed <- b.RemoveLogs(ctx, done) }()
+	select {
+	case err := <-removed:
+		b.mu.Unlock()
+		if err != nil {
+			t.Fatalf("RemoveLogs: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		b.mu.Unlock()
+		t.Fatal("RemoveLogs waited for the lock a booting guest's Create holds")
 	}
 	if _, err := os.Lstat(filepath.Join(dir, done+".log")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the finished run's log is still there (lstat err %v)", err)
