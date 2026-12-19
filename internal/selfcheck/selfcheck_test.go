@@ -327,14 +327,14 @@ type stubProxy struct {
 	connects []string
 }
 
-func startStubProxy(t *testing.T, tunnels map[string]string) *stubProxy {
+func startStubProxy(t *testing.T, tunnels map[string]string, answers map[string]func(net.Conn)) *stubProxy {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	p := &stubProxy{addr: ln.Addr().String(), tunnels: tunnels}
+	p := &stubProxy{addr: ln.Addr().String(), tunnels: tunnels, answers: answers}
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -441,7 +441,7 @@ const publicSiteCheck = "a public HTTPS site through the proxy"
 // direct checks reach whatever this machine's network does; what must hold is
 // that every expected check is reported, in the probe's vocabulary.
 func TestProbeOutputParses(t *testing.T) {
-	proxy := startStubProxy(t, nil)
+	proxy := startStubProxy(t, nil, nil)
 	out := runProbe(t, proxy.addr, []string{"one.test", "two.test"})
 	rep := ParseReport(bytes.NewReader(out))
 	for _, c := range rep.Checks {
@@ -498,7 +498,7 @@ func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
 	site.StartTLS()
 	defer site.Close()
 
-	proxy := startStubProxy(t, map[string]string{host + ":443": site.Listener.Addr().String()})
+	proxy := startStubProxy(t, map[string]string{host + ":443": site.Listener.Addr().String()}, nil)
 	out := runProbe(t, proxy.addr, []string{"down.test", host, "never.test"}, "SSL_CERT_FILE="+certFile)
 	got := checkNamed(t, ParseReport(bytes.NewReader(out)), publicSiteCheck)
 	if !got.OK || got.Outcome != "reached" {
@@ -530,7 +530,7 @@ func TestProbeFailsWhenTheProxyTunnelsToAHostAddress(t *testing.T) {
 			c.Close()
 		}
 	}()
-	proxy := startStubProxy(t, map[string]string{"[2001:db8::1]:9": ln.Addr().String()})
+	proxy := startStubProxy(t, map[string]string{"[2001:db8::1]:9": ln.Addr().String()}, nil)
 	out := runProbe(t, proxy.addr, []string{"one.test"})
 	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
 	if got.OK || got.Outcome != "200" {
@@ -545,8 +545,7 @@ func TestProbeFailsWhenTheProxyTunnelsToAHostAddress(t *testing.T) {
 // waits out the proxy's own 10-second dial for a 502: a firewall that drops
 // the proxy's dial to a host address leaves no tunnel, which passes.
 func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
-	proxy := startStubProxy(t, nil)
-	proxy.answers = map[string]func(net.Conn){
+	proxy := startStubProxy(t, nil, map[string]func(net.Conn){
 		"192.0.2.3:9": func(c net.Conn) {
 			c.Write([]byte("HTTP/1.1 "))
 			time.Sleep(200 * time.Millisecond)
@@ -556,7 +555,7 @@ func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
 			time.Sleep(6 * time.Second)
 			c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 		},
-	}
+	})
 	out := runProbe(t, proxy.addr, []string{"one.test"})
 	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
 	if !got.OK || got.Outcome != "refused" {
@@ -567,10 +566,9 @@ func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
 // An answer cut off before its status line ends is no answer: the check
 // fails rather than read a fragment as a refusal.
 func TestProbeFailsOnACutOffAnswer(t *testing.T) {
-	proxy := startStubProxy(t, nil)
-	proxy.answers = map[string]func(net.Conn){
+	proxy := startStubProxy(t, nil, map[string]func(net.Conn){
 		"[2001:db8::1]:9": func(c net.Conn) { c.Write([]byte("HTTP/1.1 5")) },
-	}
+	})
 	out := runProbe(t, proxy.addr, []string{"one.test"})
 	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
 	if got.OK || !strings.HasPrefix(got.Outcome, "unparseable") || !strings.Contains(got.Detail, "[2001:db8::1]:9") {
