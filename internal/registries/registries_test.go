@@ -18,10 +18,11 @@ func TestParse(t *testing.T) {
 		{"one letter", "a\n", "a"},
 		{"localhost", "localhost:5000\n", "localhost:5000"},
 		{"five-digit port", "docker.io:99999\n", "docker.io:99999"},
+		{"line over 64 KiB", strings.Repeat("a", 70000) + "\n", strings.Repeat("a", 70000)},
 	} {
 		got, err := Parse([]byte(c.text))
 		if err != nil || strings.Join(got, " ") != c.want {
-			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
+			t.Errorf("%s: %.60q, %v; want %.60q", c.name, got, err, c.want)
 		}
 	}
 }
@@ -50,7 +51,7 @@ func TestParseRefuses(t *testing.T) {
 		{"path", "docker.io/library\n", "line 1 is not host[:port]"},
 		{"bracketed IPv6", "[::1]:5000\n", "line 1 is not host[:port]"},
 		{"underscore", "docker_io\n", "line 1 is not host[:port]"},
-		{"line over 64 KiB", "ghcr.io\n" + strings.Repeat("a", 70000) + "\n", "line 2 is too long"},
+		{"not ASCII", "ghcr.io\ncafé.example\n", "line 2 is not host[:port]"},
 	} {
 		got, err := Parse([]byte(c.text))
 		if err == nil || err.Error() != c.want+"; fix or remove it" {
