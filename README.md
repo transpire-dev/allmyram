@@ -12,6 +12,8 @@ You need:
 - A machine to be a runner: a Debian 13 or Bazzite host (amd64) where you
   have `sudo`, or an Apple-silicon Mac, which can be the laptop itself.
 
+You don't need a Tailscale account, though the machines talk over tailcat.
+
 Then:
 
 1. Download the newest `vX.Y.Z` release from the
