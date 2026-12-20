@@ -672,3 +672,103 @@ import Testing
         #expect(splitHeight > 0 && splitHeight <= 800, "splitHeight=\(splitHeight)")
     }
 }
+
+/// Following a running run's output: read again each interval while it may
+/// run, and once more a little after it ends, for frames that reach the
+/// sink after the ending.
+@MainActor
+@Suite struct FollowOutputTests {
+    func run(_ json: String) -> Run { Fixtures.decode(Run.self, json) }
+    var firstPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage) }
+    var secondPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage) }
+    var nothingNew: OutputAnswer { Fixtures.decode(OutputAnswer.self, #"{"frames":[],"more":false}"#) }
+    var running: Run { run(Fixtures.runRunningCheck) }
+    var ended: Run {
+        var r = running
+        r.state = .ended
+        return r
+    }
+
+    /// The pauses asked for; the one after `stopAfter` throws, as a sleep
+    /// does when the view that follows goes away.
+    final class Pauses {
+        var asked: [Duration] = []
+        let stopAfter: Int
+        init(stopAfter: Int = .max) { self.stopAfter = stopAfter }
+        func pause(_ d: Duration) throws {
+            asked.append(d)
+            if asked.count > stopAfter { throw CancellationError() }
+        }
+    }
+
+    @Test func aRunningRunIsReadFromTheLatestCursorEachInterval() async {
+        let api = FixedActions(pages: [secondPage, nothingNew])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        m.take(firstPage)
+        let after = m.cursor
+        let pauses = Pauses(stopAfter: 2)
+        await m.follow(running, pause: pauses.pause)
+        #expect(pauses.asked == [RunDetailModel.followInterval, RunDetailModel.followInterval, RunDetailModel.followInterval])
+        // The empty page leaves the cursor where the second page ended.
+        #expect(api.asked == [after, m.cursor])
+        #expect(after != m.cursor)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+        #expect(m.outputError == nil)
+    }
+
+    @Test func aRunFollowedToItsEndIsReadOnceMoreAfterAWait() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        m.take(firstPage)
+        let cursor = m.cursor
+        // The view's task for the running run ends as the state changes.
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        #expect(api.asked.isEmpty)
+        let pauses = Pauses()
+        await m.follow(ended, pause: pauses.pause)
+        #expect(pauses.asked == [RunDetailModel.trailingWait])
+        #expect(api.asked == [cursor])
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+        // Once: the next follow of the ended run reads nothing.
+        await m.follow(ended, pause: pauses.pause)
+        #expect(api.asked.count == 1)
+        #expect(pauses.asked.count == 1)
+    }
+
+    @Test func aRunThatHadEndedIsNotFollowed() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        let pauses = Pauses()
+        await m.follow(run(Fixtures.runFailed), pause: pauses.pause)
+        await m.follow(run(Fixtures.runElsewhere), pause: pauses.pause)
+        await m.follow(run(Fixtures.runNoReply), pause: pauses.pause)
+        #expect(pauses.asked.isEmpty)
+        #expect(api.asked.isEmpty)
+    }
+
+    @Test func theTrailingReadIsSkippedWhenTheViewGoesFirst() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        await m.follow(ended, pause: Pauses(stopAfter: 0).pause)
+        #expect(api.asked.isEmpty)
+    }
+
+    @Test func aReadUnderWayIsNotCutShortWhenTheViewGoes() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [secondPage])
+        api.gate = gate
+        api.failsWhenCancelled = true
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        m.take(firstPage)
+        let r = running
+        let follow = Task { await m.follow(r, pause: { _ in try Task.checkCancellation() }) }
+        await settle { m.loading }
+        follow.cancel()
+        gate.open()
+        await follow.value
+        await settle { !m.loading }
+        #expect(m.outputError == nil)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+    }
+}

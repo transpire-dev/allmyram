@@ -186,6 +186,9 @@ public struct RunDetailView: View {
                 // selected before its output could be asked for gets its
                 // first page once it can be.
                 .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere)") { await detail.loadFirstPage(for: run) }
+                // Started again as the run's state changes; cancelled as
+                // another run is selected or the pane goes.
+                .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere) \(run.state)") { await detail.follow(run) }
         } else {
             Text("Select a run to see its details and output.")
                 .foregroundStyle(.secondary)

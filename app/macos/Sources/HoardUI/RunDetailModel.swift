@@ -173,6 +173,45 @@ public final class RunDetailModel {
         }.value
     }
 
+    /// How often a run that may still run has its newer output read.
+    public static let followInterval: Duration = .seconds(2)
+    /// How long after a followed run ends its output is read once more:
+    /// the runner's last frames can reach the sink after its ending.
+    public static let trailingWait: Duration = .seconds(2)
+
+    /// Whether `follow` has read a run that may still run, and owes it one
+    /// read after it ends.
+    @ObservationIgnored private var followed = false
+
+    /// Keeps the output up to date for a view of `run`, a snapshot the view
+    /// starts again each time the run's state changes. While the run may
+    /// still run, reads the next page from the cursor every
+    /// `followInterval`, until the task is cancelled. Once a run read here
+    /// has ended, reads once more after `trailingWait`. A run that had
+    /// ended before it was followed is not read here. `pause` waits, and
+    /// throws once the view has gone.
+    public func follow(_ run: Run, pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        guard Self.asksForOutput(run) else { return }
+        guard Self.mayRun(run) else {
+            guard followed else { return }
+            do { try await pause(Self.trailingWait) } catch { return }
+            followed = false
+            await readWhole(run)
+            return
+        }
+        followed = true
+        while true {
+            do { try await pause(Self.followInterval) } catch { return }
+            await readWhole(run)
+        }
+    }
+
+    /// Reads the next page, not cancelled with the view that asked: a
+    /// request cut short would show as a failed read.
+    private func readWhole(_ run: Run) async {
+        await Task { await loadOutput(for: run) }.value
+    }
+
     /// Adds a page of output, joining frames of one stream that come in a
     /// row, and moves the cursor past it.
     public func take(_ page: OutputAnswer) {
@@ -325,8 +364,13 @@ public final class RunDetailModel {
     /// its key shows (serve finds the run in this laptop's ledger), and in
     /// a state `allmyram cancel` acts on, one that may still run.
     static func cancellable(_ run: Run) -> Bool {
-        run.key != nil && !run.elsewhere
-            && (run.state == .running || run.state == .started || run.state == .unknown)
+        run.key != nil && !run.elsewhere && mayRun(run)
+    }
+
+    /// Whether the run may still run, and print: running, started, or
+    /// unknown.
+    static func mayRun(_ run: Run) -> Bool {
+        run.state == .running || run.state == .started || run.state == .unknown
     }
 
     /// Asks serve to cancel the run, while it may run and was sent from

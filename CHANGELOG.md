@@ -98,6 +98,12 @@ number means anything else.
   "just now", "40s ago" and a running run's "for 12m so far" used to stay
   as they were until `serve` sent a change. Views now redraw each second
   while a run is running, and every 15 seconds otherwise.
+- **Hoard follows a running run's output.** The run's details, and its
+  own window, read newer output every 2 seconds while the run may still
+  run, with no need to press Load newer output, and stop when another run
+  is selected or the view closes. Once a run followed this way ends, its
+  output is read once more 2 seconds later, so the last lines, which can
+  reach the sink after the ending, appear too.
 
 ## v0.1.4 (2026-12-19)
 

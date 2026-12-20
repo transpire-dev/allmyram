@@ -128,6 +128,7 @@ public struct RunWindowView: View {
                         .padding(16)
                 }
                 .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere)") { await detail.loadFirstPage(for: run) }
+                .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere) \(run.state)") { await detail.follow(run) }
             } else {
                 Text(model.note ?? "")
                     .foregroundStyle(.secondary)
