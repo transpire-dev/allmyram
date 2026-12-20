@@ -209,6 +209,32 @@ nginx's `proxy_send_timeout` (60 s by default).
 The fix is tested with Unix sockets standing in for both ends
 (`internal/tunnel/relay_test.go`); it was not rerun against the real sink.
 
+## Fault: refused for up to minutes after a failed dial, 2026-12-19
+
+Reported in review (kata kbgn), not observed in use: after a sleep or a
+runner restart, a dial that failed while another stream still held the
+Client marked it bad, and every new connection to that destination was
+refused until the old streams' keepalives gave up: 35 s for most, up to 5
+minutes 20 s for git's push.
+
+The fix: a failed dial closes the Client at once, cutting its other streams,
+when nothing has come from the server through it for 20 s. Every allmyram
+SSH connection sends a keepalive every 15 s, so a server that is there is
+heard from more often than that; a laptop that slept has heard nothing since
+before it slept. If the server was heard from in the last 20 s, one slow dial
+does not show the session is dead, so the Client is kept, marked bad, and its
+streams left alone; bytes from the server clear the mark, and 20 s of silence
+closes it within the tunnel's one-second check. The cut streams' commands do
+what a dropped connection makes them do: `run` and `attach` reattach from
+where they were, and the Mac app's sink follow reconnects; a git push in
+flight fails, as it would have at its own keepalive.
+
+Tested with a real tailcat echo server (`internal/tunnel/integration_test.go`,
+`TestDialWithAStreamOpenAcrossARunnerRestartSucceeds`): with a stream left
+open across a server restart, the next connection got through in 4.1 s (one
+4 s dial timeout and a new Client); with the old rule it was refused. A real
+sleep and wake was not run for this fix.
+
 ## Manual check for Gavin: sleep and wake
 
 Run once on 2026-12-09 with a 33 second sleep (recorded above); a longer sleep is not run. With a run going to a runner on the

@@ -87,6 +87,20 @@ number means anything else.
   run record, so unrelated unreadable records and long run histories no
   longer block or slow a submit.
 
+### The client
+
+- **The tunnel replaces a dead connection to a runner at once after a
+  sleep or a runner restart.** A connection attempt that timed out while
+  another command's connection (an `attach`, a git push, the Mac app's sink
+  follow) was still open used to leave every new command to that runner
+  refused until the old connection's keepalive gave up: 35 s, or up to 5
+  minutes 20 s behind a push. Now, if nothing has come from the runner for
+  20 s, the tunnel closes its tailcat client, cutting the old connections,
+  and the same command connects on a new one; `run` and `attach` reattach
+  where they were. A runner heard from within 20 s keeps its connections,
+  and is replaced if it then stays silent for 20 s. See
+  [the tunnel](docs/reference/cli.md#the-tunnel).
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.

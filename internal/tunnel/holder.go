@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -61,6 +62,16 @@ var localEndDrain = 5 * time.Second
 // client, so it would never see the client close.
 var writeStall = 60 * time.Second
 
+// deadSilence is how long a Client that a dial has failed through may go
+// without a byte from its server before it is taken as dead and closed with
+// its streams. Every SSH connection the client package makes sends a
+// keepalive every 15 s, which the server answers, so a server that is there
+// is heard from at least that often while any stream is open; a failed dial
+// alone does not show the session is dead, and closing it would cut a
+// healthy attach. A laptop waking from sleep has heard nothing since before
+// it slept, so its dead Client is closed at the failed dial itself.
+var deadSilence = 20 * time.Second
+
 const (
 	// exitGrace is how long a winding-down holder keeps accepting after it has
 	// unlinked its sockets, so a connection that raced the exit is served.
@@ -93,23 +104,46 @@ type memberListener struct {
 	ln *net.UnixListener
 }
 
+// session is a destination's tailcat Client and when its server was last
+// heard from.
+type session struct {
+	*tailcat.Client
+	// heardAt is when bytes from the server last reached a local connection,
+	// in Unix nanoseconds of the wall clock, which (unlike the monotonic
+	// clock) counts the time a laptop slept; 0 until the first.
+	heardAt atomic.Int64
+}
+
+// silentFor is how long the server has not been heard from through s, at
+// now; a server never heard from has been silent forever.
+func (s *session) silentFor(now time.Time) time.Duration {
+	at := s.heardAt.Load()
+	if at == 0 {
+		return time.Duration(math.MaxInt64)
+	}
+	return now.Sub(time.Unix(0, at))
+}
+
 // dest is the tailcat Client for one destination address.
 type dest struct {
 	addr string
 	tag  string // short hash of the address: names the destination in the log
 
 	mu     sync.Mutex
-	client *tailcat.Client // nil when none is open
-	// streams counts local connections using client, a dial in flight included.
+	client *session // nil when none is open
+	// streams counts local connections using client, a dial in flight
+	// included. Streams of a Client already closed are not counted.
 	streams   int
 	idleSince time.Time
-	// bad is set when a dial through client failed. A Client that has lost its
-	// server answers nothing and does not recover (experiment 38, and the
-	// prototype in spike/tailcat_shared), so while it is bad no new dial goes
-	// to it, its streams end under their own timeouts, and the next dial after
-	// the last one makes a new Client. Bytes arriving from the server show it
-	// is working and clear the mark. Two Clients with one key must never
-	// overlap, so the old one is closed before the new one is made.
+	// bad is set when a dial through client failed while the server had been
+	// heard from within deadSilence. A Client that has lost its server
+	// answers nothing and does not recover (experiment 38, and the prototype
+	// in spike/tailcat_shared), so while it is bad no new dial goes to it.
+	// Bytes arriving from the server show it is working and clear the mark;
+	// deadSilence without any shows it is dead, and it is closed, cutting its
+	// streams, so that the next dial makes a new Client. Two Clients with one
+	// key must never overlap, so the old one is closed before the new one is
+	// made.
 	bad     bool
 	badFlag atomic.Bool // bad, readable without mu
 	// gen counts the times the bad mark was cleared. A dial that fails marks
@@ -120,7 +154,7 @@ type dest struct {
 
 var errStopping = errors.New("the tunnel is stopping")
 
-var errDestinationBad = errors.New("an earlier connection to it failed, and it has not answered since; it will be retried once its other connections have ended")
+var errDestinationBad = errors.New("an earlier connection to it failed, and it has not answered since; its other connections show within seconds whether it is alive, and if it is not a new connection is made")
 
 // serve listens on every member's socket and serves them until ctx is done or
 // the holder has nothing left to hold, then returns with the lock still held:
@@ -251,10 +285,10 @@ func (h *holder) handle(local net.Conn, m Member) {
 	}()
 	d := h.dest(m.Address)
 	// A Client that lost its server (the runner restarted, the laptop slept)
-	// answers nothing, so its dial times out and marks it bad. When no other
-	// stream holds it up it is closed at once, and the second attempt makes a
-	// new one, which connects in a moment.
-	var c *tailcat.Client
+	// answers nothing, so its dial times out. When no other stream holds it,
+	// or none has heard from the server for deadSilence, it is closed at once,
+	// and the second attempt makes a new one, which connects in a moment.
+	var c *session
 	var up net.Conn
 	for attempt := 0; ; attempt++ {
 		var err error
@@ -271,7 +305,9 @@ func (h *holder) handle(local net.Conn, m Member) {
 			break
 		}
 		h.log.Printf("%s: dial failed: %s", d.tag, transport.Redact(err.Error(), tailcat.Addr(d.addr)))
-		d.dialFailed(c, gen)
+		if d.dialFailed(c, gen) {
+			h.log.Printf("%s: nothing heard from the server for %v; closed the client and its streams", d.tag, deadSilence)
+		}
 		if attempt > 0 {
 			local.Close()
 			return
@@ -281,7 +317,7 @@ func (h *holder) handle(local net.Conn, m Member) {
 }
 
 // carry relays one stream dialled through c, then ends it.
-func (d *dest) carry(c *tailcat.Client, local, up net.Conn) {
+func (d *dest) carry(c *session, local, up net.Conn) {
 	defer d.release(c)
 	relay(local, up, func() { d.heard(c) })
 }
@@ -336,7 +372,7 @@ func (h *holder) dest(addr string) *dest {
 
 // acquire returns the destination's Client, making one if there is none, and
 // counts a stream on it.
-func (d *dest) acquire(h *holder) (*tailcat.Client, int, error) {
+func (d *dest) acquire(h *holder) (*session, int, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if h.stopped.Load() {
@@ -350,7 +386,7 @@ func (d *dest) acquire(h *holder) (*tailcat.Client, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		d.client = c
+		d.client = &session{Client: c}
 		h.log.Printf("%s: new client", d.tag)
 	}
 	d.streams++
@@ -358,25 +394,36 @@ func (d *dest) acquire(h *holder) (*tailcat.Client, int, error) {
 }
 
 // release ends a stream that dialled.
-func (d *dest) release(c *tailcat.Client) {
+func (d *dest) release(c *session) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.endStream(c)
 }
 
-// dialFailed ends a stream whose dial failed, and marks the Client bad.
-func (d *dest) dialFailed(c *tailcat.Client, gen int) {
+// dialFailed ends a stream whose dial failed. If the server has not been
+// heard from through c for deadSilence, c is dead: it is closed with its
+// streams, and dialFailed reports true. Otherwise c is marked bad.
+func (d *dest) dialFailed(c *session, gen int) (closed bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.client == c && d.gen == gen {
+		if c.silentFor(time.Now()) >= deadSilence {
+			d.closeLocked()
+			return true
+		}
 		d.bad = true
 		d.badFlag.Store(true)
 	}
 	d.endStream(c)
+	return false
 }
 
-// endStream is called with d.mu held.
-func (d *dest) endStream(c *tailcat.Client) {
+// endStream is called with d.mu held. A stream of a Client already closed
+// was uncounted when it was closed.
+func (d *dest) endStream(c *session) {
+	if d.client != c {
+		return
+	}
 	d.streams--
 	if d.streams > 0 {
 		return
@@ -387,8 +434,10 @@ func (d *dest) endStream(c *tailcat.Client) {
 	}
 }
 
-// heard clears the bad mark: the server sent bytes on a stream made through c.
-func (d *dest) heard(c *tailcat.Client) {
+// heard records that the server sent bytes on a stream made through c, and
+// clears the bad mark.
+func (d *dest) heard(c *session) {
+	c.heardAt.Store(time.Now().UnixNano())
 	if !d.badFlag.Load() {
 		return
 	}
@@ -401,18 +450,25 @@ func (d *dest) heard(c *tailcat.Client) {
 	}
 }
 
-// closeLocked closes the Client, with d.mu held so that nothing makes a new
-// one until this one is gone.
+// closeLocked closes the Client, which cuts any stream still on it, with d.mu
+// held so that nothing makes a new one until this one is gone: two Clients
+// with one key must never overlap. Close waits only for tailcat's own
+// goroutines (its network stack and engine), never for a relay, so holding
+// d.mu across it cannot deadlock with a relay that wants d.mu; the relays of
+// the cut streams wait for it, then find their Client gone (endStream).
 func (d *dest) closeLocked() {
 	if d.client != nil {
 		d.client.Close()
 		d.client = nil
 	}
+	d.streams = 0
+	d.idleSince = time.Now()
 	d.bad = false
 	d.badFlag.Store(false)
 }
 
-// reapIdle closes each Client that has had no stream for clientIdle.
+// reapIdle closes each Client that has had no stream for clientIdle, and each
+// bad one whose server has been silent for deadSilence.
 func (h *holder) reapIdle() {
 	h.mu.Lock()
 	dests := make([]*dest, 0, len(h.dests))
@@ -422,7 +478,12 @@ func (h *holder) reapIdle() {
 	h.mu.Unlock()
 	for _, d := range dests {
 		d.mu.Lock()
-		if d.client != nil && d.streams == 0 && time.Since(d.idleSince) >= clientIdle {
+		switch {
+		case d.client == nil:
+		case d.bad && d.client.silentFor(time.Now()) >= deadSilence:
+			h.log.Printf("%s: a dial failed and nothing has been heard from the server for %v; closing the client and its streams", d.tag, deadSilence)
+			d.closeLocked()
+		case d.streams == 0 && time.Since(d.idleSince) >= clientIdle:
 			h.log.Printf("%s: idle, closing client", d.tag)
 			d.closeLocked()
 		}
