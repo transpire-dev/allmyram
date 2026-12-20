@@ -55,14 +55,17 @@ func (d *telemetryDir) verboseRun(runner, runID string, size, lineBytes, batch i
 
 // TestMeasureVerboseRunOutput writes a run that printed -verbose-output-mib
 // MiB in 400-byte lines, -verbose-batch records a request, and asks for its
-// first page and one from the middle with the production limits, logging
-// the time and DuckDB's peak memory. It writes about 2.7 times the output
-// to a temporary directory.
+// first page and one from the middle with the production limits, its time
+// limit included, logging the time and DuckDB's peak memory. It writes
+// about 2.7 times the output to a temporary directory.
 //
 //	go test ./internal/sink -run TestMeasureVerboseRunOutput -v -verbose-output-mib 32
 func TestMeasureVerboseRunOutput(t *testing.T) {
 	if *verboseOutputMiB == 0 {
 		t.Skip("no -verbose-output-mib")
+	}
+	if *verboseBatch < 1 || *verboseBatch > 1000 {
+		t.Fatalf("-verbose-batch %d is not from 1 to 1000, the most the shipper sends", *verboseBatch)
 	}
 	d := newTelemetryDir(t)
 	size, lineBytes := *verboseOutputMiB<<20, 400
@@ -71,10 +74,13 @@ func TestMeasureVerboseRunOutput(t *testing.T) {
 
 	// Every tenth line is on stderr: the middle of each stream.
 	for _, from := range [][2]int64{{0, 0}, {int64(size) * 9 / 20, int64(size) / 20}} {
+		// The sink's own limit on a query's time.
+		ctx, cancel := context.WithTimeout(context.Background(), QueryTimeLimit)
 		began := time.Now()
-		r, err := q.run(context.Background(), outputRequest(1, from[0], from[1]))
+		r, err := q.run(ctx, outputRequest(1, from[0], from[1]))
+		cancel()
 		if err != nil {
-			t.Errorf("%d frames, %d a request; from %v: %v", frames, *verboseBatch, from, err)
+			t.Errorf("%d frames, %d a request; from %v: after %.2fs: %v", frames, *verboseBatch, from, time.Since(began).Seconds(), err)
 			continue
 		}
 		rows, err := sinkquery.Decode[sinkquery.OutputFrame](r.out)
