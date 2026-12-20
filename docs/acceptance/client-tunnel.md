@@ -225,9 +225,10 @@ before it slept. If the server was heard from in the last 20 s, one slow dial
 does not show the session is dead, so the Client is kept, marked bad, and its
 streams left alone; bytes from the server clear the mark, and 20 s of silence
 closes it within the tunnel's one-second check. The cut streams' commands do
-what a dropped connection makes them do: `run` and `attach` reattach from
-where they were, and the Mac app's sink follow reconnects; a git push in
-flight fails, as it would have at its own keepalive.
+what a dropped connection makes them do: `run` and `attach` following a run reattach from
+where they were, and the Mac app's sink follow reconnects; a snapshot push in
+flight fails, as it would have at its own keepalive, and that `run` fails
+before it submits.
 
 Tested with a real tailcat echo server (`internal/tunnel/integration_test.go`,
 `TestDialWithAStreamOpenAcrossARunnerRestartSucceeds`): with a stream left

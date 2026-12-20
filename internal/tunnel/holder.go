@@ -108,20 +108,36 @@ type memberListener struct {
 // heard from.
 type session struct {
 	*tailcat.Client
-	// heardAt is when bytes from the server last reached a local connection,
-	// in Unix nanoseconds of the wall clock, which (unlike the monotonic
-	// clock) counts the time a laptop slept; 0 until the first.
-	heardAt atomic.Int64
+	// heardAt and heardMono are when bytes from the server last reached a
+	// local connection: in Unix nanoseconds of the wall clock, 0 until the
+	// first, and by the monotonic clock as time since monoEpoch. The wall
+	// clock counts the time a laptop slept, which the monotonic one does not
+	// (on macOS or Linux); the monotonic one is not moved when the wall clock
+	// is set back. silentFor takes the longer of the two.
+	heardAt   atomic.Int64
+	heardMono atomic.Int64
+}
+
+// monoEpoch is what heardMono is measured from.
+var monoEpoch = time.Now()
+
+// hear records hearing from the server at now.
+func (s *session) hear(now time.Time) {
+	s.heardMono.Store(int64(now.Sub(monoEpoch)))
+	s.heardAt.Store(now.UnixNano())
 }
 
 // silentFor is how long the server has not been heard from through s, at
-// now; a server never heard from has been silent forever.
+// now (which must carry a monotonic reading, as time.Now's does); a server
+// never heard from has been silent forever.
 func (s *session) silentFor(now time.Time) time.Duration {
 	at := s.heardAt.Load()
 	if at == 0 {
 		return time.Duration(math.MaxInt64)
 	}
-	return now.Sub(time.Unix(0, at))
+	wall := now.Round(0).Sub(time.Unix(0, at))
+	mono := now.Sub(monoEpoch) - time.Duration(s.heardMono.Load())
+	return max(wall, mono)
 }
 
 // dest is the tailcat Client for one destination address.
@@ -437,7 +453,7 @@ func (d *dest) endStream(c *session) {
 // heard records that the server sent bytes on a stream made through c, and
 // clears the bad mark.
 func (d *dest) heard(c *session) {
-	c.heardAt.Store(time.Now().UnixNano())
+	c.hear(time.Now())
 	if !d.badFlag.Load() {
 		return
 	}

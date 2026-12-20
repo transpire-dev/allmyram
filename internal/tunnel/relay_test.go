@@ -363,9 +363,10 @@ func startOldStream(t *testing.T, h *holder, d *dest) (old *session, client, ser
 	return old, client, server, ch
 }
 
-// serverSays sends a byte from the server end of a stream and waits until the
-// holder has counted it as hearing from the server.
-func serverSays(t *testing.T, s *session, client, server net.Conn) {
+// serverSays sends a byte from the server end of a stream on d and waits until
+// the holder has counted it as hearing from the server and cleared any bad
+// mark.
+func serverSays(t *testing.T, d *dest, s *session, client, server net.Conn) {
 	t.Helper()
 	before := s.heardAt.Load()
 	if _, err := server.Write([]byte("k")); err != nil {
@@ -374,7 +375,7 @@ func serverSays(t *testing.T, s *session, client, server net.Conn) {
 	if _, err := io.ReadFull(client, make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the holder to hear the server", func() bool { return s.heardAt.Load() != before })
+	waitFor(t, "the holder to hear the server", func() bool { return s.heardAt.Load() != before && !d.badFlag.Load() })
 }
 
 // A laptop wakes from sleep with an attach stream still open on a Client
@@ -436,7 +437,7 @@ func TestDialFailureOnAClientStillHeardKeepsItUntilItFallsSilent(t *testing.T) {
 	h := testHolder()
 	d := h.dest("tcpbogus")
 	old, client, server, done := startOldStream(t, h, d)
-	serverSays(t, old, client, server)
+	serverSays(t, d, old, client, server)
 
 	c, gen, err := d.acquire(h)
 	if err != nil {
@@ -477,14 +478,14 @@ func TestBadClientThatIsHeardAgainIsKept(t *testing.T) {
 	h := testHolder()
 	d := h.dest("tcpbogus")
 	old, client, server, done := startOldStream(t, h, d)
-	serverSays(t, old, client, server)
+	serverSays(t, d, old, client, server)
 
 	c, gen, err := d.acquire(h)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d.dialFailed(c, gen)
-	serverSays(t, old, client, server)
+	serverSays(t, d, old, client, server)
 	old.heardAt.Store(time.Now().Add(-2 * deadSilence).UnixNano())
 	h.reapIdle()
 	again, _, err := d.acquire(h)
@@ -497,4 +498,35 @@ func TestBadClientThatIsHeardAgainIsKept(t *testing.T) {
 	}
 	client.Close()
 	waitDone(t, done, 5*time.Second, "the old stream")
+}
+
+// Silence is measured by both clocks and the longer counts: the wall clock
+// counts a laptop's sleep, which the monotonic clock does not, and the
+// monotonic clock still counts the time that passed when the wall clock is
+// set back.
+func TestSilenceCountsSleepAndSurvivesTheClockSetBack(t *testing.T) {
+	t0 := time.Now()
+	var s session
+	if got := s.silentFor(t0); got < deadSilence {
+		t.Errorf("a server never heard from has been silent %v, want forever", got)
+	}
+
+	s.hear(t0)
+	if got := s.silentFor(t0.Add(time.Second)); got != time.Second {
+		t.Errorf("a second after the server was heard, silentFor gave %v", got)
+	}
+
+	// The laptop slept an hour: the wall clock moved on past the time the
+	// server was heard; the monotonic clock did not.
+	s.heardAt.Store(t0.Add(-time.Hour).UnixNano())
+	if got := s.silentFor(t0.Add(time.Second)); got < time.Hour {
+		t.Errorf("after an hour's sleep silentFor gave %v, want at least an hour", got)
+	}
+
+	// The wall clock was set back an hour since the server was heard.
+	s.hear(t0)
+	s.heardAt.Store(t0.Add(time.Hour).UnixNano())
+	if got := s.silentFor(t0.Add(deadSilence)); got < deadSilence {
+		t.Errorf("with the wall clock set back, %v after the server was heard silentFor gave %v", deadSilence, got)
+	}
 }

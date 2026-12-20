@@ -96,9 +96,11 @@ number means anything else.
   refused until the old connection's keepalive gave up: 35 s, or up to 5
   minutes 20 s behind a push. Now, if nothing has come from the runner for
   20 s, the tunnel closes its tailcat client, cutting the old connections,
-  and the same command connects on a new one; `run` and `attach` reattach
-  where they were. A runner heard from within 20 s keeps its connections,
-  and is replaced if it then stays silent for 20 s. See
+  and the same command connects on a new one. `run` and `attach`
+  reattach where they were while following a run; a `run` cut while it
+  pushes its snapshot fails before submitting and has to be run again. A
+  runner heard from within 20 s keeps its connections, and is replaced if
+  it then stays silent for 20 s. See
   [the tunnel](docs/reference/cli.md#the-tunnel).
 - **The tunnel's log is capped.** At 4 MiB it moves to `log.1`, replacing
   the one there, and starts again, so a tunnel the Mac app keeps up all day
