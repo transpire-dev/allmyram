@@ -811,7 +811,7 @@ address has a new `MID`.
 | Behaviour | |
 |---|---|
 | Start | a command that finds no socket for its member starts the tunnel, detached from its terminal, and waits up to 12 s for it |
-| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network, and `run` and `attach` reconnect |
+| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network: `run` and `attach` following a run reconnect, and a `run` still pushing its snapshot fails before it submits and has to be run again |
 | Two configs, one key | the second config is refused, with an error naming the first |
 | Tailcat client | made on a destination's first connection, closed after 1 minute with no connection through it |
 | Exit | the tunnel exits when it holds no connection and no tailcat client, never earlier than 10 s after it was ready, and it removes its sockets and `config`; it also exits when its `lock` or `config` file is removed |
