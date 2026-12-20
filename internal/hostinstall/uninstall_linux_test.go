@@ -126,7 +126,7 @@ func TestRunnerUninstallRemovesEveryDropIn(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, f := range files {
-			if strings.Contains(f.Path, ".d/") && !slices.Contains(runnerDropIns, f.Path) {
+			if strings.HasPrefix(f.Path, unitDir) && strings.HasSuffix(filepath.Dir(f.Path), ".d") && !slices.Contains(runnerDropIns, f.Path) {
 				t.Errorf("data dir %q: uninstall leaves the drop-in %s (runnerDropIns %v)", dataDir, f.Path, runnerDropIns)
 			}
 		}

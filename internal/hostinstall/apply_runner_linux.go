@@ -99,7 +99,10 @@ var runnerUnits = []unitFiles{
 	{"allmyram-egress", []string{unitDir + "allmyram-egress.service", etcDir + "/egress.nft"}},
 	{"allmyram-warden", []string{unitDir + "allmyram-warden.service", unitDir + "allmyram.slice",
 		unitDir + "allmyram-jobs.slice", polkitRule, etcDir + "/warden.json", installedWarden,
-		hostrender.WardenDataDirDropIn}},
+		hostrender.WardenDataDirDropIn,
+		// systemd applies a changed slice setting when a unit next starts
+		// in the slice; the warden's restart is that start.
+		hostrender.SliceYieldDropIn}},
 	{"allmyram-runner", []string{unitDir + "allmyram-runner.service", runnerConfig, trustPath,
 		hostKeyPath, hostKeyPath + ".pub", installedAllmyram, hostrender.RunnerDataDirDropIn}},
 }
@@ -163,7 +166,7 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	// systemd-tmpfiles reads /etc/tmpfiles.d, which a host may not have made.
 	// The drop-ins go in directories of their own.
 	for _, f := range files {
-		if dir := filepath.Dir(f.Path); f.Path == tmpfilesRule || strings.HasSuffix(dir, ".d") {
+		if dir := filepath.Dir(f.Path); f.Path == tmpfilesRule || (strings.HasPrefix(dir, unitDir) && strings.HasSuffix(dir, ".d")) {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return fail(err)
 			}

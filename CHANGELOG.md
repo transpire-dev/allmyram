@@ -96,9 +96,9 @@ number means anything else.
   `allmyram.slice.d/50-yield-to-host.conf`. The warden and containerd
   are in that slice and yield with the jobs. The disk weight has an
   effect only where a disk uses the BFQ scheduler or `io.cost` is on;
-  `allmyram-warden install` prints a note when neither is so. A running
-  host takes the setting when the next unit starts in the slice, which
-  an upgrade's restart of the warden does.
+  `allmyram-warden install` prints a note when neither is so. Install
+  restarts the warden when the drop-in changes, which is when systemd
+  applies it; running jobs are left alone.
 - **A runner whose disk filled with logs gets going again by itself.**
   Below the [free-space floor](docs/reference/linux-runner.md#the-free-space-floor),
   once deleting unfetched artifacts is not enough, the runner deletes
