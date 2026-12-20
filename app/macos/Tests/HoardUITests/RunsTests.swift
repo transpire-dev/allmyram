@@ -808,6 +808,32 @@ import Testing
         #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
     }
 
+    /// A Try again under way as the trailing wait ends, after a failed
+    /// read: once it reads, the trailing read reads the pages left.
+    @Test func theTrailingReadGoesOnAfterATryAgainUnderWay() async {
+        let api = FixedActions(pages: [])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 1).pause)
+        #expect(m.outputError != nil)
+        let gate = Gate()
+        api.pages = [firstPage, secondPage]
+        api.gate = gate
+        api.gateFrom = 1
+        api.gateCount = 1
+        let r = running
+        let tryAgain = Task { await m.loadOutput(for: r) }
+        await settle { gate.waiting == 1 }
+        let e = ended
+        let trailing = Task { await m.follow(e, pause: { _ in }) }
+        for _ in 0..<20 { await Task.yield() }
+        gate.open()
+        await tryAgain.value
+        await trailing.value
+        #expect(api.asked.count == 3)
+        #expect(!m.more)
+        #expect(m.outputError == nil)
+    }
+
     /// A follow whose view went just as its pause ended reads nothing.
     @Test func aFollowCancelledAsItsPauseEndsReadsNothing() async {
         let api = FixedActions(pages: [secondPage])
