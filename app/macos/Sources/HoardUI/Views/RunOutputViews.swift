@@ -91,7 +91,7 @@ public struct RunWindowView: View {
     }
 
     public var body: some View {
-        Ticking(fixedClock, every: ClockTicks.interval(model.run.map { [$0] } ?? [])) { clock in
+        Ticking(fixedClock, every: ClockTicks.interval(model.run.map { [$0] } ?? [], live: model.live)) { clock in
             content(clock)
         }
     }
@@ -100,7 +100,7 @@ public struct RunWindowView: View {
         let detail = model.detail
         return Group {
             if let run = model.run {
-                let d = RunDetail(run, clock)
+                let d = RunDetail(run, clock, live: model.live)
                 VStack(alignment: .leading, spacing: 0) {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(alignment: .top, spacing: 10) {

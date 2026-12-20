@@ -139,7 +139,7 @@ public struct HoardWindow: View {
                 RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
                          live: model.runsLive, clock: fixedClock, inspectorShown: $model.inspectorShown)
             case .hoard:
-                Ticking(fixedClock, every: model.runs.tickInterval) { clock in
+                Ticking(fixedClock, every: model.runs.tickInterval(live: model.runsLive)) { clock in
                     HoardView(model.overview(clock))
                 }
             }

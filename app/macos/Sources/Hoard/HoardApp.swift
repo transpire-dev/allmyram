@@ -70,7 +70,7 @@ struct MenuContentView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Ticking(nil, every: model.runs.tickInterval) { clock in menu(clock) }
+        Ticking(nil, every: model.runs.tickInterval(live: model.runsLive)) { clock in menu(clock) }
     }
 
     private func menu(_ clock: ViewClock) -> some View {

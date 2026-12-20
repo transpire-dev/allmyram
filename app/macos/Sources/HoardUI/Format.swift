@@ -3,6 +3,7 @@
 
 import Foundation
 import HoardKit
+import Synchronization
 
 /// The moment and the time zone a view is drawn for. Views pass the time
 /// their timeline gives (see `Ticking`); tests and previews pass a fixed one.
@@ -21,9 +22,11 @@ public struct ViewClock: Sendable, Hashable {
 public enum ClockTicks {
     /// Each second while a run is running, as its duration counts seconds;
     /// otherwise every 15 seconds, which keeps "40s ago" and "5m ago" close
-    /// without redrawing a long list each second.
-    public static func interval(_ runs: [Run]) -> TimeInterval {
-        runs.contains { $0.state == .running } ? 1 : 15
+    /// without redrawing a long list each second. A picture that is not
+    /// `live` shows a running run's duration as of when it was last heard
+    /// from, which does not move.
+    public static func interval(_ runs: [Run], live: Bool = true) -> TimeInterval {
+        live && runs.contains { $0.state == .running } ? 1 : 15
     }
 }
 
@@ -129,11 +132,31 @@ public enum Format {
     private static let plain = CharacterSet(charactersIn:
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_./=:,+@%")
 
+    /// One formatter for each pattern and zone, kept: the views draw
+    /// every row's times again each tick. A DateFormatter may format from
+    /// several threads at once.
     private static func formatter(_ pattern: String, _ zone: TimeZone) -> DateFormatter {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = zone
-        f.dateFormat = pattern
-        return f
+        formatters.withLock { kept in
+            let key = FormatterKey(pattern: pattern, zone: zone)
+            if let f = kept[key] { return f.formatter }
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = zone
+            f.dateFormat = pattern
+            kept[key] = SharedFormatter(formatter: f)
+            return f
+        }
     }
+
+    private struct FormatterKey: Hashable {
+        var pattern: String
+        var zone: TimeZone
+    }
+
+    /// A formatter set up once and only read after.
+    private struct SharedFormatter: @unchecked Sendable {
+        let formatter: DateFormatter
+    }
+
+    private static let formatters = Mutex<[FormatterKey: SharedFormatter]>([:])
 }

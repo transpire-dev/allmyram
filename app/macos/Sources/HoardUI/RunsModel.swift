@@ -67,7 +67,7 @@ public final class RunsModel {
     }
 
     /// How often the list and the detail are drawn again: see `ClockTicks`.
-    public var tickInterval: TimeInterval { ClockTicks.interval(store.runs) }
+    public func tickInterval(live: Bool) -> TimeInterval { ClockTicks.interval(store.runs, live: live) }
 
     public var selectedRun: Run? {
         guard let s = selection else { return nil }

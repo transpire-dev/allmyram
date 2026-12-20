@@ -15,13 +15,19 @@ public final class RunWindowModel {
     @ObservationIgnored private let store: HoardStore
     /// The run as last seen in the store.
     @ObservationIgnored private var held: Run?
+    @ObservationIgnored private let isLive: @MainActor () -> Bool
 
-    init(runID: String, detail: RunDetailModel, store: HoardStore) {
+    /// `live` says whether the picture is live, as `AppModel.runsLive`.
+    init(runID: String, detail: RunDetailModel, store: HoardStore, live: @escaping @MainActor () -> Bool = { true }) {
         self.runID = runID
         self.detail = detail
         self.store = store
+        self.isLive = live
         held = store.runs.first { $0.id == runID }
     }
+
+    /// Whether the picture is live: see `RunDetail`.
+    public var live: Bool { isLive() }
 
     private var current: Run? {
         if let r = store.runs.first(where: { $0.id == runID }) { return r }

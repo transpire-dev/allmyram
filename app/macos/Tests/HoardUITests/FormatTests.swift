@@ -104,5 +104,8 @@ import Testing
         #expect(ClockTicks.interval(runs(Fixtures.runsAllWell)) == 1)
         #expect(ClockTicks.interval(runs([Fixtures.runPassed, Fixtures.runFailed])) == 15)
         #expect(ClockTicks.interval([]) == 15)
+        // With the feed lost, a running run's duration stops at when it was
+        // last heard from, so only the relative times move.
+        #expect(ClockTicks.interval(runs(Fixtures.runsAllWell), live: false) == 15)
     }
 }

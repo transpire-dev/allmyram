@@ -27,14 +27,14 @@ public struct RunsView: View {
     }
 
     public var body: some View {
-        Ticking(fixedClock, every: runs.tickInterval) { clock in
+        Ticking(fixedClock, every: runs.tickInterval(live: live)) { clock in
             table(clock)
         }
         .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
         .inspector(isPresented: $inspectorShown) {
             GeometryReader { pane in
-                Ticking(fixedClock, every: runs.tickInterval) { clock in
-                    RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
+                Ticking(fixedClock, every: runs.tickInterval(live: live)) { clock in
+                    RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock, live: live)
                 }
                 .frame(width: pane.size.width, height: pane.size.height)
             }
@@ -171,17 +171,20 @@ public struct RunDetailView: View {
     let run: Run?
     let detail: RunDetailModel?
     let clock: ViewClock
+    /// Whether the picture is live: see `RunDetail`.
+    let live: Bool
     @State private var confirmingCancel = false
 
-    public init(run: Run?, detail: RunDetailModel?, clock: ViewClock) {
+    public init(run: Run?, detail: RunDetailModel?, clock: ViewClock, live: Bool = true) {
         self.run = run
         self.detail = detail
         self.clock = clock
+        self.live = live
     }
 
     public var body: some View {
         if let run, let detail {
-            content(run, detail, RunDetail(run, clock))
+            content(run, detail, RunDetail(run, clock, live: live))
                 // The run ID and whether it is from elsewhere too: a run
                 // selected before its output could be asked for gets its
                 // first page once it can be.

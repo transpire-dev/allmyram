@@ -325,12 +325,43 @@ import Testing
         #expect(untimed["Command"] == "swift test")
     }
 
+    /// The sink's memory limit and reservation come from the container
+    /// limit a VM does not have: a macOS run's usage leaves them out.
+    @Test func aMacOSRunsUsageHasNoContainerReservation() {
+        let d = RunDetail(run(#"""
+        {"run_id":"r-1","runner":"macbook","state":"ended","submit":{"target":"macos","repo_path":"/src/example",
+         "repo_key":"rk","snapshot":"9fceb02","image":"","command":["swift","test"],
+         "limits":{"memory_bytes":0,"cpu_millis":0,"pids":0},"client_version":"v0.1.0"},
+         "end":{"reason":"Completed","exit_code":0,"from":"sink","usage":{"memory_peak_bytes":1048576,"cpu_seconds":30},
+                "sink":{"memory_limit_bytes":0,"used_gib_minutes":0.1,"reserved_gib_minutes":0,"core_minutes":0.5}}}
+        """#), clock)
+        let usage = d.groups.first { $0.title == "Usage" }?.fields.map(\.label)
+        #expect(usage == ["Peak memory", "CPU time", "Used", "CPU"])
+        let linux = RunDetail(run(Fixtures.runFailed), clock).groups.first { $0.title == "Usage" }?.fields.map(\.label)
+        #expect(linux?.contains("Memory limit") == true)
+        #expect(linux?.contains("Reserved") == true)
+    }
+
     /// A Linux run, and one recorded before targets were, show their image
     /// and limits and no target.
     @Test func detailsOfALinuxRunHaveNoTarget() {
         let job = Dictionary(uniqueKeysWithValues: RunDetail(run(Fixtures.runFailed), clock).groups.last!.fields.map { ($0.label, $0.value) })
         #expect(job["Target"] == nil)
         #expect(job["Image"] != nil)
+    }
+
+    /// With the feed lost, a running run's detail stops counting at when it
+    /// was last heard from, as its row does, however late the clock.
+    @Test func detailsOfARunningRunWhileThePictureIsNotLive() {
+        let later = ViewClock(now: clock.now.addingTimeInterval(3600), timeZone: clock.timeZone)
+        let r = run(Fixtures.runRunningCheck)
+        let stale = RunDetail(r, later, live: false)
+        #expect(stale.summary == "running on alpha, for 11m+ when last heard from")
+        #expect(stale.groups[0].fields.first { $0.label == "Duration" }?.value == "11m+")
+        #expect(RunRow(r, later, live: false).duration == "11m+")
+        let live = RunDetail(r, later)
+        #expect(live.summary == "running on alpha, for 1h12m so far")
+        #expect(live.groups[0].fields.first { $0.label == "Duration" }?.value == "1h12m")
     }
 
     @Test func detailsOfARunningRunAndOneFromElsewhere() {
@@ -667,6 +698,10 @@ import Testing
         let afterRows = after?.numberOfRows ?? -1
         let splitHeight = findSplit(controller.view)?.frame.height ?? 0
         window.close()
+        // Take the view out of the window: its timeline and the output
+        // follow would otherwise go on, in a closed window, through the
+        // tests after this one.
+        window.contentViewController = nil
         #expect(beforeRows == 88)
         #expect(afterRows == 88)
         #expect(splitHeight > 0 && splitHeight <= 800, "splitHeight=\(splitHeight)")
@@ -733,6 +768,71 @@ import Testing
         await m.follow(ended, pause: pauses.pause)
         #expect(api.asked.count == 1)
         #expect(pauses.asked.count == 1)
+    }
+
+    /// More than a page can be left when the run ends: the trailing read
+    /// goes on until the sink says there is no more.
+    @Test func theTrailingReadReadsEveryPageLeft() async {
+        let api = FixedActions(pages: [firstPage, secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        let pauses = Pauses()
+        await m.follow(ended, pause: pauses.pause)
+        #expect(pauses.asked == [RunDetailModel.trailingWait])
+        #expect(api.asked.count == 2)
+        #expect(!m.more)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+    }
+
+    /// A failed read is not repeated each interval, as when the laptop has
+    /// no sink; once Try again reads, following goes on.
+    @Test func aFailedReadStopsTheReadsUntilOneSucceeds() async {
+        let api = FixedActions(pages: [])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 3).pause)
+        #expect(api.asked.count == 1)
+        #expect(m.outputError != nil)
+        api.pages = [firstPage, secondPage]
+        await m.loadOutput(for: running)
+        await m.follow(running, pause: Pauses(stopAfter: 1).pause)
+        #expect(api.asked.count == 3)
+        #expect(m.outputError == nil)
+    }
+
+    /// Pauses that end only when the test says.
+    @MainActor final class Ticker {
+        private var waiting: [CheckedContinuation<Void, any Error>] = []
+        var count: Int { waiting.count }
+        func pause(_: Duration) async throws {
+            try await withCheckedThrowingContinuation { waiting.append($0) }
+        }
+        /// Ends the pause that began first.
+        func tickOne() { waiting.removeFirst().resume() }
+        func stop() { let w = waiting; waiting = []; w.forEach { $0.resume(throwing: CancellationError()) } }
+    }
+
+    /// The pane and the run's window share one model: following it from
+    /// both reads once each interval, not twice, however their pauses fall.
+    @Test func twoViewsFollowingOneRunReadOnceEachInterval() async {
+        let api = FixedActions(pages: [firstPage, secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let ticker = Ticker()
+        let r = running
+        let pane = Task { await m.follow(r, pause: ticker.pause) }
+        await settle { ticker.count == 1 }
+        let window = Task { await m.follow(r, pause: ticker.pause) }
+        await settle { ticker.count == 2 }
+        for interval in 1...2 {
+            // The pane's pause ends and it reads; then the window's.
+            ticker.tickOne()
+            await settle { ticker.count == 2 && !m.loading }
+            ticker.tickOne()
+            await settle { ticker.count == 2 && !m.loading }
+            #expect(api.asked.count == interval)
+        }
+        ticker.stop()
+        await pane.value
+        await window.value
     }
 
     @Test func aRunThatHadEndedIsNotFollowed() async {

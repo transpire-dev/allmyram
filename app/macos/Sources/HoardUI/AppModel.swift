@@ -68,7 +68,7 @@ public final class AppModel {
     public func runWindow(_ id: String) -> RunWindowModel {
         if let w = runWindows[id] { return w }
         let detail = runs.detail?.runID == id ? runs.detail! : runs.newDetail(id)
-        let w = RunWindowModel(runID: id, detail: detail, store: store)
+        let w = RunWindowModel(runID: id, detail: detail, store: store) { [weak self] in self?.runsLive ?? false }
         runWindows[id] = w
         return w
     }
