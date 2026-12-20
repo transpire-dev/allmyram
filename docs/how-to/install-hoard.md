@@ -124,8 +124,8 @@ Settings' Agent Skill section says whether the `using-allmyram` skill for
 coding agents is installed, in `~/.claude/skills` for Claude Code and
 `~/.agents/skills` for agents that read that directory. Choose Install Agent
 Skill to install it from the `allmyram` inside Hoard. Hoard replaces only a
-copy it wrote itself; when something else is there, Settings shows the `mv`
-command that moves it aside. [Install the agent
+copy it wrote itself and nobody changed; when something else is there,
+Settings shows an `mv` command that moves it aside to a free path. [Install the agent
 skill](set-up-the-laptop.md#install-the-agent-skill) says more, and
 `allmyram link-skill` does the same in Terminal.
 
@@ -134,21 +134,28 @@ skill](set-up-the-laptop.md#install-the-agent-skill) says more, and
 Hoard does not update itself. Download the new release's zip, and replace
 `Hoard.app` in Applications. Quit Hoard first. The `allmyram` command
 follows, as above, and Settings are kept. The agent skill is a copy, so it
-does not follow: Settings says it is from another allmyram until you choose
-Install Agent Skill again.
+does not follow: when the new release's skill differs, Settings says the
+installed one is from another allmyram, and Install Agent Skill replaces it.
 
 ## Uninstall
 
-1. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
-2. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`
+1. If you installed the agent skill, first ask which copies are unchanged,
+   while the command is still there:
+
+    ```sh
+    allmyram link-skill --check
+    ```
+
+    Remove each path it says is installed, or a copy from another allmyram,
+    with `rm -r` and that path. Leave a path it calls a link or something
+    else: that is yours, or a copy you changed.
+
+2. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
+3. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`
    shows where it points. If that is
    `Contents/Helpers/allmyram` inside the `Hoard.app` you just trashed, the
    link now points nowhere; remove it with `rm ~/.local/bin/allmyram`. If
    it shows a file, or a link into another copy of Hoard, leave it.
-3. If you installed the agent skill, remove its copies with
-   `rm -r ~/.claude/skills/using-allmyram ~/.agents/skills/using-allmyram`.
-   Check first with `ls -la` that each is a directory holding
-   `.allmyram-skill`; a link there is one you made, so leave it.
 4. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
 
 This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to

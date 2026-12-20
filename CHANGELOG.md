@@ -99,8 +99,8 @@ number means anything else.
   [`allmyram link-skill`](docs/reference/link-skill.md).
 - **Hoard's Settings has an Install Agent Skill button**, under the
   command-line tool, which runs `link-skill` with the `allmyram` inside
-  Hoard and shows what is installed where. The skill is a copy, so after
-  upgrading Hoard, choose it again.
+  Hoard and shows what is installed where. The skill is a copy: after an
+  upgrade whose skill differs, Settings offers to replace it.
 
 ## v0.1.4 (2026-12-19)
 

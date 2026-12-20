@@ -32,9 +32,9 @@ Then:
 5. If a coding agent such as Claude Code works in your checkouts, install
    the `using-allmyram` skill, which teaches it when and how to send work
    to your runners: run `allmyram link-skill`, or choose Install Agent
-   Skill in Hoard's Settings. [Install the agent
-   skill](docs/how-to/set-up-the-laptop.md#install-the-agent-skill) says
-   where it goes.
+   Skill in Hoard's Settings. Releases after v0.1.4 have both. [Install
+   the agent skill](docs/how-to/set-up-the-laptop.md#install-the-agent-skill)
+   says where it goes, and what to do with an older release.
 
 Something not working? Each guide ends with what to do when a step fails;
 [Look after keys and machines](docs/how-to/look-after-keys-and-machines.md)
