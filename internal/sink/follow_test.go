@@ -576,9 +576,14 @@ func TestHubRefusesTheNinthFollower(t *testing.T) {
 }
 
 // appendHeartbeats appends n heartbeats for alpha, each under 1 s and all
-// under 2 s.
+// under 2 s, or 10 s under the race detector: there 1000 appends take about
+// 2 s on their own.
 func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 	t.Helper()
+	allowed := 2 * time.Second
+	if raceDetector {
+		allowed = 10 * time.Second
+	}
 	begun := time.Now()
 	for i := range n {
 		b := telemetry.HeartbeatMetrics(telemetry.Resource{Runner: "alpha"}, hb(from.Add(time.Duration(i)*time.Second), 1<<30))
@@ -611,8 +616,8 @@ func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 			t.Fatalf("append %d took %v, want under 1 s", i, r.took)
 		}
 	}
-	if took := time.Since(begun); took > 2*time.Second {
-		t.Errorf("%d appends took %v, want under 2 s", n, took)
+	if took := time.Since(begun); took > allowed {
+		t.Errorf("%d appends took %v, want under %v", n, took, allowed)
 	}
 }
 

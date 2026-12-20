@@ -1093,6 +1093,14 @@ func TestRejectedBatchesLoggedOnceUntilSuccess(t *testing.T) {
 func TestJobOutputRejectionsLoggedOncePerRun(t *testing.T) {
 	env := newSink(t, 1<<10)
 	env.connect()
+	// connect only starts the Collector dialling. A send before it attaches
+	// gets ErrNotConnected and is tried again, and both tries are counted,
+	// so the exact counts below need the connection first.
+	select {
+	case <-env.exp.Attached():
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the sink to attach")
+	}
 	sender := &countingSender{Exporter: env.exp}
 	log, logs := testLogger(t, "shipper")
 	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)

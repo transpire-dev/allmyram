@@ -419,6 +419,22 @@ func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string
 	if err != nil {
 		t.Skip("python3 not installed")
 	}
+	// The probe runs in probeImage's Python. Before 3.10 socket.timeout is not
+	// a TimeoutError, so the probe would call an unanswered connection reached;
+	// macOS's own /usr/bin/python3 is 3.9.
+	// -S: no site hooks, so the first line of stdout is this answer.
+	var versionErr bytes.Buffer
+	version := exec.Command(py, "-I", "-S", "-c", "import sys; print('%d.%d' % sys.version_info[:2], sys.version_info >= (3, 10))")
+	version.Stderr = &versionErr
+	said, err := version.Output()
+	first, _, _ := strings.Cut(string(said), "\n")
+	v, newEnough, ok := strings.Cut(first, " ")
+	if err != nil || !ok || (newEnough != "True" && newEnough != "False") {
+		t.Fatalf("%s did not say its version: %v\nstdout:\n%s\nstderr:\n%s", py, err, said, versionErr.String())
+	}
+	if newEnough == "False" {
+		t.Skipf("%s is Python %s, older than the 3.10 probe.py needs (it runs in %s)", py, v, probeImage)
+	}
 	script := filepath.Join(t.TempDir(), "probe.py")
 	if err := os.WriteFile(script, []byte(probeScript), 0o600); err != nil {
 		t.Fatal(err)
