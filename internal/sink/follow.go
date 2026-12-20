@@ -423,6 +423,9 @@ func readHeartbeat(runner string, rm *metricspb.ResourceMetrics) (sinkquery.Hear
 			case "allmyram.host.memory.hoardable":
 				v := pointInt(points[0])
 				hb.HoardableBytes = &v
+			case "allmyram.host.memory.available_for_jobs":
+				v := pointInt(points[0])
+				hb.AvailableForJobsBytes = &v
 			case "allmyram.host.cpu.idle_cores":
 				hb.IdleCores = finite(pointValue(points[0]))
 			case "allmyram.host.memory.pressure":

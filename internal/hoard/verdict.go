@@ -30,7 +30,8 @@ const CertWarning = 7 * 24 * time.Hour
 // judge is h's verdict and its problems, worst first: every problem that
 // makes it wrong (a runner lost, then a host certificate ended), then every
 // one that needs attention (a host certificate within CertWarning of its
-// end, then the sink not answering), runners before the sink. problems is
+// end, then an up runner too old to say how much memory is left for new
+// jobs, then the sink not answering), runners before the sink. problems is
 // [] when there are none.
 //
 // A quiet runner is not a problem: one that sleeps when idle, like a
@@ -69,6 +70,11 @@ func judge(h Health) (verdict string, problems []Problem) {
 	}
 	for _, r := range h.Runners {
 		cert(r.Name+"'s", r.HostCert)
+	}
+	for _, r := range h.Runners {
+		if r.State == RunnerUp && r.HoardableBytes != nil && r.AvailableForJobsBytes == nil {
+			attention = append(attention, r.Name+" does not say how much memory is left for new jobs: it runs an older allmyram")
+		}
 	}
 	if h.Sink.Name != "" {
 		cert("the sink "+h.Sink.Name+"'s", h.Sink.HostCert)

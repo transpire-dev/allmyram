@@ -333,6 +333,8 @@ select cast(runner as varchar) as runner,
        cast(arg_max(value, time_ns) filter (where name = 'allmyram.runner.uptime') as double) as uptime_seconds,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.hoardable' and time_ns = latest) as bigint)
            as hoardable_bytes,
+       cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.available_for_jobs' and time_ns = latest) as bigint)
+           as available_for_jobs_bytes,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.cpu.idle_cores' and time_ns = latest) as double)
            as idle_cores,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.pressure' and "window" = 'some'

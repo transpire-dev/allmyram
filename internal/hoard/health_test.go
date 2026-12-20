@@ -70,7 +70,7 @@ func rowTimep(t time.Time) *sinkquery.Time { return &sinkquery.Time{Time: t} }
 func statesRows(clock time.Time) ([]sinkquery.Runner, []sinkquery.ActiveRun) {
 	beat := func(age float64) time.Time { return clock.Add(-time.Duration(age * float64(time.Second))) }
 	runners := []sinkquery.Runner{
-		{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: beat(10)}, AgeSeconds: 10, HoardableBytes: int64p(8 << 30)},
+		{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: beat(10)}, AgeSeconds: 10, HoardableBytes: int64p(8 << 30), AvailableForJobsBytes: int64p(2 << 30)},
 		{Runner: "bravo", LastHeartbeat: sinkquery.Time{Time: beat(600)}, AgeSeconds: 600},
 		{Runner: "charlie", LastHeartbeat: sinkquery.Time{Time: beat(600)}, AgeSeconds: 600, HoardableBytes: int64p(2 << 30)},
 	}
@@ -127,6 +127,9 @@ func checkStates(t *testing.T, hl Health, clock time.Time) {
 	}
 	if alpha.HoardableBytes == nil || *alpha.HoardableBytes != 8<<30 {
 		t.Errorf("alpha's hoardable bytes = %v; want %d", alpha.HoardableBytes, int64(8<<30))
+	}
+	if alpha.AvailableForJobsBytes == nil || *alpha.AvailableForJobsBytes != 2<<30 {
+		t.Errorf("alpha's bytes available for jobs = %v; want %d", alpha.AvailableForJobsBytes, int64(2<<30))
 	}
 	if got := runnerByName(t, hl, "bravo"); got.HoardableBytes != nil || len(got.ActiveRuns) != 0 {
 		t.Errorf("bravo = %+v; want no hoardable bytes and no active runs", got)

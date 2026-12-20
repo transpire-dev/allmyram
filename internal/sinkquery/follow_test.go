@@ -18,19 +18,20 @@ func ptr[T any](v T) *T { return &v }
 // alphaHeartbeat is the heartbeat of the literal heartbeatJSON.
 func alphaHeartbeat() Heartbeat {
 	return Heartbeat{
-		Runner:             "alpha",
-		Time:               at(1765807620250000000),
-		Received:           at(1765807620400000000),
-		UptimeSeconds:      3600,
-		HoardableBytes:     ptr(int64(8589934592)),
-		IdleCores:          ptr(2.5),
-		MemoryPressureSome: ptr(0.1),
-		CPUPressureSome:    ptr(0.0),
-		ActiveRuns:         []HeartbeatRun{{RunID: id1, MemoryBytes: 1048576, CPUSeconds: 12.5}},
+		Runner:                "alpha",
+		Time:                  at(1765807620250000000),
+		Received:              at(1765807620400000000),
+		UptimeSeconds:         3600,
+		HoardableBytes:        ptr(int64(8589934592)),
+		AvailableForJobsBytes: ptr(int64(2147483648)),
+		IdleCores:             ptr(2.5),
+		MemoryPressureSome:    ptr(0.1),
+		CPUPressureSome:       ptr(0.0),
+		ActiveRuns:            []HeartbeatRun{{RunID: id1, MemoryBytes: 1048576, CPUSeconds: 12.5}},
 	}
 }
 
-const heartbeatJSON = `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}`
+const heartbeatJSON = `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}`
 
 func TestFollowLinesMarshalAsWritten(t *testing.T) {
 	hb := alphaHeartbeat()
@@ -113,12 +114,12 @@ func TestFollowSnapshotWithNoRunners(t *testing.T) {
 func TestHeartbeatWithNoRunsSaysEmptyList(t *testing.T) {
 	hb := alphaHeartbeat()
 	hb.ActiveRuns = []HeartbeatRun{}
-	hb.HoardableBytes = nil
+	hb.HoardableBytes, hb.AvailableForJobsBytes = nil, nil
 	b, err := json.Marshal(hb)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":null,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[]}`
+	want := `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":null,"available_for_jobs_bytes":null,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[]}`
 	if string(b) != want {
 		t.Errorf("marshalled\n got %s\nwant %s", b, want)
 	}

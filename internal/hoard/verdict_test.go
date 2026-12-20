@@ -109,6 +109,19 @@ func TestVerdictProblems(t *testing.T) {
 		{"no sink", func(h *Health) {
 			h.Sink = SinkHealth{SinkStatus: SinkStatus{Skipped: "the laptop has no sink"}}
 		}, VerdictOK, []string{}},
+		// A runner from before available_for_jobs_bytes says how much it
+		// lends in all but not how much is left: the figure is missing,
+		// and the hoard says why.
+		{"older runner", func(h *Health) {
+			h.Runners[0].HoardableBytes = int64p(40 << 30)
+		}, VerdictAttention, []string{"alpha does not say how much memory is left for new jobs: it runs an older allmyram"}},
+		{"older runner quiet", func(h *Health) {
+			h.Runners[0].State, h.Runners[0].LastHeartbeat = RunnerQuiet, &quietBeat
+			h.Runners[0].HoardableBytes = int64p(40 << 30)
+		}, VerdictOK, []string{}},
+		{"runner that says both", func(h *Health) {
+			h.Runners[0].HoardableBytes, h.Runners[0].AvailableForJobsBytes = int64p(40<<30), int64p(0)
+		}, VerdictOK, []string{}},
 		{"young sink", func(h *Health) {
 			h.Runners[0].State, h.Runners[0].LastHeartbeat = "", nil
 		}, VerdictOK, []string{}},

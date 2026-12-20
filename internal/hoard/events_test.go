@@ -21,18 +21,19 @@ func float64p(f float64) *float64 { return &f }
 // eventAlpha is runner alpha, up, with one run in flight.
 func eventAlpha() RunnerHealth {
 	return RunnerHealth{
-		Name:           "alpha",
-		State:          RunnerUp,
-		LastHeartbeat:  &Time{time.Date(2026, 12, 15, 14, 6, 59, 850000000, time.UTC)},
-		AgeSeconds:     float64p(0.4),
-		HoardableBytes: int64p(8589934592),
-		ActiveRuns:     []ActiveRun{{RunID: "r-0000000000000001", MemoryBytes: 1048576, CPUSeconds: 12.5}},
-		HostCert:       Cert{Expires: &Time{time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)}, DaysLeft: intp(29)},
+		Name:                  "alpha",
+		State:                 RunnerUp,
+		LastHeartbeat:         &Time{time.Date(2026, 12, 15, 14, 6, 59, 850000000, time.UTC)},
+		AgeSeconds:            float64p(0.4),
+		HoardableBytes:        int64p(8589934592),
+		AvailableForJobsBytes: int64p(2147483648),
+		ActiveRuns:            []ActiveRun{{RunID: "r-0000000000000001", MemoryBytes: 1048576, CPUSeconds: 12.5}},
+		HostCert:              Cert{Expires: &Time{time.Date(2027, 1, 14, 0, 0, 0, 0, time.UTC)}, DaysLeft: intp(29)},
 	}
 }
 
 const eventAlphaJSON = `{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,` +
-	`"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],` +
+	`"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],` +
 	`"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}`
 
 // eventBravo is runner bravo, quiet, its last heartbeat with no host reading.
@@ -48,7 +49,7 @@ func eventBravo() RunnerHealth {
 }
 
 const eventBravoJSON = `{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,` +
-	`"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}`
+	`"hoardable_bytes":null,"available_for_jobs_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}`
 
 func eventHealth() Health {
 	return Health{

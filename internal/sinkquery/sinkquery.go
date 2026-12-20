@@ -323,14 +323,20 @@ func (t *Time) UnmarshalJSON(b []byte) error {
 
 // Runner is a row of runners: one runner's latest heartbeat.
 type Runner struct {
-	Runner             string   `json:"runner"`
-	LastHeartbeat      Time     `json:"last_heartbeat"`
-	AgeSeconds         float64  `json:"age_seconds"` // by the sink's clock when it answered
-	UptimeSeconds      float64  `json:"uptime_seconds"`
-	HoardableBytes     *int64   `json:"hoardable_bytes"` // null, as the next three, when the latest heartbeat did not read the host
-	IdleCores          *float64 `json:"idle_cores"`
-	MemoryPressureSome *float64 `json:"memory_pressure_some"`
-	CPUPressureSome    *float64 `json:"cpu_pressure_some"`
+	Runner        string  `json:"runner"`
+	LastHeartbeat Time    `json:"last_heartbeat"`
+	AgeSeconds    float64 `json:"age_seconds"` // by the sink's clock when it answered
+	UptimeSeconds float64 `json:"uptime_seconds"`
+	// HoardableBytes is the memory the runner lends to jobs in all,
+	// counting what running jobs hold; AvailableForJobsBytes is what is
+	// left of it for new jobs. Each is null, as are the rest of the host's
+	// readings, when the latest heartbeat did not read the host;
+	// AvailableForJobsBytes is also null from a runner older than it.
+	HoardableBytes        *int64   `json:"hoardable_bytes"`
+	AvailableForJobsBytes *int64   `json:"available_for_jobs_bytes"`
+	IdleCores             *float64 `json:"idle_cores"`
+	MemoryPressureSome    *float64 `json:"memory_pressure_some"`
+	CPUPressureSome       *float64 `json:"cpu_pressure_some"`
 }
 
 // RunEnd is a row of runs: how one run ended, as its runner reported it.
