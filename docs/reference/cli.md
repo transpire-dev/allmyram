@@ -176,14 +176,17 @@ container of the job together.
 
 With `--detach`, `run` sends the snapshot, submits the job, records the
 submit and the run ID in the ledger, asks the runner whether the run failed
-to start, prints the run ID alone on stdout and exits 0. The runner answers
-the submit once it has created the run's sandbox, so the job's command may
-still be waiting for its services, and may yet fail to start if one never
-becomes healthy; `status` and `attach` then say so. The runner needs
+to start, prints the run ID alone on stdout and exits 0. The runner normally
+answers the submit once it has created the run's sandbox (a submit retried
+after a lost reply may find the run still starting), so the job's command
+may still be waiting for its services, and may yet fail to start; `status`
+and `attach` then say so. The runner needs
 nothing more from the client. Before the run ID is printed, Ctrl-C or
 SIGTERM cancels the run as for an attached `run`, with exit 130; after it,
-a signal to the client reaches no run. Besides the warnings any `run`
-prints, stderr gets this line:
+a signal to the client reaches no run. stdout never carries anything but
+the run ID, even when such a cancel finds the job already finished: its
+output is left for `attach`. Besides the warnings any `run` prints, stderr
+gets this line:
 
 ```
 allmyram: run RUN goes on without this client; follow it with: allmyram attach --runner NAME RUN

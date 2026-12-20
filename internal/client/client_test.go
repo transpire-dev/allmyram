@@ -1995,6 +1995,37 @@ func TestInterruptDuringDetachedSubmitCancelsTheRun(t *testing.T) {
 	}
 }
 
+// A detached run's stdout carries its run ID and nothing else: when an
+// interrupt before the handoff finds the job already finished, its output
+// is not replayed there, so a caller capturing the ID never gets output
+// instead.
+func TestInterruptedDetachKeepsJobOutputOffStdout(t *testing.T) {
+	g := newRig(t)
+	entered, release := holdSubmits(g)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(0)
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	}()
+	<-entered
+	signalSelf(t, syscall.SIGTERM)
+	<-intr.Cancel.Done()
+	close(release)
+	// The exit status is how the run ended, by the cancel or before it,
+	// whichever the runner saw first.
+	c2 := waitCode(t, code, 10*time.Second)
+	if stdout.String() != "" {
+		t.Errorf("stdout %q (exit %d), want nothing: neither a run ID nor the job's output", stdout.String(), c2)
+	}
+}
+
 // A second interrupt before the reply ends the wait, and the client says a
 // run may have started, which it can't name.
 func TestSecondInterruptDuringSubmit(t *testing.T) {

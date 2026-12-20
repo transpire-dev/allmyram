@@ -940,6 +940,12 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	// its submit in the ledger.
 	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: c.submitRecord(ctx, req, repo, branch, sha)})
 	f := &follower{c: c, key: key, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
+	if req.Detach {
+		// A detached run's stdout carries its run ID alone: should an
+		// interrupt before the handoff find the job finished, its output
+		// is left for attach.
+		f.stdout = io.Discard
+	}
 	// The runner starts the run (the image pull included) before it
 	// answers, so an interrupt here must not drop the submit: the run would
 	// go on unseen. The submit is bounded only by a second interrupt, and an
@@ -996,7 +1002,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return f.cancelRun()
 	}
 	if req.Detach {
-		return f.detach(ctx)
+		return f.detach(ctx, stdout)
 	}
 	return f.follow(ctx)
 }
@@ -1006,7 +1012,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 // failed to start, as a submit retried after a refusal finds it, is
 // concluded instead, as an attached run would be. A run still waiting for
 // its services may yet fail to start; status and attach say so.
-func (f *follower) detach(ctx context.Context) int {
+func (f *follower) detach(ctx context.Context, stdout io.Writer) int {
 	follow := f.c.command("attach", "--runner", f.c.name, f.runID)
 	out, err := f.c.call(ctx, "status "+f.runID, nil)
 	if ctx.Err() != nil {
@@ -1019,7 +1025,7 @@ func (f *follower) detach(ctx context.Context) int {
 	case json.Unmarshal(out, &st) == nil && st.Reason == "StartFailed":
 		return f.conclude(ctx, st)
 	}
-	if _, err := fmt.Fprintln(f.stdout, f.runID); err != nil {
+	if _, err := fmt.Fprintln(stdout, f.runID); err != nil {
 		fmt.Fprintf(f.stderr, "allmyram: could not write run %s's ID (%v); the run goes on: follow it with: %s\n", f.runID, err, follow)
 		return ExitFailed
 	}
