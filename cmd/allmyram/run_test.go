@@ -590,9 +590,15 @@ func repoWith(t *testing.T, files map[string]string) string {
 	}
 	// Compose loading asks git what it ignores, so the repo ignores only
 	// what its own .gitignore says: not the user's global or system config,
-	// nor the global ignore file git reads unconfigured.
+	// nor the global ignore file git reads unconfigured. An inherited
+	// GIT_DIR or GIT_WORK_TREE would pick another repo, and GIT_CONFIG
+	// would send git config's write to another file.
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG"} {
+		t.Setenv(k, "") // restores the old value after the test
+		os.Unsetenv(k)
+	}
 	for _, args := range [][]string{{"init", "-q"}, {"config", "core.excludesFile", "/dev/null"}} {
 		cmd := exec.Command("git", args...)
 		cmd.Dir = repo

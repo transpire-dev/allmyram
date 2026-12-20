@@ -67,7 +67,8 @@ number means anything else.
   `compose.allmyram.yaml`, is skipped with a warning; one named with
   `--compose-file`, in `COMPOSE_FILE`, by `include` or by `extends.file`
   is refused. If the job service was only in a skipped file, the error
-  says so. Track the file, or keep its values out of it, to use it.
+  says so. To use such a file, take out any secrets and then track it or
+  stop git ignoring it.
 - **Run records on a runner omit the job's and its services'
   environments**, and a runner rewrites older records without them when it
   starts.

@@ -163,7 +163,7 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		res.Files = files
 	}
 
-	if err := checkReferences(ctx, res.Files, opts.RepoTop, top); err != nil {
+	if err := checkReferences(ctx, res.Files, discovered, opts.RepoTop, top); err != nil {
 		return res, err
 	}
 	// compose-go reads the .env beside the first file unasked; one git

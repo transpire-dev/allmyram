@@ -29,8 +29,8 @@ import (
 // would reach the job only by being read here on the laptop. The project's
 // own .env, and Compose files discovery finds, are Load's to skip when git
 // ignores them.
-func checkReferences(ctx context.Context, files []string, repoTop, top string) error {
-	c := referenceChecker{ctx: ctx, repoTop: repoTop, top: top, seen: map[string]bool{}}
+func checkReferences(ctx context.Context, files []string, discovered bool, repoTop, top string) error {
+	c := referenceChecker{ctx: ctx, repoTop: repoTop, top: top, discovered: discovered, seen: map[string]bool{}}
 	for _, f := range files {
 		if err := c.file("", "", f, nil); err != nil {
 			return err
@@ -43,6 +43,7 @@ func checkReferences(ctx context.Context, files []string, repoTop, top string) e
 type referenceChecker struct {
 	ctx          context.Context
 	repoTop, top string
+	discovered   bool // files came from discovery, and Load has already checked them
 	seen         map[string]bool
 }
 
@@ -57,8 +58,10 @@ func (c *referenceChecker) file(from, kind, f string, extraBases []string) error
 		return nil
 	}
 	c.seen[real] = true
-	if err := c.notIgnored(from, kind, f); err != nil {
-		return err
+	if from != "" || !c.discovered {
+		if err := c.notIgnored(from, kind, f); err != nil {
+			return err
+		}
 	}
 	data, err := os.ReadFile(f)
 	if errors.Is(err, os.ErrNotExist) {
