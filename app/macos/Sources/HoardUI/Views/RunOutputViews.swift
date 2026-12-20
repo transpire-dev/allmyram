@@ -83,7 +83,7 @@ public struct RunWindowView: View {
     let model: RunWindowModel
     let fixedClock: ViewClock?
 
-    /// `clock` nil draws for the moment each change redraws the window;
+    /// `clock` nil draws for the moment, again as `ClockTicks` says;
     /// previews give a fixed one.
     public init(model: RunWindowModel, clock: ViewClock? = nil) {
         self.model = model
@@ -91,7 +91,12 @@ public struct RunWindowView: View {
     }
 
     public var body: some View {
-        let clock = fixedClock ?? ViewClock()
+        Ticking(fixedClock, every: ClockTicks.interval(model.run.map { [$0] } ?? [])) { clock in
+            content(clock)
+        }
+    }
+
+    private func content(_ clock: ViewClock) -> some View {
         let detail = model.detail
         return Group {
             if let run = model.run {

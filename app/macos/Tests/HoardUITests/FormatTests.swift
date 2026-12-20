@@ -93,3 +93,16 @@ import Testing
         #expect(Format.command([]) == "")
     }
 }
+
+@Suite struct ClockTicksTests {
+    func runs(_ json: [String]) -> [Run] { json.map { Fixtures.decode(Run.self, $0) } }
+
+    /// A running run's duration counts seconds, so the clock ticks each
+    /// second; with none running, the relative times move slower and a
+    /// tick each 15 seconds keeps them close.
+    @Test func ticksEachSecondWhileARunIsRunning() {
+        #expect(ClockTicks.interval(runs(Fixtures.runsAllWell)) == 1)
+        #expect(ClockTicks.interval(runs([Fixtures.runPassed, Fixtures.runFailed])) == 15)
+        #expect(ClockTicks.interval([]) == 15)
+    }
+}

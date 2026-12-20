@@ -125,22 +125,23 @@ public struct HoardWindow: View {
     @Bindable var model: AppModel
     let fixedClock: ViewClock?
 
-    /// `clock` nil draws for the moment each change of the model redraws
-    /// the window; previews give a fixed one.
+    /// `clock` nil draws for the moment, again as `ClockTicks` says;
+    /// previews give a fixed one.
     public init(model: AppModel, clock: ViewClock? = nil) {
         self.model = model
         self.fixedClock = clock
     }
 
     public var body: some View {
-        let clock = fixedClock ?? ViewClock()
-        return Group {
+        Group {
             switch model.tab {
             case .runs:
                 RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
                          live: model.runsLive, clock: fixedClock, inspectorShown: $model.inspectorShown)
             case .hoard:
-                HoardView(model.overview(clock))
+                Ticking(fixedClock, every: model.runs.tickInterval) { clock in
+                    HoardView(model.overview(clock))
+                }
             }
         }
         .toolbar(removing: .title)

@@ -94,6 +94,10 @@ number means anything else.
   serve` sends it in the run's `submit`, and Hoard's details of a
   `--target macos` run say "Target: macOS VM" with only its time limit.
   Runs recorded before this have no target and show as before.
+- **Hoard's relative times and running durations move on by themselves.**
+  "just now", "40s ago" and a running run's "for 12m so far" used to stay
+  as they were until `serve` sent a change. Views now redraw each second
+  while a run is running, and every 15 seconds otherwise.
 
 ## v0.1.4 (2026-12-19)
 

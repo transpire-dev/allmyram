@@ -5,7 +5,7 @@ import Foundation
 import HoardKit
 
 /// The moment and the time zone a view is drawn for. Views pass the time
-/// their timeline gives; tests and previews pass a fixed one.
+/// their timeline gives (see `Ticking`); tests and previews pass a fixed one.
 public struct ViewClock: Sendable, Hashable {
     public var now: Date
     public var timeZone: TimeZone
@@ -13,6 +13,17 @@ public struct ViewClock: Sendable, Hashable {
     public init(now: Date = Date(), timeZone: TimeZone = .current) {
         self.now = now
         self.timeZone = timeZone
+    }
+}
+
+/// How often a view of runs is drawn again so its relative times and
+/// running durations move on between changes from `serve`.
+public enum ClockTicks {
+    /// Each second while a run is running, as its duration counts seconds;
+    /// otherwise every 15 seconds, which keeps "40s ago" and "5m ago" close
+    /// without redrawing a long list each second.
+    public static func interval(_ runs: [Run]) -> TimeInterval {
+        runs.contains { $0.state == .running } ? 1 : 15
     }
 }
 

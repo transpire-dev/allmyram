@@ -78,3 +78,28 @@ public struct StatusLabel: View {
         .help(badge.words)
     }
 }
+
+/// Draws `content` for the timeline's moment, again every `interval`, so
+/// relative times and running durations move on by themselves. A fixed
+/// clock, as previews and tests give, draws once.
+public struct Ticking<Content: View>: View {
+    let fixed: ViewClock?
+    let interval: TimeInterval
+    @ViewBuilder let content: (ViewClock) -> Content
+
+    public init(_ fixed: ViewClock?, every interval: TimeInterval, @ViewBuilder content: @escaping (ViewClock) -> Content) {
+        self.fixed = fixed
+        self.interval = interval
+        self.content = content
+    }
+
+    public var body: some View {
+        if let fixed {
+            content(fixed)
+        } else {
+            TimelineView(.periodic(from: .now, by: interval)) { context in
+                content(ViewClock(now: context.date))
+            }
+        }
+    }
+}

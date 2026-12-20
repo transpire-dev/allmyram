@@ -14,8 +14,8 @@ public struct RunsView: View {
     let fixedClock: ViewClock?
     @Binding var inspectorShown: Bool
 
-    /// `clock` nil draws for the moment each change of the runs redraws
-    /// this view; previews give a fixed one.
+    /// `clock` nil draws for the moment, again as `ClockTicks` says;
+    /// previews give a fixed one.
     public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?,
                 inspectorShown: Binding<Bool>) {
         self.runs = runs
@@ -27,8 +27,23 @@ public struct RunsView: View {
     }
 
     public var body: some View {
-        let clock = fixedClock ?? ViewClock()
-        return GeometryReader { pane in
+        Ticking(fixedClock, every: runs.tickInterval) { clock in
+            table(clock)
+        }
+        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+        .inspector(isPresented: $inspectorShown) {
+            GeometryReader { pane in
+                Ticking(fixedClock, every: runs.tickInterval) { clock in
+                    RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
+                }
+                .frame(width: pane.size.width, height: pane.size.height)
+            }
+            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
+        }
+    }
+
+    private func table(_ clock: ViewClock) -> some View {
+        GeometryReader { pane in
             VStack(spacing: 0) {
                 RunFilters(runs: runs)
                 if let notice {
@@ -53,14 +68,6 @@ public struct RunsView: View {
                     }
             }
             .frame(width: pane.size.width, height: pane.size.height)
-        }
-        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
-        .inspector(isPresented: $inspectorShown) {
-            GeometryReader { pane in
-                RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                    .frame(width: pane.size.width, height: pane.size.height)
-            }
-            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
         }
     }
 }
