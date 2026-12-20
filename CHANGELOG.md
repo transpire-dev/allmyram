@@ -29,6 +29,41 @@ number means anything else.
   addresses** (all but loopback and link-local) on its canary port, and
   fails if the proxy opens a tunnel to any of them. It used to try them
   only directly, and only the first 8.
+- **Each container in a job's pod runs in its own PID namespace.** A
+  Compose service often runs as its image's root, and in the pod's shared
+  PID namespace it could reach the job's workspace, scratch pads and
+  artifacts through `/proc/<pid>/root`, leaving root-owned files on a
+  Linux host that the runner could not remove. Containers still share the
+  pod's network (`localhost`) and SysV IPC: see
+  [One pod, one localhost](docs/explanation/how-allmyram-runs.md#one-pod-one-localhost).
+- **A Linux runner's `containerd` pulls images through the egress
+  proxy**, through a new systemd drop-in
+  (`allmyram-containerd.service.d/50-egress-proxy.conf`) that sets
+  `HTTP_PROXY` and `HTTPS_PROXY` and unsets `NO_PROXY`, so registry
+  redirects and layer URLs go through the same address checks as a job's
+  requests (loopback aside, which Go never sends to a proxy). A registry
+  on a private address is now refused on Linux. The Mac runner's VM image
+  does not carry the drop-in yet: see
+  [Services](docs/reference/linux-runner.md#services) and
+  [Inside the VM](docs/reference/mac-runner.md#inside-the-vm).
+- **Mac and Linux runners read the registry allowlist (`--registries`)
+  with one parser**, following the stricter Linux rules (`host[:port]`
+  with ASCII letters, digits, dots and hyphens starting and ending with a
+  letter or digit, and a port of at most five digits; errors name the line
+  number alone). A Mac runner whose saved `registries` file has a line
+  outside those rules refuses to start until the line is fixed.
+- **Compose jobs no longer read the laptop's environment or gitignored
+  env files.** Variable interpolation reads nothing from your shell's
+  environment (`COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` still choose
+  which files load); pass a variable from your shell explicitly with
+  `--env NAME=value`, or set it in a tracked `.env` or
+  `compose.allmyram.yaml`. A project `.env` that git ignores is skipped
+  with a warning, and a service or `include` `env_file` (or an `include`'s
+  unnamed `.env`) that git ignores is refused: see
+  [Compose files](docs/reference/compose.md#which-files).
+- **Run records on a runner omit the job's and its services'
+  environments**, and a runner rewrites older records without them when it
+  starts.
 
 ### Runners
 
@@ -46,6 +81,11 @@ number means anything else.
 - **The egress self-check asks the warden to delete its probe's logs**
   once a check has passed (a failure to is logged); they used to stay, one
   directory per check. A failed check's are kept.
+- **A runner indexes idempotency keys on disk, per client key**, in
+  `runs/idempotency/`, and backfills earlier runs' keys when it starts.
+  Submitting with an idempotency key reads only that key's entry and its
+  run record, so unrelated unreadable records and long run histories no
+  longer block or slow a submit.
 
 ## v0.1.4 (2026-12-19)
 
