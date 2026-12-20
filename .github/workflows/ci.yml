@@ -26,6 +26,17 @@ jobs:
       - name: Test
         run: go test ./...
 
+  # Its own job, so the plain tests above still report quickly: the race detector makes the suite several times slower.
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test with the race detector
+        run: go test -race ./...
+
   docs:
     runs-on: ubuntu-latest
     steps:
@@ -52,6 +63,9 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: extractions/setup-just@v4
+      # The go job runs on Linux, so this is the only place the darwin-only Go tests run.
+      - name: Go tests (darwin)
+        run: go test ./...
       - name: Swift tests
         run: just app-test
       - name: Build app
