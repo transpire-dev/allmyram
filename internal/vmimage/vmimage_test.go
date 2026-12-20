@@ -441,6 +441,20 @@ func TestPinIsConsistent(t *testing.T) {
 	}
 }
 
+// The pinned image is the one the components file names: a build names its
+// file for image mac's Garden Linux tag and revision, so a revision bumped
+// for a rebuild fails here until that build is published and pinned.
+func TestPinIsTheComponentsFilesImage(t *testing.T) {
+	f, err := components.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := f.Images["mac"]
+	if want := fmt.Sprintf("allmyram-vm-%s-%d.raw.zst", img.GardenLinuxTag, img.Revision); File != want {
+		t.Errorf("File is %s, but the components file names %s; publish that build (just vm-image-publish) and pin its File, URL and SHA512", File, want)
+	}
+}
+
 // stagedFiles lists, relative to the repo, every source of a file
 // deploy/vmimage/build.sh puts into the image: the components file, the
 // templates hostrender.MacImage renders, and the whole of the allmyram
