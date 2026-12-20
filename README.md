@@ -29,6 +29,12 @@ Then:
 4. [Run a job](docs/how-to/run-a-job.md), with `--runner` and the name you
    gave your runner. The guides' examples call theirs `smaug`; put your
    runner's name in its place.
+5. If a coding agent such as Claude Code works in your checkouts, install
+   the `using-allmyram` skill, which teaches it when and how to send work
+   to your runners: run `allmyram link-skill`, or choose Install Agent
+   Skill in Hoard's Settings. [Install the agent
+   skill](docs/how-to/set-up-the-laptop.md#install-the-agent-skill) says
+   where it goes.
 
 Something not working? Each guide ends with what to do when a step fails;
 [Look after keys and machines](docs/how-to/look-after-keys-and-machines.md)

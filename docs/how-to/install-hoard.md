@@ -118,11 +118,24 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 `~/Library/Application Support/allmyram/bin`, and a Mac sink under
 `~/Library/Application Support/allmyram-sink/bin`; neither is affected.
 
+## Install the agent skill
+
+Settings' Agent Skill section says whether the `using-allmyram` skill for
+coding agents is installed, in `~/.claude/skills` for Claude Code and
+`~/.agents/skills` for agents that read that directory. Choose Install Agent
+Skill to install it from the `allmyram` inside Hoard. Hoard replaces only a
+copy it wrote itself; when something else is there, Settings shows the `mv`
+command that moves it aside. [Install the agent
+skill](set-up-the-laptop.md#install-the-agent-skill) says more, and
+`allmyram link-skill` does the same in Terminal.
+
 ## Upgrade
 
 Hoard does not update itself. Download the new release's zip, and replace
 `Hoard.app` in Applications. Quit Hoard first. The `allmyram` command
-follows, as above, and Settings are kept.
+follows, as above, and Settings are kept. The agent skill is a copy, so it
+does not follow: Settings says it is from another allmyram until you choose
+Install Agent Skill again.
 
 ## Uninstall
 
@@ -132,7 +145,11 @@ follows, as above, and Settings are kept.
    `Contents/Helpers/allmyram` inside the `Hoard.app` you just trashed, the
    link now points nowhere; remove it with `rm ~/.local/bin/allmyram`. If
    it shows a file, or a link into another copy of Hoard, leave it.
-3. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
+3. If you installed the agent skill, remove its copies with
+   `rm -r ~/.claude/skills/using-allmyram ~/.agents/skills/using-allmyram`.
+   Check first with `ls -la` that each is a directory holding
+   `.allmyram-skill`; a link there is one you made, so leave it.
+4. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
 
 This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to
 the `allmyram` command, not to Hoard: its config, day key and certificates.

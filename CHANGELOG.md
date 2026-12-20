@@ -87,6 +87,21 @@ number means anything else.
   run record, so unrelated unreadable records and long run histories no
   longer block or slow a submit.
 
+### The agent skill
+
+- **`allmyram link-skill` installs the `using-allmyram` skill** for coding
+  agents, which the binary now carries, so a release user no longer needs
+  a checkout to get it. It writes it to `~/.claude/skills` and
+  `~/.agents/skills`, each when `~/.claude` or `~/.agents` exists, or to
+  `~/.agents/skills` alone when neither does. It replaces only a copy it
+  wrote itself and nobody changed since; a link is left alone, and
+  anything else is refused with an `mv` command to move it aside. See
+  [`allmyram link-skill`](docs/reference/link-skill.md).
+- **Hoard's Settings has an Install Agent Skill button**, under the
+  command-line tool, which runs `link-skill` with the `allmyram` inside
+  Hoard and shows what is installed where. The skill is a copy, so after
+  upgrading Hoard, choose it again.
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.
