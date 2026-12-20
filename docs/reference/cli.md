@@ -556,7 +556,8 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 `HOARDABLE` is the memory left on the runner for new jobs at its latest
 heartbeat: what the host could free, less the owner's reserve and what
 running jobs may still take (their memory limits less the memory they hold
-that can't be reclaimed). `TOTAL` is all the memory the runner offers,
+that can't be reclaimed, as read from `jobs_cgroup`; without it, the whole
+limits). `TOTAL` is all the memory the runner offers,
 counting what its running jobs hold; with `jobs_cgroup` set, as an install
 sets it, it does not fall as jobs take memory, so it says how much the
 runner offers, not how much room is left. Each is `-` with no reading. An

@@ -39,6 +39,7 @@ func (g *testRig) submitBlocked(repo, snap string, jobs ...job.Job) <-chan strin
 		go func() {
 			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
 			if err != nil {
+				g.t.Errorf("Submit: %v", err) // also when it fails after Create began
 				failed <- err
 			}
 			ids <- id
