@@ -182,7 +182,8 @@ after a lost reply may find the run still starting), so the job's command
 may still be waiting for its services, and may yet fail to start; `status`
 and `attach` then say so. The runner needs
 nothing more from the client. Before the run ID is printed, Ctrl-C or
-SIGTERM cancels the run as for an attached `run`, with exit 130; after it,
+SIGTERM cancels the run as for an attached `run`, with exit 130 when the
+cancel ends it, or how it ended if it ended first; after it,
 a signal to the client reaches no run. stdout never carries anything but
 the run ID, even when such a cancel finds the job already finished: its
 output is left for `attach`. Besides the warnings any `run` prints, stderr
