@@ -457,6 +457,7 @@ func stagedFiles(t *testing.T, repo string) []string {
 		"deploy/linux/allmyram-jobs.slice",
 		"deploy/linux/50-allmyram.rules",
 		"deploy/linux/allmyram-containerd.service",
+		"deploy/linux/allmyram-containerd-egress-proxy.conf",
 		"deploy/linux/allmyram-egress.service",
 		"deploy/linux/allmyram-warden.service",
 		"deploy/linux/allmyram-proxy.service",

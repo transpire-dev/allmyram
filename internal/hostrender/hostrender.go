@@ -39,8 +39,12 @@ const (
 )
 
 // ContainerdProxyDropIn makes a runner host's containerd pull images through
-// the egress proxy.
-const ContainerdProxyDropIn = "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf"
+// the egress proxy; MacContainerdProxyDropIn does the same in the Mac VM
+// image, beside the image's own units.
+const (
+	ContainerdProxyDropIn    = "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf"
+	MacContainerdProxyDropIn = "usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf"
+)
 
 // RunnerPATH is the runner unit's PATH: systemd's fixed PATH for system
 // services (systemd.exec(5), $PATH), set in the unit so that allmyram-warden
@@ -203,12 +207,9 @@ func Sink(v SinkValues) ([]File, error) {
 }
 
 // MacImage returns the files the Mac VM image carries, with paths relative to
-// the image's root.
-//
-// Its containerd does not pull through the egress proxy yet: that adds a
-// rendered file, and so needs a new VM image built and pinned
-// (internal/vmimage). With that rebuild, add ContainerdProxyDropIn's template
-// here and set ProxyURL, as Runner does.
+// the image's root. Its containerd pulls through the proxy in the VM, as a
+// runner host's does. Any change to what it returns changes the image, which
+// internal/vmimage pins.
 func MacImage(v ImageValues) ([]File, error) {
 	const units = "usr/lib/systemd/system/"
 	return render([]spec{
@@ -220,10 +221,14 @@ func MacImage(v ImageValues) ([]File, error) {
 		{units + "allmyram.slice", "allmyram.slice", 0o644, ""},
 		{units + "allmyram-jobs.slice", "allmyram-jobs.slice", 0o644, ""},
 		{units + "allmyram-containerd.service", "allmyram-containerd.service", 0o644, ""},
+		{MacContainerdProxyDropIn, "allmyram-containerd-egress-proxy.conf", 0o644, ""},
 		{units + "allmyram-egress.service", "allmyram-egress.service", 0o644, ""},
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-proxy.service", "allmyram-proxy.service", 0o644, ""},
-	}, values{BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket, DataDir: DefaultDataDir})
+	}, values{
+		BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket, DataDir: DefaultDataDir,
+		ProxyURL: warden.ProxyURL,
+	})
 }
 
 // Digest returns the sha256, in hex, of files in path order: each file's

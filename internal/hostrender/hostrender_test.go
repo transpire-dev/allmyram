@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -209,6 +210,7 @@ func TestMacImageMatchesGolden(t *testing.T) {
 		"etc/allmyram/egress.nft",
 		"etc/polkit-1/rules.d/50-allmyram.rules",
 		"usr/lib/systemd/system/allmyram-containerd.service",
+		"usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf",
 		"usr/lib/systemd/system/allmyram-egress.service",
 		"usr/lib/systemd/system/allmyram-jobs.slice",
 		"usr/lib/systemd/system/allmyram-proxy.service",
@@ -287,22 +289,35 @@ func TestContainerdUnitBinds(t *testing.T) {
 // containerd pulls as root on the host's network, and follows a registry's
 // redirects wherever they point; through the egress proxy a redirect to a
 // private address is refused as a job's request would be. No NO_PROXY the
-// host's manager sets may exempt one.
+// host's manager sets may exempt one. The Mac VM's containerd pulls the same
+// way, through the proxy in the VM.
 func TestContainerdPullsThroughEgressProxy(t *testing.T) {
 	if ContainerdProxyDropIn != "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf" {
 		t.Errorf("ContainerdProxyDropIn = %s, not a drop-in of allmyram-containerd.service", ContainerdProxyDropIn)
 	}
+	if MacContainerdProxyDropIn != "usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf" {
+		t.Errorf("MacContainerdProxyDropIn = %s, not a drop-in of the image's allmyram-containerd.service", MacContainerdProxyDropIn)
+	}
 	want := "\n[Service]\nEnvironment=HTTP_PROXY=" + warden.ProxyURL + " HTTPS_PROXY=" + warden.ProxyURL +
 		"\nUnsetEnvironment=NO_PROXY no_proxy\n"
-	for _, f := range mustRunner(t) {
-		if f.Path == ContainerdProxyDropIn {
-			if !strings.HasSuffix(string(f.Content), want) || f.Mode != 0o644 || f.Group != "" {
-				t.Errorf("the containerd drop-in, mode %o group %q, does not end %q:\n%s", f.Mode, f.Group, want, f.Content)
-			}
-			return
+	for _, c := range []struct {
+		name  string
+		files []File
+		path  string
+	}{
+		{"runner", mustRunner(t), ContainerdProxyDropIn},
+		{"mac", mustMac(t), MacContainerdProxyDropIn},
+	} {
+		i := slices.IndexFunc(c.files, func(f File) bool { return f.Path == c.path })
+		if i < 0 {
+			t.Errorf("%s: no containerd proxy drop-in rendered at %s", c.name, c.path)
+			continue
+		}
+		f := c.files[i]
+		if !strings.HasSuffix(string(f.Content), want) || f.Mode != 0o644 || f.Group != "" {
+			t.Errorf("%s: the containerd drop-in, mode %o group %q, does not end %q:\n%s", c.name, f.Mode, f.Group, want, f.Content)
 		}
 	}
-	t.Fatal("no containerd proxy drop-in rendered")
 }
 
 func TestNoTemplateSyntaxLeft(t *testing.T) {
