@@ -87,6 +87,16 @@ number means anything else.
   run record, so unrelated unreadable records and long run histories no
   longer block or slow a submit.
 
+### The client
+
+- **`allmyram run --detach`** exits 0 as soon as the runner has started
+  the job, with the run ID alone on stdout, and leaves the run going. A
+  backgrounded `run` that an agent's harness later sends SIGTERM used to
+  cancel a healthy run. Follow a detached run with `attach`, which prints
+  its output, fetches its artifacts and exits with its status; `status`
+  and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
+  [Detached runs](docs/reference/cli.md#detached-runs).
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.

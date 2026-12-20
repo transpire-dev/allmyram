@@ -884,11 +884,17 @@ type RunRequest struct {
 	// the flags alone. Only the ledger records them; the runner gets the job.
 	Service      string
 	ComposeFiles []string
+
+	// Detach returns once the runner has answered the submit, with the run
+	// ID alone on stdout, and leaves the run going without following it.
+	Detach bool
 }
 
 // Run snapshots the working tree, sends it to the runner, runs the job and
 // follows its output, returning the exit status for `allmyram run`: the
-// job's own, or one of the Exit constants with the reason on stderr.
+// job's own, or one of the Exit constants with the reason on stderr. A
+// detached run returns 0 once the runner has started it; an interrupt before
+// then still cancels it, since its caller has no run ID to follow or cancel.
 func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
@@ -988,6 +994,11 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	c.record(ledger.Line{Kind: ledger.KindStarted, Key: key, RunID: runID})
 	if ctx.Err() != nil {
 		return f.cancelRun()
+	}
+	if req.Detach {
+		fmt.Fprintln(stdout, runID)
+		fmt.Fprintf(stderr, "allmyram: run %s goes on without this client; follow it with: %s\n", runID, c.command("attach", "--runner", c.name, runID))
+		return 0
 	}
 	return f.follow(ctx)
 }

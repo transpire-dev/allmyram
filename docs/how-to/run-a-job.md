@@ -187,6 +187,20 @@ To check a run without following it:
 allmyram status --runner smaug r-0dc462353afcf868
 ```
 
+If the command may be killed before the run ends, as when it runs in the
+background or under an agent's time limit, add `--detach`. `run` then
+exits as soon as the job has started, with the run ID alone on stdout, and
+the run goes on whatever happens to the client:
+
+```sh
+id=$(allmyram run --runner smaug --detach -- go test ./...)
+allmyram attach --runner smaug "$id"
+```
+
+`attach` prints the output, fetches the artifacts and exits with the job's
+exit status; [Detached runs](../reference/cli.md#detached-runs) lists what
+else moves to later commands.
+
 ## Get files back from a job
 
 A job that has files to hand back, such as screenshots or test reports,

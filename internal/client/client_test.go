@@ -1149,6 +1149,74 @@ func TestCancel(t *testing.T) {
 	}
 }
 
+// A detached run returns once the runner has answered the submit, with the
+// run ID alone on stdout, and leaves the run going: nothing the client does
+// afterwards, an interrupt included, stops it. attach later follows it to
+// its end and records that end in the ledger.
+func TestRunDetachLeavesTheRunGoing(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	var stops atomic.Int32
+	g.backend.onStop = func() { stops.Add(1) }
+
+	// Signals go through NotifyInterrupts, as in the binary; a SIGTERM that
+	// comes after the detached run returned, as from an agent harness
+	// cleaning up, finds nothing to cancel.
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	signalSelf(t, syscall.SIGTERM)
+	<-intr.Cancel.Done()
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
+	}
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runner created %d runs, want 1", len(ids))
+	}
+	runID := ids[0]
+	if got := stdout.String(); got != runID+"\n" {
+		t.Errorf("stdout %q, want the run ID alone, %q", got, runID+"\n")
+	}
+	if want := "allmyram attach" + g.cfg() + " --runner smaug " + runID; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr %q should say how to follow the run: %s", stderr.String(), want)
+	}
+	if n := g.dials.Load(); n != 1 {
+		t.Errorf("dialled %d times, want 1: the submit, and no attach", n)
+	}
+
+	var status bytes.Buffer
+	if err := g.client(runnerName).Status(context.Background(), runID, &status); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status.String(), `"state":"Running"`) {
+		t.Errorf("status after detaching %q, want Running", status.String())
+	}
+	if n := stops.Load(); n != 0 {
+		t.Errorf("the runner was asked to stop the run %d times, want none", n)
+	}
+	lines, _ := g.readLedger()
+	if len(lines) != 2 || lines[0].Kind != ledger.KindSubmit || lines[1].Kind != ledger.KindStarted || lines[1].RunID != runID {
+		t.Fatalf("ledger after detaching %+v, want a submit and a started line naming %s", lines, runID)
+	}
+
+	g.exited(0)
+	var aout, aerr bytes.Buffer
+	if code := g.client(runnerName).Attach(context.Background(), runID, &aout, &aerr); code != 0 || aout.String() != "working\n" {
+		t.Fatalf("attach: exit %d, stdout %q, stderr %q", code, aout.String(), aerr.String())
+	}
+	lines, _ = g.readLedger()
+	runs := ledger.Runs(lines)
+	if len(runs) != 1 || runs[0].State != ledger.StateEnded || runs[0].Key != lines[0].Key {
+		t.Errorf("ledger runs %+v, want the one run, ended", runs)
+	}
+}
+
 func TestStatusUnknownRun(t *testing.T) {
 	g := newRig(t)
 	var out bytes.Buffer
@@ -1831,6 +1899,42 @@ func TestInterruptDuringSubmitCancelsTheRun(t *testing.T) {
 	close(release)
 	if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
 		t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+	}
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runs %v", ids)
+	}
+	out, err := g.client(runnerName).call(context.Background(), "status "+ids[0], nil)
+	if err != nil || !strings.Contains(string(out), `"reason":"Cancelled"`) {
+		t.Errorf("runner status %s, %v; want the run Cancelled", out, err)
+	}
+}
+
+// A detached run's caller has no run ID until the runner answers the submit,
+// so an interrupt before then cancels the run, as it does an attached one.
+func TestInterruptDuringDetachedSubmitCancelsTheRun(t *testing.T) {
+	g := newRig(t)
+	entered, release := holdSubmits(g)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	}()
+	<-entered
+	signalSelf(t, syscall.SIGTERM)
+	<-intr.Cancel.Done()
+	close(release)
+	if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
+		t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want no run ID for a run that was cancelled", stdout.String())
 	}
 	ids := g.backend.runIDs()
 	if len(ids) != 1 {
