@@ -204,18 +204,22 @@ boot_checks() {
   data_checks
 }
 
-# proxy_status prints the status code the proxy answers a CONNECT to
-# [$host_net_addr]:443 with, asked from the VM itself as containerd asks it.
-proxy_status() {
+# proxy_answer prints the status code the proxy answers a CONNECT to
+# [$host_net_addr]:443 with, and the last line of its body (the reason),
+# asked from the VM itself as containerd asks it.
+proxy_answer() {
   vm sh -c "printf 'CONNECT [$host_net_addr]:443 HTTP/1.1\r\nHost: [$host_net_addr]:443\r\n\r\n' | nc -w 5 10.78.0.1 3128" |
-    head -n 1 | awk '{print $2}' || true
+    tr -d '\r' | awk 'NR == 1 {code = $2} {last = $0} END {print code ": " last}' || true
 }
 
-# host_networks_checks: the proxy refuses the networks the share lists.
+# host_networks_checks: the proxy refuses the networks the share lists, and
+# without the list refuses before it dials anything.
 host_networks_checks() {
-  expect "the proxy refuses an address in the share's host-networks" 403 "$(proxy_status)"
+  expect "the proxy refuses an address in the share's host-networks" \
+    "403: allmyram egress proxy refused: local-network:$host_net_addr" "$(proxy_answer)"
   rm -f "$share/host-networks"
-  expect "the proxy refuses every request while host-networks is missing" 502 "$(proxy_status)"
+  expect "the proxy refuses every request while host-networks is missing" \
+    "502: allmyram egress proxy failed: cannot read the host's networks" "$(proxy_answer)"
   write_host_networks
 }
 
