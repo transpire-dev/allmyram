@@ -100,6 +100,11 @@ number means anything else.
   where they were. A runner heard from within 20 s keeps its connections,
   and is replaced if it then stays silent for 20 s. See
   [the tunnel](docs/reference/cli.md#the-tunnel).
+- **The tunnel's log is capped.** At 4 MiB it moves to `log.1`, replacing
+  the one there, and starts again, so a tunnel the Mac app keeps up all day
+  no longer grows its log without bound. Each line now starts with the date
+  and time in UTC to the nanosecond, where it had the local time of day to
+  the microsecond.
 
 ## v0.1.4 (2026-12-19)
 

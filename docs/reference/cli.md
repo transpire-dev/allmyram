@@ -797,7 +797,7 @@ explains why.
 |---|---|
 | `lock` | an fcntl lock the running tunnel holds; the file stays when it exits |
 | `config` | the real path of the config the tunnel serves; present while it is ready |
-| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts |
+| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts; each line starts with the time in UTC to the nanosecond. At 4 MiB it is moved to `log.1`, replacing the one there, and started again |
 | `MID.sock` | one socket per runner or sink in the config, mode 0600 |
 
 `KID` is the first 16 hex digits of a SHA-256 over the client's tailcat public
