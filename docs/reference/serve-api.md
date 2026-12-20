@@ -133,6 +133,13 @@ reached the sink's 256 KiB limit: ask again from each stream's last
 nanoseconds since the epoch, as a JSON number. `frames` is `[]` when there
 are none.
 
+The sink is asked to read only its hourly files from an hour before the
+run's earliest time in the ledger to now. That hour allows for the sink's
+clock, which names its files, being up to an hour behind the laptop's; a
+sink further behind than that leaves out the run's first frames. Serve reads
+the ledger again for a run's output, or a cancel, only when a ledger file
+has changed since it last read it.
+
 ### `POST /v1/runs/ID/cancel`
 
 ```json

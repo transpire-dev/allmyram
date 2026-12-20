@@ -138,7 +138,7 @@ type Output struct {
 
 // Output is the output of the run whose key or run ID is id, from the
 // offsets stdout and stderr on, as the sink's output query gives it for the
-// run's run ID: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
+// run's run ID, from the hourly files since about the run's start: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
 // run ID (or, with part of the ledger unread, an error saying so; see
 // ledgerRunID), ErrLaptopFiles when the ledger or the files naming the
 // sink cannot be read, ErrNoSink when the laptop has none, and the sink's
@@ -155,7 +155,16 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 	if err := h.sinkFiles(); err != nil {
 		return Output{}, err
 	}
-	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{r.runID}, StdoutOffset: stdout, StderrOffset: stderr}
+	// The sink reads only the hourly files from about the run's start on.
+	// The window reaches an hour before the ledger's first time for the
+	// run, which is the laptop's clock, as the sink names its files by its
+	// own: a sink's clock up to an hour behind the laptop's loses nothing.
+	// It stays open to now, as frames can reach the sink long after the run
+	// ended, when the runner held them while the sink could not be reached.
+	req := sinkquery.Request{
+		Name: sinkquery.Output, RunIDs: []string{r.runID}, StdoutOffset: stdout, StderrOffset: stderr,
+		Hours: (&runsQuery{now: h.now()}).hoursSince(r.earliest),
+	}
 	rows, err := h.SinkQuery(ctx, req)
 	if err != nil {
 		return Output{}, err
