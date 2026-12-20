@@ -220,13 +220,14 @@ struct Previews {
         }
 
         let none = commandLineTool(nil)
+        let noSkill = agentSkill(nil)
         let notFound = SettingsModel(path: "", environmentPATH: "/nonexistent", home: "/nonexistent",
                                      extraDirectories: ["/nonexistent"])
         scenes.append(Scene(name: "settings-not-found", size: nil,
-                            view: AnyView(SettingsView(settings: notFound, commandLineTool: none))))
+                            view: AnyView(SettingsView(settings: notFound, commandLineTool: none, agentSkill: noSkill))))
         let badPath = SettingsModel(path: "/opt/tools/allmyram", environmentPATH: "/nonexistent", home: "/nonexistent")
         scenes.append(Scene(name: "settings-bad-path", size: nil,
-                            view: AnyView(SettingsView(settings: badPath, commandLineTool: none))))
+                            view: AnyView(SettingsView(settings: badPath, commandLineTool: none, agentSkill: noSkill))))
 
         // An executable that is on every Mac stands in for the allmyram
         // inside Hoard, so the path line says it is found.
@@ -256,9 +257,26 @@ struct Previews {
                                   error: "Hoard is running from a temporary location macOS made because it was opened from Downloads or a disk image; move Hoard to Applications first, then open it from there")),
             ("cli-failed", .failure(CLILinkError("allmyram link-cli exited with status 3"))),
         ]
+        let skillInstalled = skillState(.init(path: previewHome + "/.claude/skills/using-allmyram", kind: "installed"))
         for (name, answer) in cliStates {
             scenes.append(Scene(name: "settings-\(name)", size: nil,
-                                view: AnyView(SettingsView(settings: bundled(), commandLineTool: commandLineTool(answer)))))
+                                view: AnyView(SettingsView(settings: bundled(), commandLineTool: commandLineTool(answer),
+                                                           agentSkill: agentSkill(skillInstalled)))))
+        }
+        let claudeSkill = previewHome + "/.claude/skills/using-allmyram"
+        let agentsSkill = previewHome + "/.agents/skills/using-allmyram"
+        let skillStates: [(String, Result<SkillLinkState, CLILinkError>)] = [
+            ("skill-none", skillState(.init(path: claudeSkill, kind: "none"), .init(path: agentsSkill, kind: "none"))),
+            ("skill-outdated", skillState(.init(path: claudeSkill, kind: "outdated"))),
+            ("skill-link", skillState(.init(path: claudeSkill, kind: "link", pointsTo: previewHome + "/src/allmyram/skills/using-allmyram"),
+                                      .init(path: agentsSkill, kind: "installed"))),
+            ("skill-other", skillState(.init(path: claudeSkill, kind: "other", error: "refused"))),
+            ("skill-failed", .failure(CLILinkError("allmyram link-skill exited with status 3"))),
+        ]
+        for (name, answer) in skillStates {
+            scenes.append(Scene(name: "settings-\(name)", size: nil,
+                                view: AnyView(SettingsView(settings: bundled(), commandLineTool: commandLineTool(state()),
+                                                           agentSkill: agentSkill(answer)))))
         }
         return scenes
     }
@@ -279,6 +297,27 @@ struct Previews {
         let deadline = Date().addingTimeInterval(5)
         while m.lines.isEmpty || m.isWorking {
             guard Date() < deadline else { fatalError("the command-line tool preview did not answer") }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        return m
+    }
+
+    static func skillState(_ targets: SkillLinkState.Target...) -> Result<SkillLinkState, CLILinkError> {
+        .success(SkillLinkState(skill: "using-allmyram", version: "v0.1.3", targets: targets))
+    }
+
+    /// The agent skill section answering `answer`, or not shown for nil,
+    /// answered before the scene is measured as `commandLineTool` is.
+    static func agentSkill(_ answer: Result<SkillLinkState, CLILinkError>?) -> AgentSkillModel {
+        let m = AgentSkillModel(available: answer != nil, home: previewHome) { _ in
+            guard let answer else { throw CLILinkError("no allmyram inside Hoard") }
+            return try answer.get()
+        }
+        guard answer != nil else { return m }
+        Task { await m.refresh() }
+        let deadline = Date().addingTimeInterval(5)
+        while m.lines.isEmpty || m.isWorking {
+            guard Date() < deadline else { fatalError("the agent skill preview did not answer") }
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         return m

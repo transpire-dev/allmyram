@@ -44,7 +44,8 @@ struct HoardApp: App {
         .commandsRemoved()
 
         Settings {
-            SettingsView(settings: delegate.model.settings, commandLineTool: delegate.model.commandLineTool)
+            SettingsView(settings: delegate.model.settings, commandLineTool: delegate.model.commandLineTool,
+                         agentSkill: delegate.model.agentSkill)
         }
     }
 
@@ -118,7 +119,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
             return try await CLILink.run(bundled, check: check, replace: replace)
         }
-        model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool)
+        let agentSkill = AgentSkillModel(available: bundled != nil, home: NSHomeDirectory()) { check in
+            guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await SkillLink.run(bundled, check: check)
+        }
+        model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill)
         super.init()
         settings.onApply = { [weak self] path in
             UserDefaults.standard.set(path, forKey: Self.pathKey)
