@@ -131,11 +131,12 @@ differs from a Linux runner:
   Linux runner's drop-in, built into the image as
   `/usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf`:
   it sets `HTTP_PROXY` and `HTTPS_PROXY` to `http://10.78.0.1:3128` and
-  unsets `NO_PROXY`, so a registry's redirect or a layer's URL is held to
-  the same checks as a job's request. The proxy logs those requests with
-  client `10.78.0.1`. While the proxy is down a pull fails. Go never sends
-  `localhost` or a loopback address to a proxy, so containerd fetches
-  those directly, from the VM's own loopback.
+  unsets `NO_PROXY`, so a fetch from a registry, its redirects and a
+  layer's URLs go through the proxy and are held to the same checks as a
+  job's request; the proxy logs them with client `10.78.0.1`, and while it
+  is down they fail. Go never sends `localhost` or a loopback address to a
+  proxy, so containerd fetches those directly, from the VM's own loopback,
+  proxy or no proxy.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
