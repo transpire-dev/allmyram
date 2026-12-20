@@ -152,7 +152,12 @@ public final class RunDetailModel {
             return
         }
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            let waiting = readEnded
+            readEnded = []
+            waiting.forEach { $0.resume() }
+        }
         do {
             take(try await api.output(runID, from: cursor))
         } catch {
@@ -186,6 +191,8 @@ public final class RunDetailModel {
     /// run's window both follow this model; the others only wait.
     @ObservationIgnored private var reader: Int?
     @ObservationIgnored private var followsBegun = 0
+    /// Waiting for the read under way to end.
+    @ObservationIgnored private var readEnded: [CheckedContinuation<Void, Never>] = []
 
     /// Keeps the output up to date for a view of `run`, a snapshot the view
     /// starts again each time the run's state changes. While the run may
@@ -202,7 +209,7 @@ public final class RunDetailModel {
             guard followed else { return }
             do { try await pause(Self.trailingWait) } catch { return }
             // Another view's follow may have read it meanwhile.
-            guard followed else { return }
+            guard followed, !Task.isCancelled else { return }
             followed = false
             await readRest(run)
             return
@@ -213,6 +220,8 @@ public final class RunDetailModel {
         defer { if reader == me { reader = nil } }
         while true {
             do { try await pause(Self.followInterval) } catch { return }
+            // Gone as the pause ended, before this resumed.
+            if Task.isCancelled { return }
             if reader == nil { reader = me }
             guard reader == me, outputError == nil else { continue }
             await readWhole(run)
@@ -222,6 +231,9 @@ public final class RunDetailModel {
     /// Reads page after page until the sink says there is no more, a read
     /// fails, or a page moves the cursor nowhere.
     private func readRest(_ run: Run) async {
+        // A read under way, as Load newer output's, may have begun before
+        // the last frames came; read on from where it ends.
+        if loading { await withCheckedContinuation { readEnded.append($0) } }
         while outputError == nil, !Task.isCancelled {
             let before = (cursor, pagesRead)
             await readWhole(run)

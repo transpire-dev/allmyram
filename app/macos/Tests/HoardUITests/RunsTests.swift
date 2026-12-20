@@ -784,6 +784,40 @@ import Testing
         #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
     }
 
+    /// A read under way when the trailing wait ends, as Load newer
+    /// output's, began before the last frames came: the trailing read
+    /// waits for it, then reads on from where it ended.
+    @Test func theTrailingReadWaitsForAReadUnderWay() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [firstPage, secondPage])
+        api.gate = gate
+        api.gateCount = 1
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        let r = running
+        let button = Task { await m.loadOutput(for: r) }
+        await settle { m.loading }
+        let e = ended
+        let trailing = Task { await m.follow(e, pause: { _ in }) }
+        await settle { gate.waiting == 1 }
+        for _ in 0..<20 { await Task.yield() }
+        gate.open()
+        await button.value
+        await trailing.value
+        #expect(api.asked.count == 2)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+    }
+
+    /// A follow whose view went just as its pause ended reads nothing.
+    @Test func aFollowCancelledAsItsPauseEndsReadsNothing() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let r = running
+        let follow = Task { await m.follow(r, pause: { _ in withUnsafeCurrentTask { $0?.cancel() } }) }
+        await follow.value
+        #expect(api.asked.isEmpty)
+    }
+
     /// A failed read is not repeated each interval, as when the laptop has
     /// no sink; once Try again reads, following goes on.
     @Test func aFailedReadStopsTheReadsUntilOneSucceeds() async {
