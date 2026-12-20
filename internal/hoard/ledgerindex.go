@@ -33,10 +33,12 @@ type ledgerIndex struct {
 type indexedRun struct {
 	runner, runID string
 	ended         bool
-	// started is the earliest of the times this laptop submitted the run
-	// and heard it start, by the laptop's clock; zero when the ledger has
-	// neither, as for a run this laptop only attached to.
-	started time.Time
+	// submitted is when this laptop sent the run's submit, by its clock,
+	// before the runner could start it; zero when the ledger has no submit
+	// for it, as for a run this laptop only attached to. The time it heard
+	// the run start is no bound: the reply can come long after the start,
+	// as to a laptop that slept.
+	submitted time.Time
 }
 
 // ledgerLookup is the ledger's run whose key or run ID is id, if it has
@@ -80,10 +82,8 @@ func indexRuns(lines []ledger.Line) map[string]indexedRun {
 	runs := map[string]indexedRun{}
 	for _, r := range ledger.Runs(lines) {
 		e := indexedRun{runner: r.Runner, runID: r.RunID, ended: r.State == ledger.StateEnded}
-		for _, t := range []*time.Time{r.Submitted, r.Started} {
-			if t != nil && (e.started.IsZero() || t.Before(e.started)) {
-				e.started = *t
-			}
+		if r.Submitted != nil {
+			e.submitted = *r.Submitted
 		}
 		// Runs gives newest first; a key or run ID named twice is the
 		// newest run's, as ledgerRunID found it by going through them.

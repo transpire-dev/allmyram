@@ -18,14 +18,14 @@ import (
 )
 
 // Output asks the sink for the hourly files from an hour before the run's
-// start in the ledger to now, through a real sink and DuckDB. The sink
+// submit in the ledger to now, through a real sink and DuckDB. The sink
 // names its files, and counts back from its current hour, by its own clock;
 // the ledger has the laptop's. Here the sink's clock reads the laptop's
 // time now but read an hour less when the first frame came: that frame is
 // still read, and so is one received after the run ended, in the current
 // hour's file. A frame received earlier than that is not, as its file is
 // outside the window.
-func TestOutputReadsTheHoursFromTheRunsStartToNow(t *testing.T) {
+func TestOutputReadsTheHoursFromTheRunsSubmitToNow(t *testing.T) {
 	// testNow is on the hour, and the run was submitted a whole number of
 	// hours before it: the tightest the window gets.
 	submitted := testNow.Add(-2 * time.Hour)
@@ -75,17 +75,22 @@ func TestOutputReadsTheHoursFromTheRunsStartToNow(t *testing.T) {
 	}
 }
 
-// A run the ledger has no start for, as one this laptop only attached to,
-// whose ending it recorded when the attach ended, is asked for with no
-// hours: the sink reads every file it keeps.
-func TestOutputOfARunWithNoStartReadsEveryFile(t *testing.T) {
+// A run the ledger has no submit for is asked for with no hours, so the
+// sink reads every file it keeps: one this laptop only attached to, whose
+// ending it recorded when the attach ended, and one whose submit is not in
+// the ledger, as the time it heard the run start can be long after the
+// start, if the laptop slept before the runner's reply came.
+func TestOutputOfARunWithNoSubmitReadsEveryFile(t *testing.T) {
 	f := &fakeLaptop{sink: "collector"}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, clientEndLine("", rid(1), "alpha", testNow.Add(-time.Minute), ledger.End{Reason: "Completed"}))
-	if _, err := h.Output(context.Background(), rid(1), 0, 0); err != nil {
-		t.Fatal(err)
+	appendLines(t, h, startedLine("k2", rid(2), "alpha", testNow.Add(-time.Minute)))
+	for _, id := range []string{rid(1), "k2"} {
+		if _, err := h.Output(context.Background(), id, 0, 0); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if reqs := f.requests(); len(reqs) != 1 || reqs[0].Hours != 0 {
-		t.Errorf("asked %+v; want one request with no hours", reqs)
+	if reqs := f.requests(); len(reqs) != 2 || reqs[0].Hours != 0 || reqs[1].Hours != 0 {
+		t.Errorf("asked %+v; want two requests with no hours", reqs)
 	}
 }

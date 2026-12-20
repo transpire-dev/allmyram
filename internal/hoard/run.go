@@ -138,8 +138,8 @@ type Output struct {
 
 // Output is the output of the run whose key or run ID is id, from the
 // offsets stdout and stderr on, as the sink's output query gives it for the
-// run's run ID, from the hourly files since about the run's start when the
-// ledger has it: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
+// run's run ID, from the hourly files since about the run's submit when
+// the ledger has it: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
 // run ID (or, with part of the ledger unread, an error saying so; see
 // ledgerRunID), ErrLaptopFiles when the ledger or the files naming the
 // sink cannot be read, ErrNoSink when the laptop has none, and the sink's
@@ -157,18 +157,18 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 		return Output{}, err
 	}
 	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{r.runID}, StdoutOffset: stdout, StderrOffset: stderr}
-	if !r.started.IsZero() {
-		// The sink reads only the hourly files from about the run's start
-		// on: as many hours back from its current hour as the run is old by
-		// the laptop's clock, rounded up, and one more. The sink names its
-		// files and counts back by its own clock, so a steady difference
-		// between the two clocks cancels out; the extra hour allows for the
-		// difference changing by up to an hour since the run started. The
-		// window stays open to now, as a runner holds frames while the sink
-		// cannot reach it and sends them later. A run this laptop did not
-		// see start, such as one it only attached to, has no start in the
-		// ledger, and the sink reads every file it keeps.
-		req.Hours = (&runsQuery{now: h.now()}).hoursSince(r.started)
+	if !r.submitted.IsZero() {
+		// The sink reads only the hourly files from about the run's submit
+		// on: as many hours back from its current hour as the submit is old
+		// by the laptop's clock, rounded up, and one more. The sink names
+		// its files and counts back by its own clock, so a steady
+		// difference between the two clocks cancels out; the extra hour
+		// allows for the difference changing by up to an hour since the
+		// submit. The window stays open to now, as a runner holds frames
+		// while the sink cannot reach it and sends them later. A run with
+		// no submit in the ledger, such as one this laptop only attached
+		// to, is read from every file the sink keeps.
+		req.Hours = (&runsQuery{now: h.now()}).hoursSince(r.submitted)
 	}
 	rows, err := h.SinkQuery(ctx, req)
 	if err != nil {

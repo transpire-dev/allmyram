@@ -91,12 +91,13 @@ number means anything else.
 
 - **A page of a run's output costs less.** `allmyram serve` keeps what it
   read of the ledger for a run's output, or a cancel, and reads it again
-  only when a ledger file has changed: with a year of ledger weeks, the
-  laptop's part of a page went from 37 ms to under 1 ms. The sink is asked
-  to read only the hourly files from an hour before the run's start in the
-  ledger to now, in place of every file it keeps; a run with no start in
-  the ledger, such as one this laptop only attached to, is still read from
-  every file. Every sink with the `output` query takes this window.
+  when a ledger file has changed, or after a read that missed a file: with
+  a year of ledger weeks, the laptop's part of a page went from 37 ms to
+  under 1 ms. The sink is asked to read only the hourly files from an hour
+  before the run's submit to now, in place of every file it keeps; a run
+  with no submit in the ledger, such as one this laptop only attached to,
+  is still read from every file. Every sink with the `output` query takes
+  this window.
 
 ## v0.1.4 (2026-12-19)
 
