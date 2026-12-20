@@ -175,6 +175,14 @@ runs COMMAND with no entrypoint at all.
 container of the job together. The runner and the warden check the limits
 too, whatever the client sent, and refuse a job outside them.
 
+A job takes at most 8 pads. Pad options:
+
+| Option | Meaning |
+|---|---|
+| `ro` | mount the pad read-only and never publish it |
+| `fresh` | start the pad empty; not with `ro` |
+| `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
+
 ### Detached runs
 
 With `--detach`, `run` sends the snapshot, submits the job, records the
@@ -212,14 +220,6 @@ What an attached `run` does after the submit is left to later commands:
 
 `status` shows how a run ended but records nothing in the ledger. Without
 a sink, a detached run that is never attached stays `started` in `runs`.
-
-A job takes at most 8 pads. Pad options:
-
-| Option | Meaning |
-|---|---|
-| `ro` | mount the pad read-only and never publish it |
-| `fresh` | start the pad empty; not with `ro` |
-| `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
 
 ### What `run` prints when the job ends
 

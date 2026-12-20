@@ -178,8 +178,9 @@ number means anything else.
   a year of ledger weeks, the laptop's part of a page went from 37 ms to
   under 1 ms. The sink is asked to read only the hourly files from an hour
   before the run's submit to now, in place of every file it keeps; a run
-  with no submit in the ledger, such as one this laptop only attached to,
-  is still read from every file. Every sink with the `output` query takes
+  with no usable submit time in the ledger, such as one this laptop only
+  attached to or one whose start is recorded before its submit, is still
+  read from every file. Every sink with the `output` query takes
   this window.
 
 ### The agent skill
@@ -187,8 +188,8 @@ number means anything else.
 - **`allmyram link-skill` installs the `using-allmyram` skill** for coding
   agents, which the binary now carries, so a release user no longer needs
   a checkout to get it. It writes it to `~/.claude/skills` and
-  `~/.agents/skills`, each when `~/.claude` or `~/.agents` exists, or to
-  `~/.agents/skills` alone when neither does. It replaces only a copy it
+  `~/.agents/skills`, each when the directory `~/.claude` or `~/.agents`
+  exists, or to `~/.agents/skills` alone when neither does. It replaces only a copy it
   wrote itself and nobody changed since; a link is left alone, and
   anything else is refused with an `mv` command to move it aside. See
   [`allmyram link-skill`](docs/reference/link-skill.md).

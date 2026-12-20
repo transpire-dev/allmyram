@@ -608,6 +608,14 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	intr := client.NotifyInterrupts()
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
+	if opts.detach {
+		// With SIGPIPE caught, writing the run ID to a closed stdout returns
+		// EPIPE where it would otherwise end the process before it could
+		// name the run, which goes on, on stderr.
+		pipe := make(chan os.Signal, 1)
+		signal.Notify(pipe, syscall.SIGPIPE)
+		defer signal.Stop(pipe)
+	}
 	return c.Run(intr.Cancel, client.RunRequest{
 		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles, Detach: opts.detach,
 	}, stdout, stderr)
