@@ -121,6 +121,30 @@ number means anything else.
   no longer grows its log without bound. Each line now starts with the date
   and time in UTC to the nanosecond, where it had the local time of day to
   the microsecond.
+### Hoard, the Mac app
+
+- **A native macOS run shows its target, not a blank image and zero
+  limits.** The laptop's ledger records a job's `target`, `allmyram
+  serve` sends it in the run's `submit`, and Hoard's details of a
+  `--target macos` run say "Target: macOS VM" with only its time limit,
+  and its usage leaves out the sink's memory limit and reservation, which
+  come from a container limit a VM does not have. Runs recorded before
+  this have no target and show as before.
+- **Hoard's relative times and running durations move on by themselves.**
+  "just now", "40s ago" and a running run's "for 12m so far" used to stay
+  as they were until `serve` sent a change. Views now redraw each second
+  while a run is running, and every 15 seconds otherwise. While the
+  picture is not live, a running run's details, like its row, give how
+  long it had run when last heard from, as "11m+", rather than counting
+  on.
+- **Hoard follows a running run's output.** The run's details, and its
+  own window, read newer output every 2 seconds while the run may still
+  run, with no need to press Load newer output, and stop when another run
+  is selected or the view closes. Once a run followed this way ends, the
+  rest of its output is read 2 seconds later, every page of it, so the
+  last lines, which can reach the sink after the ending, appear too.
+  After a failed read, as on a laptop with no sink, nothing more is read
+  until Try again succeeds.
 
 ## v0.1.4 (2026-12-19)
 

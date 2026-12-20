@@ -70,7 +70,11 @@ struct MenuContentView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        MenuView(model.menu(ViewClock()), actions: MenuActions(
+        Ticking(nil, every: model.runs.tickInterval(live: model.runsLive)) { clock in menu(clock) }
+    }
+
+    private func menu(_ clock: ViewClock) -> some View {
+        MenuView(model.menu(clock), actions: MenuActions(
             openHoard: {
                 dismiss()
                 openWindow(id: HoardApp.windowID)

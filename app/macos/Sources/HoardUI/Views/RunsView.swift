@@ -14,8 +14,8 @@ public struct RunsView: View {
     let fixedClock: ViewClock?
     @Binding var inspectorShown: Bool
 
-    /// `clock` nil draws for the moment each change of the runs redraws
-    /// this view; previews give a fixed one.
+    /// `clock` nil draws for the moment, again as `ClockTicks` says;
+    /// previews give a fixed one.
     public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?,
                 inspectorShown: Binding<Bool>) {
         self.runs = runs
@@ -27,8 +27,23 @@ public struct RunsView: View {
     }
 
     public var body: some View {
-        let clock = fixedClock ?? ViewClock()
-        return GeometryReader { pane in
+        Ticking(fixedClock, every: runs.tickInterval(live: live)) { clock in
+            table(clock)
+        }
+        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+        .inspector(isPresented: $inspectorShown) {
+            GeometryReader { pane in
+                Ticking(fixedClock, every: runs.tickInterval(live: live)) { clock in
+                    RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock, live: live)
+                }
+                .frame(width: pane.size.width, height: pane.size.height)
+            }
+            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
+        }
+    }
+
+    private func table(_ clock: ViewClock) -> some View {
+        GeometryReader { pane in
             VStack(spacing: 0) {
                 RunFilters(runs: runs)
                 if let notice {
@@ -53,14 +68,6 @@ public struct RunsView: View {
                     }
             }
             .frame(width: pane.size.width, height: pane.size.height)
-        }
-        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
-        .inspector(isPresented: $inspectorShown) {
-            GeometryReader { pane in
-                RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                    .frame(width: pane.size.width, height: pane.size.height)
-            }
-            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
         }
     }
 }
@@ -164,21 +171,27 @@ public struct RunDetailView: View {
     let run: Run?
     let detail: RunDetailModel?
     let clock: ViewClock
+    /// Whether the picture is live: see `RunDetail`.
+    let live: Bool
     @State private var confirmingCancel = false
 
-    public init(run: Run?, detail: RunDetailModel?, clock: ViewClock) {
+    public init(run: Run?, detail: RunDetailModel?, clock: ViewClock, live: Bool = true) {
         self.run = run
         self.detail = detail
         self.clock = clock
+        self.live = live
     }
 
     public var body: some View {
         if let run, let detail {
-            content(run, detail, RunDetail(run, clock))
+            content(run, detail, RunDetail(run, clock, live: live))
                 // The run ID and whether it is from elsewhere too: a run
                 // selected before its output could be asked for gets its
                 // first page once it can be.
                 .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere)") { await detail.loadFirstPage(for: run) }
+                // Started again as the run's state changes; cancelled as
+                // another run is selected or the pane goes.
+                .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere) \(run.state)") { await detail.follow(run) }
         } else {
             Text("Select a run to see its details and output.")
                 .foregroundStyle(.secondary)

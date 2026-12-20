@@ -304,6 +304,66 @@ import Testing
         #expect(d.groups[1].fields.last?.value == "the sink")
     }
 
+    /// A macOS VM has no image and no container limits: the job says what
+    /// it ran in, and its time limit alone.
+    @Test func detailsOfAMacOSRun() {
+        func job(_ timeLimit: String) -> [String: String] {
+            let d = RunDetail(run(#"""
+            {"run_id":"r-1","runner":"macbook","state":"ended","submit":{"target":"macos","repo_path":"/src/example",
+             "repo_key":"rk","snapshot":"9fceb02","image":"","command":["swift","test"],
+             "limits":{"memory_bytes":0,"cpu_millis":0,"pids":0}\#(timeLimit),"client_version":"v0.1.0"}}
+            """#), clock)
+            return Dictionary(uniqueKeysWithValues: (d.groups.last?.fields ?? []).map { ($0.label, $0.value) })
+        }
+        let timed = job(#","time_limit_seconds":900"#)
+        #expect(timed["Target"] == "macOS VM")
+        #expect(timed["Image"] == nil)
+        #expect(timed["Limits"] == "15m at most")
+        let untimed = job("")
+        #expect(untimed["Target"] == "macOS VM")
+        #expect(untimed["Limits"] == nil)
+        #expect(untimed["Command"] == "swift test")
+    }
+
+    /// The sink's memory limit and reservation come from the container
+    /// limit a VM does not have: a macOS run's usage leaves them out.
+    @Test func aMacOSRunsUsageHasNoContainerReservation() {
+        let d = RunDetail(run(#"""
+        {"run_id":"r-1","runner":"macbook","state":"ended","submit":{"target":"macos","repo_path":"/src/example",
+         "repo_key":"rk","snapshot":"9fceb02","image":"","command":["swift","test"],
+         "limits":{"memory_bytes":0,"cpu_millis":0,"pids":0},"client_version":"v0.1.0"},
+         "end":{"reason":"Completed","exit_code":0,"from":"sink","usage":{"memory_peak_bytes":1048576,"cpu_seconds":30},
+                "sink":{"memory_limit_bytes":0,"used_gib_minutes":0.1,"reserved_gib_minutes":0,"core_minutes":0.5}}}
+        """#), clock)
+        let usage = d.groups.first { $0.title == "Usage" }?.fields.map(\.label)
+        #expect(usage == ["Peak memory", "CPU time", "Used", "CPU"])
+        let linux = RunDetail(run(Fixtures.runFailed), clock).groups.first { $0.title == "Usage" }?.fields.map(\.label)
+        #expect(linux?.contains("Memory limit") == true)
+        #expect(linux?.contains("Reserved") == true)
+    }
+
+    /// A Linux run, and one recorded before targets were, show their image
+    /// and limits and no target.
+    @Test func detailsOfALinuxRunHaveNoTarget() {
+        let job = Dictionary(uniqueKeysWithValues: RunDetail(run(Fixtures.runFailed), clock).groups.last!.fields.map { ($0.label, $0.value) })
+        #expect(job["Target"] == nil)
+        #expect(job["Image"] != nil)
+    }
+
+    /// With the feed lost, a running run's detail stops counting at when it
+    /// was last heard from, as its row does, however late the clock.
+    @Test func detailsOfARunningRunWhileThePictureIsNotLive() {
+        let later = ViewClock(now: clock.now.addingTimeInterval(3600), timeZone: clock.timeZone)
+        let r = run(Fixtures.runRunningCheck)
+        let stale = RunDetail(r, later, live: false)
+        #expect(stale.summary == "running on alpha, for 11m+ when last heard from")
+        #expect(stale.groups[0].fields.first { $0.label == "Duration" }?.value == "11m+")
+        #expect(RunRow(r, later, live: false).duration == "11m+")
+        let live = RunDetail(r, later)
+        #expect(live.summary == "running on alpha, for 1h12m so far")
+        #expect(live.groups[0].fields.first { $0.label == "Duration" }?.value == "1h12m")
+    }
+
     @Test func detailsOfARunningRunAndOneFromElsewhere() {
         let d = RunDetail(run(Fixtures.runRunningCheck), clock)
         #expect(d.summary == "running on alpha, for 12m so far")
@@ -638,8 +698,242 @@ import Testing
         let afterRows = after?.numberOfRows ?? -1
         let splitHeight = findSplit(controller.view)?.frame.height ?? 0
         window.close()
+        // Take the view out of the window: its timeline and the output
+        // follow would otherwise go on, in a closed window, through the
+        // tests after this one.
+        window.contentViewController = nil
         #expect(beforeRows == 88)
         #expect(afterRows == 88)
         #expect(splitHeight > 0 && splitHeight <= 800, "splitHeight=\(splitHeight)")
+    }
+}
+
+/// Following a running run's output: read again each interval while it may
+/// run, and once more a little after it ends, for frames that reach the
+/// sink after the ending.
+@MainActor
+@Suite struct FollowOutputTests {
+    func run(_ json: String) -> Run { Fixtures.decode(Run.self, json) }
+    var firstPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage) }
+    var secondPage: OutputAnswer { Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage) }
+    var nothingNew: OutputAnswer { Fixtures.decode(OutputAnswer.self, #"{"frames":[],"more":false}"#) }
+    var running: Run { run(Fixtures.runRunningCheck) }
+    var ended: Run {
+        var r = running
+        r.state = .ended
+        return r
+    }
+
+    /// The pauses asked for; the one after `stopAfter` throws, as a sleep
+    /// does when the view that follows goes away.
+    final class Pauses {
+        var asked: [Duration] = []
+        let stopAfter: Int
+        init(stopAfter: Int = .max) { self.stopAfter = stopAfter }
+        func pause(_ d: Duration) throws {
+            asked.append(d)
+            if asked.count > stopAfter { throw CancellationError() }
+        }
+    }
+
+    @Test func aRunningRunIsReadFromTheLatestCursorEachInterval() async {
+        let api = FixedActions(pages: [secondPage, nothingNew])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        m.take(firstPage)
+        let after = m.cursor
+        let pauses = Pauses(stopAfter: 2)
+        await m.follow(running, pause: pauses.pause)
+        #expect(pauses.asked == [RunDetailModel.followInterval, RunDetailModel.followInterval, RunDetailModel.followInterval])
+        // The empty page leaves the cursor where the second page ended.
+        #expect(api.asked == [after, m.cursor])
+        #expect(after != m.cursor)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+        #expect(m.outputError == nil)
+    }
+
+    @Test func aRunFollowedToItsEndIsReadOnceMoreAfterAWait() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        m.take(firstPage)
+        let cursor = m.cursor
+        // The view's task for the running run ends as the state changes.
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        #expect(api.asked.isEmpty)
+        let pauses = Pauses()
+        await m.follow(ended, pause: pauses.pause)
+        #expect(pauses.asked == [RunDetailModel.trailingWait])
+        #expect(api.asked == [cursor])
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+        // Once: the next follow of the ended run reads nothing.
+        await m.follow(ended, pause: pauses.pause)
+        #expect(api.asked.count == 1)
+        #expect(pauses.asked.count == 1)
+    }
+
+    /// More than a page can be left when the run ends: the trailing read
+    /// goes on until the sink says there is no more.
+    @Test func theTrailingReadReadsEveryPageLeft() async {
+        let api = FixedActions(pages: [firstPage, secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        let pauses = Pauses()
+        await m.follow(ended, pause: pauses.pause)
+        #expect(pauses.asked == [RunDetailModel.trailingWait])
+        #expect(api.asked.count == 2)
+        #expect(!m.more)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+    }
+
+    /// A read under way when the trailing wait ends, as Load newer
+    /// output's, began before the last frames came: the trailing read
+    /// waits for it, then reads on from where it ended.
+    @Test func theTrailingReadWaitsForAReadUnderWay() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [firstPage, secondPage])
+        api.gate = gate
+        api.gateCount = 1
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        let r = running
+        let button = Task { await m.loadOutput(for: r) }
+        await settle { m.loading }
+        let e = ended
+        let trailing = Task { await m.follow(e, pause: { _ in }) }
+        await settle { gate.waiting == 1 }
+        for _ in 0..<20 { await Task.yield() }
+        gate.open()
+        await button.value
+        await trailing.value
+        #expect(api.asked.count == 2)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
+    }
+
+    /// A Try again under way as the trailing wait ends, after a failed
+    /// read: once it reads, the trailing read reads the pages left.
+    @Test func theTrailingReadGoesOnAfterATryAgainUnderWay() async {
+        let api = FixedActions(pages: [])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 1).pause)
+        #expect(m.outputError != nil)
+        let gate = Gate()
+        api.pages = [firstPage, secondPage]
+        api.gate = gate
+        api.gateFrom = 1
+        api.gateCount = 1
+        let r = running
+        let tryAgain = Task { await m.loadOutput(for: r) }
+        await settle { gate.waiting == 1 }
+        let e = ended
+        let trailing = Task { await m.follow(e, pause: { _ in }) }
+        for _ in 0..<20 { await Task.yield() }
+        gate.open()
+        await tryAgain.value
+        await trailing.value
+        #expect(api.asked.count == 3)
+        #expect(!m.more)
+        #expect(m.outputError == nil)
+    }
+
+    /// A follow whose view went just as its pause ended reads nothing.
+    @Test func aFollowCancelledAsItsPauseEndsReadsNothing() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let r = running
+        // The first pause cancels and returns; a second throws, so a follow
+        // that went on would end rather than hang the test.
+        let follow = Task { await m.follow(r, pause: { _ in
+            try Task.checkCancellation()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }) }
+        await follow.value
+        #expect(api.asked.isEmpty)
+    }
+
+    /// A failed read is not repeated each interval, as when the laptop has
+    /// no sink; once Try again reads, following goes on.
+    @Test func aFailedReadStopsTheReadsUntilOneSucceeds() async {
+        let api = FixedActions(pages: [])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 3).pause)
+        #expect(api.asked.count == 1)
+        #expect(m.outputError != nil)
+        api.pages = [firstPage, secondPage]
+        await m.loadOutput(for: running)
+        await m.follow(running, pause: Pauses(stopAfter: 1).pause)
+        #expect(api.asked.count == 3)
+        #expect(m.outputError == nil)
+    }
+
+    /// Pauses that end only when the test says.
+    @MainActor final class Ticker {
+        private var waiting: [CheckedContinuation<Void, any Error>] = []
+        var count: Int { waiting.count }
+        func pause(_: Duration) async throws {
+            try await withCheckedThrowingContinuation { waiting.append($0) }
+        }
+        /// Ends the pause that began first.
+        func tickOne() { waiting.removeFirst().resume() }
+        func stop() { let w = waiting; waiting = []; w.forEach { $0.resume(throwing: CancellationError()) } }
+    }
+
+    /// The pane and the run's window share one model: following it from
+    /// both reads once each interval, not twice, however their pauses fall.
+    @Test func twoViewsFollowingOneRunReadOnceEachInterval() async {
+        let api = FixedActions(pages: [firstPage, secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        let ticker = Ticker()
+        let r = running
+        let pane = Task { await m.follow(r, pause: ticker.pause) }
+        await settle { ticker.count == 1 }
+        let window = Task { await m.follow(r, pause: ticker.pause) }
+        await settle { ticker.count == 2 }
+        for interval in 1...2 {
+            // The pane's pause ends and it reads; then the window's.
+            ticker.tickOne()
+            await settle { ticker.count == 2 && !m.loading }
+            ticker.tickOne()
+            await settle { ticker.count == 2 && !m.loading }
+            #expect(api.asked.count == interval)
+        }
+        ticker.stop()
+        await pane.value
+        await window.value
+    }
+
+    @Test func aRunThatHadEndedIsNotFollowed() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-fail", actions: { api })
+        let pauses = Pauses()
+        await m.follow(run(Fixtures.runFailed), pause: pauses.pause)
+        await m.follow(run(Fixtures.runElsewhere), pause: pauses.pause)
+        await m.follow(run(Fixtures.runNoReply), pause: pauses.pause)
+        #expect(pauses.asked.isEmpty)
+        #expect(api.asked.isEmpty)
+    }
+
+    @Test func theTrailingReadIsSkippedWhenTheViewGoesFirst() async {
+        let api = FixedActions(pages: [secondPage])
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        await m.follow(running, pause: Pauses(stopAfter: 0).pause)
+        await m.follow(ended, pause: Pauses(stopAfter: 0).pause)
+        #expect(api.asked.isEmpty)
+    }
+
+    @Test func aReadUnderWayIsNotCutShortWhenTheViewGoes() async {
+        let gate = Gate()
+        let api = FixedActions(pages: [secondPage])
+        api.gate = gate
+        api.failsWhenCancelled = true
+        let m = RunDetailModel(runID: "k-check", actions: { api })
+        m.take(firstPage)
+        let r = running
+        let follow = Task { await m.follow(r, pause: { _ in try Task.checkCancellation() }) }
+        await settle { m.loading }
+        follow.cancel()
+        gate.open()
+        await follow.value
+        await settle { !m.loading }
+        #expect(m.outputError == nil)
+        #expect(m.blocks.last?.text.hasSuffix("FAIL\n") == true)
     }
 }

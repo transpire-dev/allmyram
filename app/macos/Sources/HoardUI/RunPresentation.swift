@@ -119,6 +119,22 @@ public enum RunPresentation {
         return run.durationSeconds
     }
 
+    /// The duration a view shows: as `duration` while the picture is
+    /// `live`. While it is not, a running run's is how long it had run when
+    /// it was last heard from, which it has run at least (`atLeast`); nil
+    /// when that is not known.
+    public static func shownDuration(_ run: Run, _ clock: ViewClock, live: Bool) -> (seconds: Double, atLeast: Bool)? {
+        guard !live, run.state == .running else { return duration(run, clock).map { ($0, false) } }
+        guard let started = run.started, let seen = run.live?.seen else { return nil }
+        return (seen.date.timeIntervalSince(started.date), true)
+    }
+
+    /// A shown duration as the views write it: "11m", or "11m+" for one it
+    /// has run at least.
+    public static func durationTitle(_ shown: (seconds: Double, atLeast: Bool)) -> String {
+        Format.duration(shown.seconds) + (shown.atLeast ? "+" : "")
+    }
+
     public static func durationTitle(_ run: Run, _ clock: ViewClock) -> String {
         duration(run, clock).map(Format.duration) ?? "–"
     }
@@ -203,15 +219,7 @@ public struct RunRow: Sendable, Hashable, Identifiable {
         runner = run.runner ?? "–"
         mark = RunOutcome(run).mark
         state = RunPresentation.stateWords(run, clock)
-        if !live && run.state == .running {
-            if let started = run.started, let seen = run.live?.seen {
-                duration = Format.duration(seen.date.timeIntervalSince(started.date)) + "+"
-            } else {
-                duration = "–"
-            }
-        } else {
-            duration = RunPresentation.durationTitle(run, clock)
-        }
+        duration = RunPresentation.shownDuration(run, clock, live: live).map(RunPresentation.durationTitle) ?? "–"
         memory = RunPresentation.memoryTitle(run)
         elsewhere = run.elsewhere
     }
