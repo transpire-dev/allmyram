@@ -16,7 +16,11 @@
 #                active, runs the image's containerd and has its socket at
 #                warden.json's cri_socket; the warden and the proxy are
 #                active and run /usr/local/bin's links to the copies in
-#                /var/lib/allmyram/bin.
+#                /var/lib/allmyram/bin; containerd's environment sends its
+#                pulls to the proxy, with no NO_PROXY.
+#                The proxy refuses an address in a network the share's
+#                host-networks lists (403), and every request while that
+#                file is missing (502).
 #                The data disk: /var/lib/allmyram/warden is XFS on it,
 #                mounted before the warden started, with a Linux runner's owners
 #                and modes on it and its workspaces/; `cp --reflink=always`
@@ -97,6 +101,12 @@ share=$tmp/share
 log=$tmp/check.log
 mkdir -p "$LIMA_HOME" "$share/bin" "$share/staging" "$share/logs" "$share/pods"
 : > "$log"
+# The Mac's networks as the runner lists them for the VM's proxy (egress's
+# networks file). check.sh lists one global prefix of its own, which the
+# proxy must refuse; nothing in it is ever dialled.
+host_net_addr=2a01:4f8:1:2::99
+write_host_networks() { printf '# check.sh\n2a01:4f8:1:2::/64\n' > "$share/host-networks"; }
+write_host_networks
 
 cleanup() {
   local rc=$?
@@ -187,7 +197,26 @@ boot_checks() {
     "$(vm sudo sh -c 'readlink /proc/$(systemctl show -P MainPID allmyram-warden)/exe' || true)"
   expect "the proxy runs $bin_vm's copy" "$bin_vm/allmyram" \
     "$(vm sudo sh -c 'readlink /proc/$(systemctl show -P MainPID allmyram-proxy)/exe' || true)"
+  expect "containerd pulls through the proxy, with no NO_PROXY" \
+    "HTTPS_PROXY=http://10.78.0.1:3128 HTTP_PROXY=http://10.78.0.1:3128" \
+    "$(vm sudo sh -c 'tr "\0" "\n" < /proc/$(systemctl show -P MainPID allmyram-containerd)/environ' |
+      grep -i -E '^(https?_proxy|no_proxy)=' | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//' || true)"
   data_checks
+}
+
+# proxy_status prints the status code the proxy answers a CONNECT to
+# [$host_net_addr]:443 with, asked from the VM itself as containerd asks it.
+proxy_status() {
+  vm sh -c "printf 'CONNECT [$host_net_addr]:443 HTTP/1.1\r\nHost: [$host_net_addr]:443\r\n\r\n' | nc -w 5 10.78.0.1 3128" |
+    head -n 1 | awk '{print $2}' || true
+}
+
+# host_networks_checks: the proxy refuses the networks the share lists.
+host_networks_checks() {
+  expect "the proxy refuses an address in the share's host-networks" 403 "$(proxy_status)"
+  rm -f "$share/host-networks"
+  expect "the proxy refuses every request while host-networks is missing" 502 "$(proxy_status)"
+  write_host_networks
 }
 
 # data_checks: the job data disk is where the warden keeps its workspaces.
@@ -217,6 +246,7 @@ expect_canary() {
 
 echo "== first boot"
 boot_checks
+host_networks_checks
 # Scratch pads are reflink clones beside the workspaces, made by the warden.
 expect "cp --reflink=always works in $data_vm/workspaces as allmyram-warden" ok \
   "$(vm sudo -u allmyram-warden sh -c "cd $data_vm/workspaces && head -c 1048576 /dev/urandom > reflink-src && cp --reflink=always reflink-src reflink-dst && cmp -s reflink-src reflink-dst && rm reflink-src reflink-dst && echo ok" || true)"
