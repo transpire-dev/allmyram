@@ -18,12 +18,13 @@ import (
 )
 
 // Output asks the sink for the hourly files from an hour before the run's
-// first time in the ledger to now, through a real sink and DuckDB. The sink
-// names its files by its own clock as it receives each batch, and the
-// ledger has the laptop's clock: a frame received when the sink's clock
-// reads an hour before the run was submitted is still read, and so is one
-// received after the run ended, in the current hour's file. A frame received
-// earlier than that is not, as its file is outside the window.
+// start in the ledger to now, through a real sink and DuckDB. The sink
+// names its files, and counts back from its current hour, by its own clock;
+// the ledger has the laptop's. Here the sink's clock reads the laptop's
+// time now but read an hour less when the first frame came: that frame is
+// still read, and so is one received after the run ended, in the current
+// hour's file. A frame received earlier than that is not, as its file is
+// outside the window.
 func TestOutputReadsTheHoursFromTheRunsStartToNow(t *testing.T) {
 	// testNow is on the hour, and the run was submitted a whole number of
 	// hours before it: the tightest the window gets.
@@ -71,5 +72,20 @@ func TestOutputReadsTheHoursFromTheRunsStartToNow(t *testing.T) {
 	}
 	if reqs := f.requests(); len(reqs) != 1 || reqs[0].Hours != 3 {
 		t.Errorf("asked %+v; want one request for 3 hours", reqs)
+	}
+}
+
+// A run the ledger has no start for, as one this laptop only attached to,
+// whose ending it recorded when the attach ended, is asked for with no
+// hours: the sink reads every file it keeps.
+func TestOutputOfARunWithNoStartReadsEveryFile(t *testing.T) {
+	f := &fakeLaptop{sink: "collector"}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, clientEndLine("", rid(1), "alpha", testNow.Add(-time.Minute), ledger.End{Reason: "Completed"}))
+	if _, err := h.Output(context.Background(), rid(1), 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if reqs := f.requests(); len(reqs) != 1 || reqs[0].Hours != 0 {
+		t.Errorf("asked %+v; want one request with no hours", reqs)
 	}
 }

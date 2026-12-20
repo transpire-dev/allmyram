@@ -18,8 +18,8 @@ import (
 // It holds one small entry per run in the ledger and is replaced whole,
 // never added to. A ledger that could not be read whole is not kept, so a
 // file that failed is tried again on the next lookup. It is safe for
-// concurrent use; a lookup that must read the ledger holds the others
-// until it has.
+// concurrent use. The lock is not held while the ledger is read: lookups
+// that find it changed each read it, as they all did before it was kept.
 type ledgerIndex struct {
 	mu     sync.Mutex
 	stamps []ledger.FileStamp // the ledger's files when runs was read
@@ -33,7 +33,10 @@ type ledgerIndex struct {
 type indexedRun struct {
 	runner, runID string
 	ended         bool
-	earliest      time.Time // see ledger.Run.Earliest
+	// started is the earliest of the times this laptop submitted the run
+	// and heard it start, by the laptop's clock; zero when the ledger has
+	// neither, as for a run this laptop only attached to.
+	started time.Time
 }
 
 // ledgerLookup is the ledger's run whose key or run ID is id, if it has
@@ -41,37 +44,47 @@ type indexedRun struct {
 // ledger.Read says. err is only a failure to list the ledger's directory.
 func (h *Hoard) ledgerLookup(id string) (r indexedRun, found bool, skipped int, unread []string, err error) {
 	l := ledger.Open(h.dir)
-	// Stamped before it is read: a file that grows during the read is read
-	// again next time, never missed.
 	stamps, err := l.Stamps()
 	if err != nil {
 		return indexedRun{}, false, 0, nil, err
 	}
 	x := &h.ledgerIndex
 	x.mu.Lock()
-	defer x.mu.Unlock()
-	if x.runs == nil || !slices.Equal(stamps, x.stamps) {
-		lines, skipped, unread, err := l.Read(time.Time{})
-		if err != nil {
-			return indexedRun{}, false, 0, nil, err
-		}
-		runs := indexRuns(lines)
-		if len(unread) > 0 {
-			x.runs, x.stamps = nil, nil
-			r, found := runs[id]
-			return r, found && id != "", skipped, unread, nil
-		}
-		x.runs, x.stamps, x.skipped = runs, stamps, skipped
+	if x.runs != nil && slices.Equal(stamps, x.stamps) {
+		r, found = x.runs[id]
+		skipped = x.skipped
+		x.mu.Unlock()
+		return r, found && id != "", skipped, nil, nil
 	}
-	r, found = x.runs[id]
-	return r, found && id != "", x.skipped, nil, nil
+	x.mu.Unlock()
+
+	lines, skipped, unread, err := l.Read(time.Time{})
+	if err != nil {
+		return indexedRun{}, false, 0, nil, err
+	}
+	runs := indexRuns(lines)
+	// Kept only when the files were the same before the read and after
+	// it, so a file that came, or changed, during the read is read again
+	// next time.
+	if after, err := l.Stamps(); len(unread) == 0 && err == nil && slices.Equal(stamps, after) {
+		x.mu.Lock()
+		x.runs, x.stamps, x.skipped = runs, stamps, skipped
+		x.mu.Unlock()
+	}
+	r, found = runs[id]
+	return r, found && id != "", skipped, unread, nil
 }
 
 // indexRuns is lines folded into runs, by key and by run ID.
 func indexRuns(lines []ledger.Line) map[string]indexedRun {
 	runs := map[string]indexedRun{}
 	for _, r := range ledger.Runs(lines) {
-		e := indexedRun{runner: r.Runner, runID: r.RunID, ended: r.State == ledger.StateEnded, earliest: r.Earliest()}
+		e := indexedRun{runner: r.Runner, runID: r.RunID, ended: r.State == ledger.StateEnded}
+		for _, t := range []*time.Time{r.Submitted, r.Started} {
+			if t != nil && (e.started.IsZero() || t.Before(e.started)) {
+				e.started = *t
+			}
+		}
 		// Runs gives newest first; a key or run ID named twice is the
 		// newest run's, as ledgerRunID found it by going through them.
 		for _, id := range []string{r.Key, r.RunID} {

@@ -56,6 +56,15 @@ func TestOutputReadsTheLedgerAgainOnlyWhenItChanged(t *testing.T) {
 	if _, err := h.Output(context.Background(), "k9", 0, 0); !errors.Is(err, ErrLaptopFiles) {
 		t.Errorf("Output(k9) with a week unreadable = %v; want ErrLaptopFiles", err)
 	}
+
+	// A ledger not read whole was not kept: once the week can be read again,
+	// with nothing appended, the whole ledger is read.
+	if err := os.Chmod(week, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Output(context.Background(), "k9", 0, 0); !errors.Is(err, ErrNoSuchRun) {
+		t.Errorf("Output(k9) with the week readable again = %v; want ErrNoSuchRun", err)
+	}
 }
 
 // A run that ends after Output found it running is ended for Cancel and
