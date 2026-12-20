@@ -29,15 +29,15 @@ import (
 	"allmyram.org/internal/vmpayload"
 )
 
-// The image: Garden Linux 2150.15.0, revision 4 of deploy/vmimage (image
+// The image: Garden Linux 2150.15.0, revision 5 of deploy/vmimage (image
 // mac's revision in deploy/components.toml), as `just vm-image` writes it.
 //
 // URL is the release asset's download link on GitHub Releases:
 // /{owner}/{repo}/releases/download/{tag}/{file}.
 const (
-	File   = "allmyram-vm-2150.15.0-4.raw.zst"
-	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-4/" + File
-	SHA512 = "ac952b33d87ce886b79e5ed698b5276f05367c8a9592267ad1fe74645c81e67089873f45f85b427261621a7327a52da1b21eb2931d8ad4c9e77f8620cbacccfe"
+	File   = "allmyram-vm-2150.15.0-5.raw.zst"
+	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-5/" + File
+	SHA512 = "47b3c36421ff2ccc77a76f73938da1971033b39d29d6f847a4838faf70c546d1675770a193904055e07ee97e9dcfc015370835e713be11d0954c27ccf05c0e3e"
 )
 
 // stagedSources is the sha256 of each file deploy/vmimage/build.sh built
@@ -177,7 +177,7 @@ func ensurePinned(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (
 // interrupted download or unpack of either, whose suffix is the digits os.CreateTemp
 // makes, or the one `just vm-image-cache` uses. The match is on the whole name, so a file someone else
 // put in the directory stays. Groups: dot, the four numbers of
-// <tag>-<rev> (2150.15.0-4), .zst, tmp suffix.
+// <tag>-<rev> (2150.15.0-5), .zst, tmp suffix.
 var imageName = regexp.MustCompile(`^(\.?)allmyram-vm-([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)\.raw(\.zst)?(\.tmp-(?:[0-9]+|vm-image-cache))?$`)
 
 // obsoleteGvisor is the file runners from before the VM image carried gVisor
