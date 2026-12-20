@@ -797,7 +797,7 @@ explains why.
 |---|---|
 | `lock` | an fcntl lock the running tunnel holds; the file stays when it exits |
 | `config` | the real path of the config the tunnel serves; present while it is ready |
-| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts |
+| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts; each line starts with the time in UTC to the nanosecond. At 4 MiB it is moved to `log.1`, replacing the one there, and started again |
 | `MID.sock` | one socket per runner or sink in the config, mode 0600 |
 
 `KID` is the first 16 hex digits of a SHA-256 over the client's tailcat public
@@ -811,15 +811,17 @@ address has a new `MID`.
 | Behaviour | |
 |---|---|
 | Start | a command that finds no socket for its member starts the tunnel, detached from its terminal, and waits up to 12 s for it |
-| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network, and `run` and `attach` reconnect |
+| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network: `run` and `attach` following a run reconnect, and a `run` still pushing its snapshot fails before it submits and has to be run again |
 | Two configs, one key | the second config is refused, with an error naming the first |
 | Tailcat client | made on a destination's first connection, closed after 1 minute with no connection through it |
 | Exit | the tunnel exits when it holds no connection and no tailcat client, never earlier than 10 s after it was ready, and it removes its sockets and `config`; it also exits when its `lock` or `config` file is removed |
 | `SIGTERM` | closes every connection and exits |
-| A dial that fails | closes the local connection; the command's error names the tunnel's log. A tailcat client whose dial timed out (10 s) is replaced at once if nothing else uses it, and the dial is tried once more |
+| A dial that fails | closes the local connection; the command's error names the tunnel's log. A tailcat client whose dial timed out (10 s) is replaced at once, and the dial tried once more, if nothing else uses it or nothing has come from its runner for 20 s (a laptop that slept, a runner that restarted); its other connections are cut: `run` and `attach` following a run reconnect, and a `run` still pushing its snapshot fails before it submits and has to be run again. If its runner was heard from in the last 20 s, other connections through it are kept and new ones refused until it is heard from again or has been silent for 20 s, when it is replaced |
 | `--verbose` | `run`, `attach`, `status` and `cancel` print `tunnel log: PATH` once |
 
-The 1 minute, 10 s and 10 s are fixed, not settings.
+The 1 minute, 10 s, 10 s and 20 s are fixed, not settings. Every connection
+the client makes sends an SSH keepalive every 15 s, so a runner that is there
+is heard from within 20 s.
 
 ## `client.json`
 

@@ -936,6 +936,11 @@ func TestResumeAfterDisconnect(t *testing.T) {
 	if !strings.Contains(stderr.String(), "reconnecting") {
 		t.Errorf("stderr %q does not say the client is reconnecting", stderr.String())
 	}
+	// The tunnel holder cuts a stream the same way when it closes a dead
+	// tailcat Client under it: a lost connection never cancels the run.
+	if strings.Contains(stderr.String(), "cancel") {
+		t.Errorf("stderr %q: a dropped connection made the client cancel the run", stderr.String())
+	}
 }
 
 func TestResumeAfterSleep(t *testing.T) {
