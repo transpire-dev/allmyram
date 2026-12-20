@@ -79,18 +79,28 @@ func TestOutputReadsTheHoursFromTheRunsSubmitToNow(t *testing.T) {
 // sink reads every file it keeps: one this laptop only attached to, whose
 // ending it recorded when the attach ended, and one whose submit is not in
 // the ledger, as the time it heard the run start can be long after the
-// start, if the laptop slept before the runner's reply came.
+// start, if the laptop slept before the runner's reply came. So is a run
+// whose start is recorded before its submit, as by a laptop clock that
+// stepped back between them: its submit time bounds nothing.
 func TestOutputOfARunWithNoSubmitReadsEveryFile(t *testing.T) {
 	f := &fakeLaptop{sink: "collector"}
 	h := newTestHoard(t, f, testNow)
 	appendLines(t, h, clientEndLine("", rid(1), "alpha", testNow.Add(-time.Minute), ledger.End{Reason: "Completed"}))
 	appendLines(t, h, startedLine("k2", rid(2), "alpha", testNow.Add(-time.Minute)))
-	for _, id := range []string{rid(1), "k2"} {
+	appendLines(t, h, submitLine("k3", "alpha", "repo-a", testNow.Add(-time.Hour)), startedLine("k3", rid(3), "alpha", testNow.Add(-3*time.Hour)))
+	ids := []string{rid(1), "k2", "k3"}
+	for _, id := range ids {
 		if _, err := h.Output(context.Background(), id, 0, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if reqs := f.requests(); len(reqs) != 2 || reqs[0].Hours != 0 || reqs[1].Hours != 0 {
-		t.Errorf("asked %+v; want two requests with no hours", reqs)
+	reqs := f.requests()
+	if len(reqs) != len(ids) {
+		t.Fatalf("asked %+v; want one request for each of %v", reqs, ids)
+	}
+	for i, req := range reqs {
+		if req.Hours != 0 {
+			t.Errorf("asked for %s with %d hours; want none", ids[i], req.Hours)
+		}
 	}
 }

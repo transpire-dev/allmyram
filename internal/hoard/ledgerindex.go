@@ -35,9 +35,10 @@ type indexedRun struct {
 	ended         bool
 	// submitted is when this laptop sent the run's submit, by its clock,
 	// before the runner could start it; zero when the ledger has no submit
-	// for it, as for a run this laptop only attached to. The time it heard
-	// the run start is no bound: the reply can come long after the start,
-	// as to a laptop that slept.
+	// for it, as for a run this laptop only attached to, or when the run's
+	// start is recorded before its submit, as by a clock that stepped back
+	// between them. The time it heard the run start is no bound: the reply
+	// can come long after the start, as to a laptop that slept.
 	submitted time.Time
 }
 
@@ -82,7 +83,7 @@ func indexRuns(lines []ledger.Line) map[string]indexedRun {
 	runs := map[string]indexedRun{}
 	for _, r := range ledger.Runs(lines) {
 		e := indexedRun{runner: r.Runner, runID: r.RunID, ended: r.State == ledger.StateEnded}
-		if r.Submitted != nil {
+		if r.Submitted != nil && (r.Started == nil || !r.Started.Before(*r.Submitted)) {
 			e.submitted = *r.Submitted
 		}
 		// Runs gives newest first; a key or run ID named twice is the
