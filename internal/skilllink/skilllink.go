@@ -107,7 +107,12 @@ func Install(o Options) State {
 			*t = now
 		}
 		if err != nil {
-			t.Error = fmt.Sprintf("install %s: %v", t.Path, err)
+			// Keep inspect's guidance, such as the mv to move it aside.
+			msg := fmt.Sprintf("install %s: %v", t.Path, err)
+			if t.Error != "" {
+				msg += "; " + t.Error
+			}
+			t.Error = msg
 		}
 	})
 }
@@ -247,12 +252,14 @@ func hasOtherDirectory(dir string, written map[string]string) bool {
 
 // freePath is path, or path-2, path-3 and so on, the first that is free.
 func freePath(path string) string {
-	p := path
-	for n := 2; n < 1000; n++ {
+	for n := 1; n <= 1000; n++ {
+		p := path
+		if n > 1 {
+			p = fmt.Sprintf("%s-%d", path, n)
+		}
 		if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
 			return p
 		}
-		p = fmt.Sprintf("%s-%d", path, n)
 	}
 	return ""
 }

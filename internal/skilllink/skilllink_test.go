@@ -533,6 +533,11 @@ func TestNoFreeMoveTo(t *testing.T) {
 	for n := 2; n < 1000; n++ {
 		write(t, fmt.Sprintf("%s.old-%d", dir, n), "x")
 	}
+	// The thousandth name is still tried.
+	if tg := one(t, Inspect(opts(home, v1, "v1"))); tg.MoveTo != dir+".old-1000" {
+		t.Fatalf("inspect = %+v, want .old-1000", tg)
+	}
+	write(t, dir+".old-1000", "x")
 	tg := one(t, Inspect(opts(home, v1, "v1")))
 	if tg.Kind != KindOther || tg.MoveTo != "" || strings.Contains(tg.Error, "mv ") || tg.Error == "" {
 		t.Fatalf("inspect = %+v", tg)
@@ -548,7 +553,8 @@ func TestInstallReinspectsAfterAConcurrentChange(t *testing.T) {
 	o := opts(home, v2, "v2")
 	o.beforeReplace = func() { write(t, filepath.Join(dir, "SKILL.md"), "edited meanwhile\n") }
 	tg := one(t, Install(o))
-	if tg.Kind != KindOther || tg.Changed || !strings.Contains(tg.Error, "changed while") || tg.MoveTo == "" {
+	if tg.Kind != KindOther || tg.Changed || !strings.Contains(tg.Error, "changed while") || tg.MoveTo == "" ||
+		!strings.Contains(tg.Error, "mv ") {
 		t.Fatalf("install = %+v", tg)
 	}
 }

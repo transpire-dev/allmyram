@@ -51,6 +51,13 @@ enum LinkCommand {
         // stands until then: the loop above also ends early when this task
         // is cancelled, as when Settings closes.
         let (stdout, stderr) = await (out, err)
+        if status == -1 {
+            // Cancelled before the exit was seen: the pipes have ended, so
+            // the child has exited or been killed; wait for its status.
+            status = await withCheckedContinuation { c in
+                DispatchQueue.global().async { p.waitUntilExit(); c.resume(returning: p.terminationStatus) }
+            }
+        }
         stopper.cancel()
         if await stopper.value {
             throw CLILinkError("allmyram \(command) did not finish within \(timeout)")

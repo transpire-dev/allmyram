@@ -117,6 +117,14 @@ import Testing
         ])
     }
 
+    @Test func aLinkWithAnErrorShowsIt() async {
+        let m = await Self.model(Self.state(.init(path: Self.claude, kind: "link", pointsTo: "/x",
+                                                  error: "install …: the old copy could not be moved back from /h/.old-1/using-allmyram")))
+        #expect(m.lines.first == NoticeLine(Mark(Symbols.wrong, .wrong),
+                                            "install …: the old copy could not be moved back from /h/.old-1/using-allmyram"))
+        #expect(m.lines.count == 2)
+    }
+
     @Test func aFailedWriteShowsItsError() async {
         let m = await Self.model(Self.state(.init(path: Self.agents, kind: "none", error: "install …: permission denied")))
         #expect(m.lines == [

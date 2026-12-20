@@ -56,7 +56,7 @@ There is no flag to overwrite: move the target aside and run the command
 again. `move_to` is the target's path with `.old` added, or `.old-2`,
 `.old-3` and so on when that is taken, so the `mv` neither replaces nor
 moves into an earlier one. It is free when the command looks; with none
-free among the first thousand, `move_to` is left out and the error
+free among the first thousand (`.old` to `.old-1000`), `move_to` is left out and the error
 suggests no command. An outdated copy that changed while the command ran
 is reported as it now is, usually `other`.
 

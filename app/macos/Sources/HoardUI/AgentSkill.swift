@@ -92,8 +92,11 @@ public final class AgentSkillModel {
             let installed = NoticeLine(Mark(Symbols.allWell, .ok), "The skill is installed at \(at)", detail: "from allmyram \(version)")
             return t.error.isEmpty ? [installed] : [NoticeLine(Mark(Symbols.wrong, .wrong), t.error), installed]
         case "link":
-            return [NoticeLine(Mark(Symbols.allWell, .ok), "\(at) is a link, which Hoard leaves alone",
-                               detail: t.pointsTo.map { "It links to \(CommandLineToolModel.tilde($0, home: home))" })]
+            // A link has an error only when an install around it failed,
+            // and the error says where the old copy was left.
+            let link = NoticeLine(Mark(Symbols.allWell, .ok), "\(at) is a link, which Hoard leaves alone",
+                                  detail: t.pointsTo.map { "It links to \(CommandLineToolModel.tilde($0, home: home))" })
+            return t.error.isEmpty ? [link] : [NoticeLine(Mark(Symbols.wrong, .wrong), t.error), link]
         case "other" where t.moveTo != nil:
             // link-skill's error names full paths; this one is shorter.
             let to = CommandLineToolModel.tilde(t.moveTo ?? "", home: home)

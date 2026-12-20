@@ -118,7 +118,8 @@ import Testing
         let call = Task { try await SkillLink.run(cli, check: true, environment: nil, timeout: .seconds(20)) }
         try await Task.sleep(for: .milliseconds(100))
         call.cancel()
-        _ = try? await call.value
+        let s = try await call.value
+        #expect(s == SkillLinkState(skill: "s", version: "v", targets: []))
         #expect(ContinuousClock.now - began < .seconds(5))
     }
 
