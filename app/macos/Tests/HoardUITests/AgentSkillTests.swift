@@ -84,7 +84,9 @@ import Testing
         #expect(m.lines == [NoticeLine(Mark(Symbols.wrong, .wrong),
                                        "~/.claude/skills/using-allmyram holds something Hoard will not replace",
                                        detail: "It is not a copy Hoard installed, or it was changed since. To install, move it aside: mv ~/.claude/skills/using-allmyram ~/.claude/skills/using-allmyram.old-2")])
-        #expect(!m.canInstall)
+        // Once it is moved aside, Install works without reopening Settings;
+        // before, it only refuses again.
+        #expect(m.canInstall)
     }
 
     @Test func aTargetThatCannotBeLookedAtShowsItsError() async {

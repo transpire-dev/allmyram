@@ -45,15 +45,18 @@ public final class AgentSkillModel {
         }
     }
 
-    /// Install is offered when a target has nothing or an outdated copy, and
-    /// again after link-skill could not be run: it never replaces what it
-    /// did not write, so trying blind is safe.
+    /// Install is offered when a target has nothing or an outdated copy,
+    /// when one holds something the owner can move aside (so Install works
+    /// once they have, without reopening Settings), and after link-skill
+    /// could not be run: it never replaces what it did not write, so trying
+    /// blind is safe.
     public var canInstall: Bool {
         guard available, !isWorking else { return false }
         switch result {
         case nil: return false
         case .failure: return true
-        case .success(let s): return s.targets.contains { $0.kind == "none" || $0.kind == "outdated" }
+        case .success(let s):
+            return s.targets.contains { $0.kind == "none" || $0.kind == "outdated" || ($0.kind == "other" && $0.moveTo != nil) }
         }
     }
 

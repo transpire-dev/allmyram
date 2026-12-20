@@ -96,6 +96,19 @@ import Testing
         }
     }
 
+    /// Settings closing cancels the check; the hung command is still killed
+    /// at its deadline, so the call returns rather than waiting on its pipes.
+    @Test func aHungCommandIsStoppedWhenTheCallIsCancelled() async throws {
+        let dir = CLILinkTests.Dir()
+        let cli = try CLILinkTests.script(dir, "exec sleep 30")
+        let began = ContinuousClock.now
+        let call = Task { try await SkillLink.run(cli, check: true, environment: nil, timeout: .milliseconds(500)) }
+        try await Task.sleep(for: .milliseconds(100))
+        call.cancel()
+        _ = try? await call.value
+        #expect(ContinuousClock.now - began < .seconds(5))
+    }
+
     @Test func aHungCommandIsStopped() async throws {
         let dir = CLILinkTests.Dir()
         let cli = try CLILinkTests.script(dir, "exec sleep 30")

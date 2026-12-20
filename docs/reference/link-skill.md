@@ -18,7 +18,7 @@ allmyram link-skill [--check] [--json]
 | Exit | Meaning |
 |---|---|
 | 0 | installed, already installed, left a link alone, or checked |
-| 1 | refused or failed at one target or more; with `--json` each target's `error` says why |
+| 1 | refused or failed at one target or more; with `--json` each target's `error` says why. Also when the command cannot start, as when it finds no home directory: then only stderr says why, and there is no JSON |
 | 2 | usage error |
 
 ## Where it goes
@@ -47,10 +47,10 @@ one line for each file, its SHA-256 in hex, two spaces and its path, as
 | What is at the target | `kind` | What `link-skill` does |
 |---|---|---|
 | nothing | `none` | writes the skill |
-| a copy whose files match this binary's skill | `installed` | nothing |
+| a copy `link-skill` wrote, holding exactly the files its `.allmyram-skill` lists, unchanged, which are this binary's skill | `installed` | nothing |
 | a copy another `allmyram` wrote, unchanged since: exactly the files its `.allmyram-skill` lists, with those SHA-256s | `outdated` | replaces it whole; files the new skill lacks are gone |
 | a symlink, such as a developer's link to a checkout | `link` | nothing, and it is not an error |
-| anything else: a file, a directory without `.allmyram-skill`, or a copy with a file changed, added or removed, or a directory added, since it was written | `other` | nothing, and refuses with an `mv` command that moves it aside to `move_to` |
+| anything else: a file, a directory without `.allmyram-skill` (even one holding the same files), or a copy with a file changed, added or removed, or a directory added, since it was written | `other` | nothing, and refuses with an `mv` command that moves it aside to `move_to` |
 
 There is no flag to overwrite: move the target aside and run the command
 again. `move_to` is the target's path with `.old` added, or `.old-2`,
