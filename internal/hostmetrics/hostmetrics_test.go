@@ -46,6 +46,68 @@ func TestHoardableNeverNegative(t *testing.T) {
 	}
 }
 
+func TestAvailableForJobsFallsAsJobsUseMemory(t *testing.T) {
+	// 64 GiB host, 4 GiB reserve, three 16 GiB jobs each using all of its
+	// limit as anon memory: MemAvailable is down to 12 GiB. Hoardable, the
+	// total the runner lends, stays at 56 GiB; what is left for new jobs is
+	// 12 - 4 = 8 GiB, the jobs having nothing more to take.
+	s := Sample{MemTotal: 64 * gib, MemAvailable: 12 * gib, JobsUnreclaimable: 48 * gib}
+	if got := Hoardable(s, 4*gib, 0.5); got != 56*gib {
+		t.Fatalf("Hoardable = %d GiB, want 56", got/gib)
+	}
+	if got := AvailableForJobs(s, 4*gib, 0.5, 48*gib); got != 8*gib {
+		t.Fatalf("AvailableForJobs = %d GiB, want 8 (12 - 4)", got/gib)
+	}
+}
+
+func TestAvailableForJobsReservesWhatJobsMayStillTake(t *testing.T) {
+	// 64 GiB host, 8 GiB reserve, a 32 GiB job holding 4 GiB of anon memory
+	// and 24 GiB of clean page cache: MemAvailable is 52 GiB, counting the
+	// cache. The job may still take 32 - 4 = 28 GiB, its cache included,
+	// so 52 - 8 - 28 = 16 GiB is left.
+	s := Sample{MemTotal: 64 * gib, MemAvailable: 52 * gib, JobsUnreclaimable: 4 * gib}
+	if got := AvailableForJobs(s, 8*gib, 0.5, 32*gib); got != 16*gib {
+		t.Fatalf("AvailableForJobs = %d GiB, want 16", got/gib)
+	}
+}
+
+func TestAvailableForJobsWithZFSCache(t *testing.T) {
+	// 20 GiB available, 2 GiB of ZFS cache counted (half of 4 above its
+	// floor), 4 GiB reserve, and a 6 GiB job that holds nothing yet:
+	// 20 + 2 - 4 - 6 = 12 GiB.
+	s := Sample{MemTotal: 64 * gib, MemAvailable: 20 * gib, ARCSize: 6 * gib, ARCMin: 2 * gib}
+	if got := AvailableForJobs(s, 4*gib, 0.5, 6*gib); got != 12*gib {
+		t.Fatalf("AvailableForJobs = %d GiB, want 12", got/gib)
+	}
+}
+
+func TestAvailableForJobsClampedToTotalMinusReserve(t *testing.T) {
+	// The ZFS cache can count for more than the host has: the cap applies
+	// before the reservations, which come off what the host could lend.
+	s := Sample{MemTotal: 64 * gib, MemAvailable: 60 * gib, ARCSize: 200 * gib, ARCMin: 1 * gib}
+	if got := AvailableForJobs(s, 8*gib, 0.5, 10*gib); got != 46*gib {
+		t.Fatalf("AvailableForJobs = %d GiB, want 46 (64 - 8 - 10)", got/gib)
+	}
+}
+
+func TestAvailableForJobsNeverNegative(t *testing.T) {
+	s := Sample{MemTotal: 64 * gib, MemAvailable: 10 * gib}
+	if got := AvailableForJobs(s, 4*gib, 0.5, 16*gib); got != 0 {
+		t.Fatalf("AvailableForJobs = %d, want 0", got)
+	}
+	// A reservation as large as an int64 holds, on a host already under its
+	// reserve, comes to 0, not to a sum that wrapped.
+	if got := AvailableForJobs(Sample{MemTotal: 64 * gib, MemAvailable: 2 * gib}, 4*gib, 0.5, math.MaxInt64); got != 0 {
+		t.Fatalf("AvailableForJobs = %d, want 0", got)
+	}
+	// Jobs holding more than the runner's limits say, as jobs from before
+	// a restart may, reserve nothing rather than add memory.
+	s.JobsUnreclaimable = 20 * gib
+	if got := AvailableForJobs(s, 4*gib, 0.5, 16*gib); got != 6*gib {
+		t.Fatalf("AvailableForJobs = %d GiB, want 6 (10 - 4)", got/gib)
+	}
+}
+
 func TestIdleCores(t *testing.T) {
 	// 8 cores, half the jiffies idle, jobs used 2 cores' worth of CPU time.
 	prev := Sample{CPUIdle: 1000, CPUTotal: 2000, Cores: 8, JobsCPUUsec: 0}

@@ -106,6 +106,28 @@ func TestSliceCarriesLimits(t *testing.T) {
 	}
 }
 
+// At job's maximum limits systemd and the kernel take every value as given:
+// none wraps, and pids.max is a number rather than "max".
+func TestSliceCarriesMaximumLimits(t *testing.T) {
+	s := openSlices(t, configuredParent(t))
+	ctx := context.Background()
+	runID := newRunID(t)
+	if err := s.Start(ctx, runID, job.Limits{MemoryBytes: job.MaxMemoryBytes, CPUMillis: job.MaxCPUMillis, Pids: job.MaxPids}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Stop(ctx, runID) })
+	dir := s.Dir(runID)
+	for file, want := range map[string]string{
+		"memory.max": "1125899906842624",
+		"cpu.max":    "10000000000 100000",
+		"pids.max":   "4194304",
+	} {
+		if got := readTrim(t, filepath.Join(dir, file)); got != want {
+			t.Errorf("%s = %q, want %q", file, got, want)
+		}
+	}
+}
+
 func TestStopAbsentSliceIsNil(t *testing.T) {
 	s := openSlices(t, configuredParent(t))
 	if err := s.Stop(context.Background(), newRunID(t)); err != nil {

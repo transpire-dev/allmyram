@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/sinkquery"
 )
@@ -97,18 +96,19 @@ func runWithID(runs []Run, id string) (Run, bool) {
 	return Run{}, false
 }
 
-// ledgerRunID is the runner and run ID of the ledger's run whose key or run
-// ID is id: ErrNoSuchRun when there is none, ErrNeverStarted when it has
-// no run ID, and the ledger's error when it cannot be read at all. When
-// part of the ledger could not be read, a run not found, or one with no
-// run ID and no ending, may have its run ID in that part: the error then
-// says what was not read, with neither sentinel. An ending with no run ID,
-// as of a refused submit, settles it whatever was not read. Both ledger
-// faults are ErrLaptopFiles.
-func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
-	lines, skipped, unread, err := ledger.Open(h.dir).Read(time.Time{})
+// ledgerRunID is the ledger's run whose key or run ID is id, which has a
+// run ID: ErrNoSuchRun when there is none, ErrNeverStarted when it has no
+// run ID, and the ledger's error when it cannot be read at all. When part
+// of the ledger could not be read, a run not found, or one with no run ID
+// and no ending, may have its run ID in that part: the error then says what
+// was not read, with neither sentinel. An ending with no run ID, as of a
+// refused submit, settles it whatever was not read. Both ledger faults are
+// ErrLaptopFiles. The ledger is read again only when it has changed; see
+// ledgerIndex.
+func (h *Hoard) ledgerRunID(id string) (indexedRun, error) {
+	r, found, skipped, unread, err := h.ledgerLookup(id)
 	if err != nil {
-		return "", "", laptopFiles{fmt.Errorf("run %q: the ledger cannot be read: %w", id, err)}
+		return indexedRun{}, laptopFiles{fmt.Errorf("run %q: the ledger cannot be read: %w", id, err)}
 	}
 	unsure := func(err error) error {
 		if skipped == 0 && len(unread) == 0 {
@@ -116,20 +116,15 @@ func (h *Hoard) ledgerRunID(id string) (runnerName, runID string, err error) {
 		}
 		return laptopFiles{notWhole(id, skipped, unread)}
 	}
-	for _, r := range ledger.Runs(lines) {
-		if id == "" || r.Key != id && r.RunID != id {
-			continue
-		}
-		if r.RunID == "" {
-			never := fmt.Errorf("run %s: %w", id, ErrNeverStarted)
-			if r.State == ledger.StateEnded {
-				return "", "", never
-			}
-			return "", "", unsure(never)
-		}
-		return r.Runner, r.RunID, nil
+	switch {
+	case !found:
+		return indexedRun{}, unsure(fmt.Errorf("run %q: %w", id, ErrNoSuchRun))
+	case r.runID == "" && r.ended:
+		return indexedRun{}, fmt.Errorf("run %s: %w", id, ErrNeverStarted)
+	case r.runID == "":
+		return indexedRun{}, unsure(fmt.Errorf("run %s: %w", id, ErrNeverStarted))
 	}
-	return "", "", unsure(fmt.Errorf("run %q: %w", id, ErrNoSuchRun))
+	return r, nil
 }
 
 // Output is a run's output as the sink keeps it.
@@ -143,7 +138,8 @@ type Output struct {
 
 // Output is the output of the run whose key or run ID is id, from the
 // offsets stdout and stderr on, as the sink's output query gives it for the
-// run's run ID: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
+// run's run ID, from the hourly files since about the run's submit when
+// the ledger has it: ErrNoSuchRun or ErrNeverStarted when the ledger gives no
 // run ID (or, with part of the ledger unread, an error saying so; see
 // ledgerRunID), ErrLaptopFiles when the ledger or the files naming the
 // sink cannot be read, ErrNoSink when the laptop has none, and the sink's
@@ -153,14 +149,27 @@ func (h *Hoard) Output(ctx context.Context, id string, stdout, stderr int64) (Ou
 	if stdout < 0 || stderr < 0 {
 		return Output{}, fmt.Errorf("an output offset is negative: stdout %d, stderr %d", stdout, stderr)
 	}
-	_, runID, err := h.ledgerRunID(id)
+	r, err := h.ledgerRunID(id)
 	if err != nil {
 		return Output{}, err
 	}
 	if err := h.sinkFiles(); err != nil {
 		return Output{}, err
 	}
-	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{runID}, StdoutOffset: stdout, StderrOffset: stderr}
+	req := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{r.runID}, StdoutOffset: stdout, StderrOffset: stderr}
+	if !r.submitted.IsZero() {
+		// The sink reads only the hourly files from about the run's submit
+		// on: as many hours back from its current hour as the submit is old
+		// by the laptop's clock, rounded up, and one more. The sink names
+		// its files and counts back by its own clock, so a steady
+		// difference between the two clocks cancels out; the extra hour
+		// allows for the difference changing by up to an hour since the
+		// submit. The window stays open to now, as a runner holds frames
+		// while the sink cannot reach it and sends them later. A run with
+		// no submit in the ledger, such as one this laptop only attached
+		// to, is read from every file the sink keeps.
+		req.Hours = (&runsQuery{now: h.now()}).hoursSince(r.submitted)
+	}
 	rows, err := h.SinkQuery(ctx, req)
 	if err != nil {
 		return Output{}, err
@@ -235,11 +244,11 @@ func withoutMember(obj json.RawMessage, name string) (json.RawMessage, json.RawM
 // still stopping the run's sandbox. Cancelling a run that has ended does
 // nothing.
 func (h *Hoard) Cancel(ctx context.Context, id string) error {
-	runnerName, runID, err := h.ledgerRunID(id)
+	r, err := h.ledgerRunID(id)
 	if err != nil {
 		return err
 	}
-	err = h.laptop.CancelRun(ctx, runnerName, runID)
+	err = h.laptop.CancelRun(ctx, r.runner, r.runID)
 	if err != nil && strings.Contains(err.Error(), runner.StillStopping) {
 		return stillStopping{err}
 	}

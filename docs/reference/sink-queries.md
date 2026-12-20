@@ -56,7 +56,8 @@ One row per runner with a heartbeat in the window, by runner name.
 | `last_heartbeat` | the time of its latest heartbeat |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock when it answered |
 | `uptime_seconds` | how long the runner had run at that heartbeat |
-| `hoardable_bytes` | bytes of memory the runner could lend to jobs, at its latest heartbeat; null when that heartbeat could not read the host, whatever earlier ones read |
+| `hoardable_bytes` | bytes of memory the runner lends to jobs in all, counting what its running jobs hold, at its latest heartbeat; null when that heartbeat could not read the host, whatever earlier ones read |
+| `available_for_jobs_bytes` | bytes of that memory left for new jobs, at its latest heartbeat; null as above, and when that heartbeat came from an older runner |
 | `idle_cores` | average idle cores since the heartbeat before; null as above |
 | `memory_pressure_some` | memory pressure stall, `some`, 10-second average, in percent; null as above |
 | `cpu_pressure_some` | CPU pressure stall, `some`, 10-second average, in percent; null as above |
@@ -235,7 +236,7 @@ A heartbeat, in `heartbeat` and in a snapshot's `runners`:
 | `time` | the heartbeat's own time, by the runner's clock |
 | `received` | the sink's clock when the batch holding it arrived |
 | `uptime_seconds` | how long the runner had run at that heartbeat |
-| `hoardable_bytes`, `idle_cores`, `memory_pressure_some`, `cpu_pressure_some` | as in the [`runners`](#runners) row; each null when the heartbeat had no reading of the host |
+| `hoardable_bytes`, `available_for_jobs_bytes`, `idle_cores`, `memory_pressure_some`, `cpu_pressure_some` | as in the [`runners`](#runners) row; each null when the heartbeat had no reading of the host |
 | `active_runs` | the runs the heartbeat lists as running, each `run_id`, `memory_bytes` (the run's memory, in bytes) and `cpu_seconds` (its CPU time so far); `[]` when none |
 
 A batch that holds several heartbeats of one runner, as a resent backlog
@@ -254,8 +255,8 @@ by its own clock.
 One line of each type:
 
 ```json
-{"type":"snapshot","time":1765807620500000000,"sink_started":1765800000000000000,"runners":[{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}]}
-{"type":"heartbeat","heartbeat":{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}}
+{"type":"snapshot","time":1765807620500000000,"sink_started":1765800000000000000,"runners":[{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}]}
+{"type":"heartbeat","heartbeat":{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}}
 {"type":"run_end","run_end":{"runner":"alpha","run_id":"r-0000000000000001","reason":"Completed","exit_code":0,"created":1765807500000000000,"finished":1765807615000000000,"memory_peak_bytes":268435456,"memory_limit_bytes":1073741824,"used_gib_minutes":0.5,"reserved_gib_minutes":1.75,"core_minutes":1.25,"tmp_peak_bytes":4096,"overlay_peak_bytes":null,"artifact_files":3,"artifact_bytes":2048}}
 {"type":"runner_quiet","time":1765807620500000000,"runner_quiet":{"runner":"bravo","last_heartbeat":1765807560000000000}}
 ```

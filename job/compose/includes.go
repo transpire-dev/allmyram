@@ -23,14 +23,16 @@ import (
 // references through every file they name. compose-go doesn't report the
 // files it reads this way, so this reads the raw YAML before compose-go
 // does. Interpolation isn't applied here, so a reference that uses it is
-// refused: allmyram can't tell where it leads. An include's env_file or
-// .env that git ignores is refused too: the snapshot leaves it out, so its
-// values would reach the job only by being read here on the laptop. The
-// project's own .env is Load's to skip when git ignores it.
-func checkReferences(ctx context.Context, files []string, repoTop, top string) error {
-	c := referenceChecker{ctx: ctx, repoTop: repoTop, top: top, seen: map[string]bool{}}
+// refused: allmyram can't tell where it leads. Any of files, or a Compose
+// file an include or extends names, or an include's env_file or .env, that
+// git ignores is refused too: the snapshot leaves it out, so its values
+// would reach the job only by being read here on the laptop. The project's
+// own .env, and Compose files discovery finds, are Load's to skip when git
+// ignores them.
+func checkReferences(ctx context.Context, files []string, discovered bool, repoTop, top string) error {
+	c := referenceChecker{ctx: ctx, repoTop: repoTop, top: top, discovered: discovered, seen: map[string]bool{}}
 	for _, f := range files {
-		if err := c.file(f, nil); err != nil {
+		if err := c.file("", "", f, nil); err != nil {
 			return err
 		}
 	}
@@ -41,18 +43,26 @@ func checkReferences(ctx context.Context, files []string, repoTop, top string) e
 type referenceChecker struct {
 	ctx          context.Context
 	repoTop, top string
+	discovered   bool // files came from discovery, and Load has already checked them
 	seen         map[string]bool
 }
 
-// file checks the references in the Compose file f. Relative references in
-// it resolve from f's directory, or, for a file included with a
-// project_directory, possibly from that; both are checked.
-func (c *referenceChecker) file(f string, extraBases []string) error {
+// file refuses the Compose file f when git ignores it, and checks the
+// references in it. from is the file naming f, and kind the reference, ""
+// for one the user named. Relative references in f resolve from its
+// directory, or, for a file included with a project_directory, possibly
+// from that; both are checked.
+func (c *referenceChecker) file(from, kind, f string, extraBases []string) error {
 	real := resolvePath(f)
 	if c.seen[real] {
 		return nil
 	}
 	c.seen[real] = true
+	if from != "" || !c.discovered {
+		if err := c.notIgnored(from, kind, f); err != nil {
+			return err
+		}
+	}
 	data, err := os.ReadFile(f)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil // compose-go reports it
@@ -106,7 +116,7 @@ func (c *referenceChecker) file(f string, extraBases []string) error {
 				return err
 			}
 			for _, t := range targets {
-				if err := c.file(t, nestedBases); err != nil {
+				if err := c.file(f, "include", t, nestedBases); err != nil {
 					return err
 				}
 				if i == 0 && projectDir == "" {
@@ -140,7 +150,7 @@ func (c *referenceChecker) file(f string, extraBases []string) error {
 				return err
 			}
 			for _, t := range targets {
-				if err := c.file(t, nil); err != nil {
+				if err := c.file(f, "extends", t, nil); err != nil {
 					return err
 				}
 			}
@@ -161,20 +171,24 @@ func (c *referenceChecker) dotEnv(from, dir string) error {
 	return fmt.Errorf("compose: %s: .env %s is outside the repository %s", from, f, c.repoTop)
 }
 
-// notIgnored refuses the env file p, which compose-go reads for
-// interpolation, when git ignores it. from is the file that makes
-// compose-go read it and kind names the reference, for the message. A file
+// notIgnored refuses the file p, which compose-go reads, when git ignores
+// it. from is the file that makes compose-go read it and kind names the
+// reference, for the message; from is "" for a file the user named. A file
 // that doesn't exist sends nothing and is skipped.
 func (c *referenceChecker) notIgnored(from, kind, p string) error {
 	if !fileExists(p) {
 		return nil
 	}
+	what := p
+	if from != "" {
+		what = from + ": " + kind + " " + p
+	}
 	ignored, err := snapshot.Ignored(c.ctx, c.top, p)
 	if err != nil {
-		return fmt.Errorf("compose: %s: %s %s: %w", from, kind, p, err)
+		return fmt.Errorf("compose: %s: %w", what, err)
 	}
 	if ignored {
-		return fmt.Errorf("compose: %s: %s %s is ignored by git, so it is not in the snapshot and allmyram won't send its values", from, kind, p)
+		return fmt.Errorf("compose: %s is ignored by git, so it is not in the snapshot and allmyram won't send its values", what)
 	}
 	return nil
 }

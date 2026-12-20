@@ -87,7 +87,7 @@ wants a list at once asks with `sink=0`, then again without it.
 ### `GET /v1/hoard`
 
 ```json
-{"time":"2026-12-15T14:07:00.250000000Z","verdict":"attention","problems":[{"level":"attention","text":"alpha's certificate expires in 3 days"}],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[],"host_cert":{"expires":"2026-12-18T20:00:00.000000000Z","days_left":3}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}
+{"time":"2026-12-15T14:07:00.250000000Z","verdict":"attention","problems":[{"level":"attention","text":"alpha's certificate expires in 3 days"}],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"active_runs":[],"host_cert":{"expires":"2026-12-18T20:00:00.000000000Z","days_left":3}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}
 ```
 
 `verdict` and `problems` are the hoard in a word and, worst first, each
@@ -118,6 +118,15 @@ the sink as `runs` joins it: within 10 seconds the sink is asked whether it
 is running and, when the run has a run ID and the ledger holds no ending
 from the sink for it, how it ended. `sink` says how that went.
 
+A run in a macOS VM (`allmyram run --target macos`) has `"target":"macos"`
+in its `submit`, an empty `image` and zero `limits`: only its time limit
+applies. A Linux run has no `target`, and neither does a run the ledger
+recorded before targets were.
+
+```json
+{"run":{"key":"0c4f9a7e21d3b856","run_id":"r-00000000000000b2","runner":"macbook","state":"ended","submitted":"2026-12-15T14:01:02.000000000Z","started":"2026-12-15T14:01:40.000000000Z","ended":"2026-12-15T14:04:00.000000000Z","submit":{"target":"macos","repo_path":"/src/example","repo_key":"3b18e512dba79e4c8300dd08aeb37f8e728b8dad","snapshot":"9fceb02d0ae598e95dc970b74767f19372d61af8","image":"","command":["swift","test"],"limits":{"memory_bytes":0,"cpu_millis":0,"pids":0},"time_limit_seconds":900,"client_version":"v0.1.0"},"end":{"state":"Exited","reason":"Completed","exit_code":0,"from":"client"},"duration_seconds":140},"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false}}
+```
+
 ### `GET /v1/runs/ID/output`
 
 ```json
@@ -132,6 +141,18 @@ reached the sink's 256 KiB limit: ask again from each stream's last
 `offset` plus its `bytes`. A frame's `time` is the sink's: whole
 nanoseconds since the epoch, as a JSON number. `frames` is `[]` when there
 are none.
+
+The sink is asked to read only its hourly files from about the run's submit
+to now: as many hours back from its current hour as the run's submit in the
+ledger is old, rounded up, and one hour more. The sink counts back, and
+names its files, by its own clock, so a steady difference between the
+laptop's clock and the sink's does not matter; the extra hour allows for
+that difference changing by up to an hour while the run's output arrives. A
+run the ledger has no submit for, such as one this laptop only attached to,
+is asked for from every file the sink keeps. Serve keeps what it read of
+the ledger for output and cancel, once it has read the whole ledger, and
+reads it again when a ledger file has changed, or after a read that could
+not read every file.
 
 ### `POST /v1/runs/ID/cancel`
 
@@ -195,7 +216,7 @@ A WebSocket over plain HTTP/1.1, carrying the hoard as it changes.
 - Messages from the viewer are ignored.
 
 ```json
-{"type":"runner","time":"2026-12-15T14:07:30.250000000Z","runner":{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:07:29.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
+{"type":"runner","time":"2026-12-15T14:07:30.250000000Z","runner":{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:07:29.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 ```
 
 ## Not served

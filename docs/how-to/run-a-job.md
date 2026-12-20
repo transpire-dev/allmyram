@@ -121,8 +121,8 @@ allmyram does with every field.
   environment works too; in `.env` it doesn't, as in nerdctl.
 - If a `${VAR}` in your Compose files needs a value, set it in a tracked
   `.env` or write it into `compose.allmyram.yaml`: allmyram doesn't read
-  your shell's environment or a `.env` that git ignores (see
-  [Compose files](../reference/compose.md#which-files)). If the job's
+  your shell's environment, or a `.env` or Compose file that git ignores
+  (see [Compose files](../reference/compose.md#which-files)). If the job's
   container needs a variable from your shell, pass it with
   `--env NAME=value`.
 - If the job's service has another name, add `--service NAME`.
@@ -186,6 +186,21 @@ To check a run without following it:
 ```sh
 allmyram status --runner smaug r-0dc462353afcf868
 ```
+
+If the command may be killed before the run ends, as when it runs in the
+background or under an agent's time limit, add `--detach`. `run` then
+exits as soon as the runner has accepted the run, with the run ID alone on
+stdout, and the run goes on whatever happens to the client:
+
+```sh
+id=$(allmyram run --runner smaug --detach \
+  --image docker.io/library/golang:1.27 -- go test ./...) &&
+  allmyram attach --runner smaug "$id"
+```
+
+`attach` prints the output, fetches the artifacts and exits with the job's
+exit status; [Detached runs](../reference/cli.md#detached-runs) lists what
+else moves to later commands.
 
 ## Get files back from a job
 

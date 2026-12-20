@@ -254,10 +254,10 @@ func (s *stringsFlag) Set(v string) error {
 
 // runOptions is a parsed `allmyram run`.
 type runOptions struct {
-	config, runner  string
-	verbose, dryRun bool
-	dir             string // the working directory, where the snapshot and Compose discovery start
-	job             job.Job
+	config, runner          string
+	verbose, dryRun, detach bool
+	dir                     string // the working directory, where the snapshot and Compose discovery start
+	job                     job.Job
 	// service and composeFiles name the Compose service and files the job
 	// came from, the files from the repo's top level; empty when the job
 	// is the flags' alone.
@@ -289,6 +289,14 @@ minutes, or could not confirm a cancel; 130 the run was cancelled.
 Ctrl-C or SIGTERM cancels the run and waits for the runner to confirm; a
 second one stops waiting. A client killed outright leaves the run going, to
 follow again with allmyram attach.
+
+--detach exits 0 as soon as the runner has accepted the run, with the run ID
+alone on stdout, and leaves the run going: use it when the command is
+backgrounded or may be killed, as by an agent's harness. A run that has
+already failed to start exits 125 instead. Until the run ID is printed,
+Ctrl-C or SIGTERM cancels the run as above. Follow the run with
+allmyram attach (its output, exit status and artifacts), allmyram status and
+allmyram runs; fetch its artifacts with allmyram artifacts.
 
 Use --target macos for an offline macOS VM on a configured Mac runner.
 It runs COMMAND directly in the repository root and skips Compose. Only
@@ -324,9 +332,9 @@ flags:
 	verbose := verboseFlag(fs)
 	target := fs.String("target", "", "execution target: macos for a native VM (default: Linux container)")
 	image := fs.String("image", "", "container image to run COMMAND in (required for container jobs without a Compose image)")
-	memory := fs.String("memory", "4G", "memory limit: bytes, or a number with K, M, G or T (powers of 1024)")
-	cpus := fs.String("cpus", "4", "CPU limit in CPUs; fractions allowed, such as 0.5")
-	pids := fs.Int64("pids", 4096, "limit on the job's processes and threads")
+	memory := fs.String("memory", "4G", "memory limit: bytes, or a number with K, M, G or T (powers of 1024); at most 1 PiB")
+	cpus := fs.String("cpus", "4", "CPU limit in CPUs, from 0.01 to 100000; fractions allowed, such as 0.5")
+	pids := fs.Int64("pids", 4096, "limit on the host tasks in the job's cgroup, at most 4194304; under gVisor these are the sandbox's threads, not the job's processes one for one")
 	timeLimit := fs.Duration("time-limit", 0, "stop the job after this long, such as 2h (default: the runner's, normally 2h)")
 	workdir := fs.String("workdir", "", "directory to run COMMAND in, relative to the repo's top level")
 	entrypoint := fs.String("entrypoint", "", "the executable to run COMMAND through, replacing the image's and the Compose job service's entrypoint; \"\" runs COMMAND directly")
@@ -338,6 +346,7 @@ flags:
 	noCompose := fs.Bool("no-compose", false, "ignore the repo's Compose files")
 	service := fs.String("service", compose.DefaultService, "the Compose service to run COMMAND in")
 	dryRun := fs.Bool("dry-run", false, "print the job as JSON on stdout instead of running it")
+	detach := fs.Bool("detach", false, "submit the job, print its run ID alone on stdout, and exit 0 while it runs on; follow it with attach, status and runs, and fetch its artifacts with artifacts")
 	artifactsDir := artifactsDirFlag(fs)
 
 	var pads []padFlag
@@ -380,6 +389,14 @@ flags:
 	if *runner == "" && !*dryRun {
 		return usage("--runner is required")
 	}
+	if *detach {
+		switch {
+		case *dryRun:
+			return usage("--detach and --dry-run can't be used together: a dry run starts nothing")
+		case given["artifacts-dir"]:
+			return usage("--detach fetches no artifacts, so --artifacts-dir does not apply; once the run ends, fetch them with: allmyram artifacts --dir DIR RUN (or follow it with allmyram attach --artifacts-dir DIR)")
+		}
+	}
 	if *noCompose {
 		for _, name := range []string{"compose-file", "service"} {
 			if given[name] {
@@ -419,7 +436,7 @@ flags:
 		if err := j.Validate(); err != nil {
 			return usage("%v", err)
 		}
-		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j, artifactsDir: arts}, 0, true
+		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}, 0, true
 	}
 	mem, err := job.ParseBytes(*memory)
 	if err != nil {
@@ -487,7 +504,7 @@ flags:
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j, artifactsDir: arts}
+	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}
 	if fromCompose {
 		opts.service, opts.composeFiles = res.Service, res.Files
 	}
@@ -520,14 +537,20 @@ func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGi
 		return compose.Result{}, false, nil
 	case errors.As(err, &notFound):
 		files := strings.Join(repoRelative(opts.RepoTop, notFound.Files), ", ")
+		// The service may be in a file skipped as ignored by git; the
+		// warnings above say so too, but the error is what is read.
+		var skipped string
+		if len(notFound.Skipped) > 0 {
+			skipped = "; " + compose.IgnoredNote(repoRelative(opts.RepoTop, notFound.Skipped))
+		}
 		switch {
 		case serviceGiven:
-			return compose.Result{}, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
+			return compose.Result{}, false, fmt.Errorf("no service %q in %s%s", notFound.Service, files, skipped)
 		case imageGiven:
 			fmt.Fprintf(stderr, "allmyram run: found Compose files (%s) but no service named %q; running --image without services\n", files, notFound.Service)
 			return compose.Result{}, false, nil
 		default:
-			return compose.Result{}, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
+			return compose.Result{}, false, fmt.Errorf("no service %q in %s%s; name one with --service, or pass --image to run without services", notFound.Service, files, skipped)
 		}
 	default:
 		return compose.Result{}, false, err
@@ -581,12 +604,20 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return client.ExitFailed
 	}
 	// SIGINT or SIGTERM cancels the run; a second stops waiting for the
-	// runner to confirm.
+	// runner to confirm. A detached run is past their reach once it returns.
 	intr := client.NotifyInterrupts()
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
+	if opts.detach {
+		// With SIGPIPE caught, writing the run ID to a closed stdout returns
+		// EPIPE where it would otherwise end the process before it could
+		// name the run, which goes on, on stderr.
+		pipe := make(chan os.Signal, 1)
+		signal.Notify(pipe, syscall.SIGPIPE)
+		defer signal.Stop(pipe)
+	}
 	return c.Run(intr.Cancel, client.RunRequest{
-		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles,
+		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles, Detach: opts.detach,
 	}, stdout, stderr)
 }
 

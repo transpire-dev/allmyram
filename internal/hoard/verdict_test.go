@@ -109,6 +109,19 @@ func TestVerdictProblems(t *testing.T) {
 		{"no sink", func(h *Health) {
 			h.Sink = SinkHealth{SinkStatus: SinkStatus{Skipped: "the laptop has no sink"}}
 		}, VerdictOK, []string{}},
+		// A runner from before available_for_jobs_bytes says how much it
+		// lends in all but not how much is left: the figure is missing,
+		// and the hoard says why.
+		{"older runner", func(h *Health) {
+			h.Runners[0].HoardableBytes = int64p(40 << 30)
+		}, VerdictAttention, []string{"how much memory alpha has left for new jobs is unknown: it or the sink runs an older allmyram"}},
+		{"older runner quiet", func(h *Health) {
+			h.Runners[0].State, h.Runners[0].LastHeartbeat = RunnerQuiet, &quietBeat
+			h.Runners[0].HoardableBytes = int64p(40 << 30)
+		}, VerdictOK, []string{}},
+		{"runner that says both", func(h *Health) {
+			h.Runners[0].HoardableBytes, h.Runners[0].AvailableForJobsBytes = int64p(40<<30), int64p(0)
+		}, VerdictOK, []string{}},
 		{"young sink", func(h *Health) {
 			h.Runners[0].State, h.Runners[0].LastHeartbeat = "", nil
 		}, VerdictOK, []string{}},
@@ -129,7 +142,9 @@ func TestVerdictProblems(t *testing.T) {
 }
 
 // The problems come worst first: everything wrong before anything that
-// needs attention, each in the order of the runners and then the sink.
+// needs attention, each in the order of the runners and then the sink,
+// with runners whose memory left for new jobs is unknown after every
+// certificate.
 func TestVerdictWorstFirst(t *testing.T) {
 	h := verdictHealth()
 	month := h.Runners[0].HostCert
@@ -137,14 +152,17 @@ func TestVerdictWorstFirst(t *testing.T) {
 	h.Runners = []RunnerHealth{
 		{Name: "alpha", State: RunnerQuiet, LastHeartbeat: &beat, ActiveRuns: []ActiveRun{}, HostCert: certAt(testNow.Add(2*24*time.Hour+time.Hour), testNow)},
 		{Name: "bravo", State: RunnerLost, LastHeartbeat: &beat, ActiveRuns: []ActiveRun{{RunID: "r-00000000000000b1"}}, HostCert: month},
-		{Name: "charlie", State: RunnerUp, ActiveRuns: []ActiveRun{}, HostCert: certAt(testNow.Add(-time.Hour), testNow)},
+		{Name: "charlie", State: RunnerUp, ActiveRuns: []ActiveRun{}, HostCert: certAt(testNow.Add(-time.Hour), testNow), HoardableBytes: int64p(8 << 30)},
 	}
 	h.Sink.SinkStatus = SinkStatus{Name: "collector", Asked: true, Error: "no route"}
+	h.Sink.HostCert = certAt(testNow.Add(3*24*time.Hour+time.Hour), testNow)
 	verdict, problems := judge(h)
 	want := []Problem{
 		{VerdictWrong, "bravo is lost, with 1 run in flight when last seen 21:40 UTC"},
 		{VerdictWrong, "charlie's certificate expired 2026-12-14 21:00 UTC"},
 		{VerdictAttention, "alpha's certificate expires in 2 days"},
+		{VerdictAttention, "the sink collector's certificate expires in 3 days"},
+		{VerdictAttention, "how much memory charlie has left for new jobs is unknown: it or the sink runs an older allmyram"},
 		{VerdictAttention, "the sink did not answer: no route"},
 	}
 	if verdict != VerdictWrong || !slices.Equal(problems, want) {

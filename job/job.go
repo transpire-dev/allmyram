@@ -157,6 +157,42 @@ type Pad struct {
 // must be at least 1000µs, and the period is 100000µs.
 const minCPUMillis = 10
 
+// The largest limits a job may ask for. They are far above any real machine,
+// so they never refuse an honest job, and they keep every conversion of a
+// limit in range: the runner turns CPU millicores into microseconds per
+// second (×1000) and systemd scales those to its 100ms period (×100000),
+// both well inside int64 and uint64 at these values.
+const (
+	// MaxMemoryBytes is 1 PiB.
+	MaxMemoryBytes = 1 << 50
+	// MaxCPUMillis is 100000 CPUs.
+	MaxCPUMillis = 100_000_000
+	// MaxPids is the kernel's PID_MAX_LIMIT on 64-bit Linux. Asked for more,
+	// systemd 257 on Linux 6.12 leaves pids.max at "max", so the job would
+	// have no limit at all.
+	MaxPids = 4 << 20
+)
+
+// Validate reports the first reason the limits cannot be applied.
+func (l Limits) Validate() error {
+	if l.MemoryBytes <= 0 || l.CPUMillis <= 0 || l.Pids <= 0 {
+		return fmt.Errorf("job: memory, cpu and pids limits must all be positive")
+	}
+	if l.CPUMillis < minCPUMillis {
+		return fmt.Errorf("job: cpu limit %d millicores is below the minimum of %d", l.CPUMillis, minCPUMillis)
+	}
+	if l.MemoryBytes > MaxMemoryBytes {
+		return fmt.Errorf("job: memory limit %d bytes is above the maximum of %d (1 PiB)", l.MemoryBytes, int64(MaxMemoryBytes))
+	}
+	if l.CPUMillis > MaxCPUMillis {
+		return fmt.Errorf("job: cpu limit %d millicores is above the maximum of %d (%d CPUs)", l.CPUMillis, MaxCPUMillis, MaxCPUMillis/1000)
+	}
+	if l.Pids > MaxPids {
+		return fmt.Errorf("job: pids limit %d is above the maximum of %d", l.Pids, MaxPids)
+	}
+	return nil
+}
+
 var serviceName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Validate reports the first reason the job cannot be run.
@@ -190,11 +226,8 @@ func (j Job) Validate() error {
 		}
 		return nil
 	}
-	if j.Limits.MemoryBytes <= 0 || j.Limits.CPUMillis <= 0 || j.Limits.Pids <= 0 {
-		return fmt.Errorf("job: memory, cpu and pids limits must all be positive")
-	}
-	if j.Limits.CPUMillis < minCPUMillis {
-		return fmt.Errorf("job: cpu limit %d millicores is below the minimum of %d", j.Limits.CPUMillis, minCPUMillis)
+	if err := j.Limits.Validate(); err != nil {
+		return err
 	}
 	if j.WorkingDir != "" {
 		clean := path.Clean(j.WorkingDir)

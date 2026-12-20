@@ -588,11 +588,23 @@ func repoWith(t *testing.T, files map[string]string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "init", "-q")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
+	// Compose loading asks git what it ignores, so the repo ignores only
+	// what its own .gitignore says: not the user's global or system config,
+	// nor the global ignore file git reads unconfigured. An inherited
+	// GIT_DIR or GIT_WORK_TREE would pick another repo, and GIT_CONFIG
+	// would send git config's write to another file.
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG"} {
+		t.Setenv(k, "") // restores the old value after the test
+		os.Unsetenv(k)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.excludesFile", "/dev/null"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
 	}
 	for name, content := range files {
 		path := filepath.Join(repo, filepath.FromSlash(name))
@@ -808,6 +820,22 @@ func TestRunNoJobService(t *testing.T) {
 	stderr = refuseRun(t, "--runner", "smaug", "--service", "web", "--image", "x", "--", "true")
 	if !strings.Contains(stderr, `no service "web" in docker-compose.yml`) {
 		t.Errorf("--service web: stderr = %q, want it to name web", stderr)
+	}
+}
+
+// A job service defined only in an override git ignores is not read, and
+// the refusal says why, not only that there is no job service.
+func TestRunJobServiceInIgnoredOverride(t *testing.T) {
+	repo := repoWith(t, map[string]string{
+		".gitignore":           "compose.override.yml\n",
+		"compose.yml":          "services:\n  db:\n    image: postgres:18\n",
+		"compose.override.yml": "services:\n  job:\n    image: alpine\n    environment: {SECRET: x}\n",
+	})
+	stderr := refuseRun(t, "--runner", "smaug", "--", "true")
+	want := "allmyram run: " + filepath.Join(repo, "compose.override.yml") + " is ignored by git, so allmyram does not read it\n" +
+		`allmyram run: no service "job" in compose.yml; compose.override.yml is ignored by git, so allmyram did not read it; name one with --service, or pass --image to run without services` + "\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 }
 
@@ -1142,6 +1170,34 @@ func TestRunTargetMacOS(t *testing.T) {
 	}
 	if errs := refuseRun(t, "--runner", "mini", "--target", "other", "--", "true"); !strings.Contains(errs, "--target") {
 		t.Errorf("unknown target: %s", errs)
+	}
+}
+
+func TestParseRunFlagsDetach(t *testing.T) {
+	repoWith(t, nil)
+	var stderr bytes.Buffer
+	for _, args := range [][]string{
+		{"--runner", "alpha", "--image", "alpine", "--detach", "true"},
+		{"--runner", "mini", "--target", "macos", "--detach", "true"},
+	} {
+		opts, _, ok := parseRunFlags(args, &stderr)
+		if !ok || !opts.detach {
+			t.Errorf("%v: ok=%v detach=%v, stderr %q; want a detached run", args, ok, opts.detach, stderr.String())
+		}
+	}
+	if opts, _, ok := parseRunFlags([]string{"--runner", "alpha", "--image", "alpine", "true"}, &stderr); !ok || opts.detach {
+		t.Errorf("default: ok=%v detach=%v; want an attached run", ok, opts.detach)
+	}
+	// A detached run fetches no artifacts, and a dry run starts nothing.
+	for flag, later := range map[string]string{
+		"--artifacts-dir=out": "allmyram artifacts --dir",
+		"--dry-run":           "--dry-run",
+	} {
+		errs := refuseRun(t, "--runner", "alpha", "--image", "alpine", "--detach", flag, "true")
+		name, _, _ := strings.Cut(flag, "=")
+		if !strings.Contains(errs, "--detach") || !strings.Contains(errs, name) || !strings.Contains(errs, later) {
+			t.Errorf("%s: stderr %q; want it to name --detach, %s and %q", flag, errs, name, later)
+		}
 	}
 }
 

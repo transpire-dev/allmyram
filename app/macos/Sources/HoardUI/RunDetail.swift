@@ -41,15 +41,23 @@ public struct RunDetail: Sendable, Hashable {
     public var endDetail: String?
     public var groups: [FieldGroup]
 
-    public init(_ run: Run, _ clock: ViewClock) {
+    /// `live` false: the picture is not live, so a running run's duration
+    /// is how long it had run when it was last heard from, as its row says.
+    public init(_ run: Run, _ clock: ViewClock, live: Bool = true) {
         let repo = RunPresentation.repoTitle(run)
         let command = RunPresentation.commandTitle(run)
         title = repo.isEmpty ? command : "\(repo) · \(command)"
         mark = RunOutcome(run).mark
         var summary = RunPresentation.stateWords(run, clock)
         if let r = run.runner { summary += " on \(r)" }
-        if let d = RunPresentation.duration(run, clock) {
-            summary += run.state == .running ? ", for \(Format.duration(d)) so far" : ", after \(Format.duration(d))"
+        let shown = RunPresentation.shownDuration(run, clock, live: live)
+        if let shown {
+            let d = RunPresentation.durationTitle(shown)
+            if run.state != .running {
+                summary += ", after \(d)"
+            } else {
+                summary += shown.atLeast ? ", for \(d) when last heard from" : ", for \(d) so far"
+            }
         }
         self.summary = summary
         endDetail = run.end?.detail.map { $0 + (run.end!.detailTruncated ? " …" : "") }
@@ -66,7 +74,7 @@ public struct RunDetail: Sendable, Hashable {
         if let t = time(run.submitted) { runFields.append(Field("Submitted", t)) }
         if let t = time(run.started) { runFields.append(Field("Started", t)) }
         if let t = time(run.ended) { runFields.append(Field("Ended", t)) }
-        if let d = RunPresentation.duration(run, clock) { runFields.append(Field("Duration", Format.duration(d))) }
+        if let shown { runFields.append(Field("Duration", RunPresentation.durationTitle(shown))) }
         groups.append(FieldGroup(title: "Run", fields: runFields))
 
         if let end = run.end {
@@ -104,9 +112,12 @@ public struct RunDetail: Sendable, Hashable {
                 f.append(Field("Peak written", Format.bytes(d.overlayPeakBytes)))
             }
             if let s = run.end?.sink {
-                f.append(Field("Memory limit", Format.bytes(s.memoryLimitBytes)))
+                // The sink reckons the limit and the reservation from the
+                // container's memory limit, which a VM does not have.
+                let vm = run.submit?.target == Submit.macOS
+                if !vm { f.append(Field("Memory limit", Format.bytes(s.memoryLimitBytes))) }
                 if let used = s.usedGibMinutes { f.append(Field("Used", String(format: "%.1f GiB·min", used))) }
-                f.append(Field("Reserved", String(format: "%.1f GiB·min", s.reservedGibMinutes)))
+                if !vm { f.append(Field("Reserved", String(format: "%.1f GiB·min", s.reservedGibMinutes))) }
                 f.append(Field("CPU", String(format: "%.1f core·min", s.coreMinutes)))
             }
             groups.append(FieldGroup(title: "Usage", fields: f))
@@ -118,9 +129,16 @@ public struct RunDetail: Sendable, Hashable {
             if let o = s.origin { f.append(Field("Origin", o, code: true)) }
             if let b = s.branch { f.append(Field("Branch", b, code: true)) }
             f.append(Field("Commit", s.snapshot, code: true))
-            f.append(Field("Image", s.image, code: true))
-            if let svc = s.service { f.append(Field("Service", svc, code: true)) }
-            f.append(Field("Limits", Self.limits(s)))
+            if s.target == Submit.macOS {
+                // A VM has no image and no container limits: zeros there
+                // mean "none", which the time limit alone describes.
+                f.append(Field("Target", "macOS VM"))
+                if let t = s.timeLimitSeconds { f.append(Field("Limits", Self.timeLimit(t))) }
+            } else {
+                f.append(Field("Image", s.image, code: true))
+                if let svc = s.service { f.append(Field("Service", svc, code: true)) }
+                f.append(Field("Limits", Self.limits(s)))
+            }
             f.append(Field("Client", s.clientVersion))
             groups.append(FieldGroup(title: "Job", fields: f))
         } else if run.elsewhere {
@@ -136,8 +154,10 @@ public struct RunDetail: Sendable, Hashable {
         if cpus.hasSuffix(".") { cpus.removeLast() }
         let cpu = "\(cpus) CPU\(cpus == "1" ? "" : "s")"
         var parts = [Format.bytes(s.limits.memoryBytes), cpu, "\(s.limits.pids) processes"]
-        if let t = s.timeLimitSeconds { parts.append("\(Format.duration(Double(t))) at most") }
+        if let t = s.timeLimitSeconds { parts.append(timeLimit(t)) }
         if s.gpu { parts.append("GPU") }
         return parts.joined(separator: ", ")
     }
+
+    private static func timeLimit(_ seconds: Int64) -> String { "\(Format.duration(Double(seconds))) at most" }
 }

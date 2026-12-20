@@ -124,18 +124,20 @@ A reader warns only when `asked` is true and `answered` false.
 | Verdict | When |
 |---|---|
 | `wrong` | a runner is `lost`, or a runner's or the sink's host certificate has ended |
-| `attention` | nothing is wrong, but a host certificate ends within 7 days, or the sink was asked and did not answer |
+| `attention` | nothing is wrong, but a host certificate ends within 7 days, an up runner's memory left for new jobs is unknown because it or the sink is older, or the sink was asked and did not answer |
 | `ok` | neither |
 
 `problems` has one entry for each, everything `wrong` first, then
 everything that needs `attention`; within each, lost runners, then
-certificates, runners before the sink, then the sink not answering. Their
+certificates, runners before the sink, then runners whose memory left for
+new jobs is unknown, then the sink not answering. Their
 `text`, with times in UTC and the date when it is not the day of `time`:
 
 - `alpha is lost, with 2 runs in flight when last seen 14:02 UTC`
 - `alpha's certificate expired 2026-12-12 09:00 UTC`
 - `alpha's certificate expires in 3 days` (`in 1 day`, `within a day`)
 - `the sink collector's certificate expires in 3 days`
+- `how much memory alpha has left for new jobs is unknown: it or the sink runs an older allmyram`
 - `the sink did not answer: ` and the sink's `error`; with `day_key_busy`,
   `the sink could not be asked: ` and the same
 
@@ -158,7 +160,8 @@ words that name `allmyram renew-day-key`.
 | `state` | `up`, `quiet` or `lost`, as below; null when the sink did not answer |
 | `last_heartbeat` | the time of its latest heartbeat; null when the sink has none from it in the last 7 days, or did not answer |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock; null as above |
-| `hoardable_bytes` | bytes of memory it could lend to jobs at that heartbeat; null as above, or when the heartbeat could not read the host |
+| `hoardable_bytes` | bytes of memory it lends to jobs in all at that heartbeat, counting what its running jobs hold; null as above, or when the heartbeat could not read the host |
+| `available_for_jobs_bytes` | bytes of that memory left for new jobs; null as `hoardable_bytes` is, and when the runner or the sink is older than this field, which the verdict then points out while the runner is up |
 | `active_runs` | the runs its latest heartbeat lists that have not ended, each `run_id`, `memory_bytes` and `cpu_seconds`; `[]` when none, or when the sink did not answer. For a runner that is not up they are as of `last_heartbeat`: unknown since then, not running |
 | `host_cert` | its host certificate, as the laptop last saw it on connecting |
 
@@ -343,8 +346,8 @@ it is interrupted.
 ### One event of each type
 
 ```json
-{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
-{"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
+{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
+{"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"available_for_jobs_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"key":"k-0000000000000002","run_id":"r-0000000000000002","runner":"alpha","state":"ended","submitted":"2026-12-15T13:59:58.125000000Z","started":"2026-12-15T14:00:00.500000000Z","ended":"2026-12-15T14:05:00.750000000Z","submit":{"repo_path":"/home/me/src/proj","repo_key":"0123456789abcdef0123456789abcdef01234567","branch":"main","snapshot":"89abcdef0123456789abcdef0123456789abcdef","image":"docker.io/library/golang:1.27","command":["go","test","./..."],"limits":{"memory_bytes":4294967296,"cpu_millis":4000,"pids":4096},"client_version":"v0.1.2"},"end":{"state":"Exited","reason":"Error","exit_code":1,"artifacts":{"files":3,"bytes":20480,"skipped":1,"expires":"2026-12-15T16:05:01.000000250Z"},"from":"client"},"duration_seconds":300.25}}
 {"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}

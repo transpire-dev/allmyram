@@ -342,7 +342,9 @@ func TestShipsBufferedRecordsToSink(t *testing.T) {
 }
 
 func TestRejectedBatchDiscarded(t *testing.T) {
-	env := newSink(t, 1<<10)
+	// Room for a heartbeat, which is over 1 KiB, and not for the 2 KiB
+	// records meant to be rejected.
+	env := newSink(t, 3<<9)
 	env.connect()
 	log, logs := testLogger(t, "shipper")
 	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
@@ -1058,7 +1060,9 @@ func TestNotConnectedWaitsForSink(t *testing.T) {
 // A sink rejecting batch after batch gets one warning, and another only
 // after a batch went through.
 func TestRejectedBatchesLoggedOnceUntilSuccess(t *testing.T) {
-	env := newSink(t, 1<<10)
+	// Room for a heartbeat, which is over 1 KiB, and not for the 2 KiB
+	// records meant to be rejected.
+	env := newSink(t, 3<<9)
 	env.connect()
 	log, logs := testLogger(t, "shipper")
 	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
@@ -1089,6 +1093,14 @@ func TestRejectedBatchesLoggedOnceUntilSuccess(t *testing.T) {
 func TestJobOutputRejectionsLoggedOncePerRun(t *testing.T) {
 	env := newSink(t, 1<<10)
 	env.connect()
+	// connect only starts the Collector dialling. A send before it attaches
+	// gets ErrNotConnected and is tried again, and both tries are counted,
+	// so the exact counts below need the connection first.
+	select {
+	case <-env.exp.Attached():
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for the sink to attach")
+	}
 	sender := &countingSender{Exporter: env.exp}
 	log, logs := testLogger(t, "shipper")
 	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)

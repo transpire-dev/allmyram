@@ -208,6 +208,12 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct Submit: Codable, Hashable, Sendable {
+    /// `macos` for a command in a macOS VM, which has no image and no
+    /// container limits; nil for a Linux container, and for a run recorded
+    /// before targets were.
+    public var target: String?
+    /// The target of a command in a macOS VM.
+    public static let macOS = "macos"
     public var repoPath: String
     public var repoKey: String
     public var origin: String?
@@ -320,7 +326,11 @@ public struct RunnerHealth: Codable, Hashable, Sendable, Identifiable {
     public var state: RunnerState?
     public var lastHeartbeat: APITime?
     public var ageSeconds: Double?
+    /// All the runner lends to jobs, counting what its jobs hold.
     public var hoardableBytes: Int64?
+    /// What is left of it for new jobs; nil also from a runner or `serve`
+    /// older than it.
+    public var availableForJobsBytes: Int64?
     public var activeRuns: [ActiveRun]
     public var hostCert: Cert
 

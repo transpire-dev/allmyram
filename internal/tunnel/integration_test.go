@@ -256,6 +256,61 @@ func TestDialAfterTheRunnerRestartedSucceeds(t *testing.T) {
 	t.Logf("first connection after the restart took %v", time.Since(start).Round(time.Millisecond))
 }
 
+// The runner restarts (or the laptop sleeps) while an attach stream is open
+// on the Client. The next command's dial fails on the dead Client; the old
+// stream has heard nothing for deadSilence, so the holder closes the Client
+// and its stream at once, and the command connects on its second attempt
+// rather than failing until the old stream's keepalive gives up. The echo
+// stream has no SSH keepalive, so deadSilence is shortened to less than the
+// dial timeout: the old stream is silent from the restart on.
+func TestDialWithAStreamOpenAcrossARunnerRestartSucceeds(t *testing.T) {
+	t.Setenv("TUNNEL_TEST_DIAL_TIMEOUT", "4s")
+	t.Setenv("TUNNEL_TEST_DEAD_SILENCE", "2s")
+	cfg, restart := echoConfig(t)
+	old, err := Dial(context.Background(), cfg, "smaug", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	r := bufio.NewReader(old)
+	fmt.Fprint(old, "before\n")
+	old.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := r.ReadString('\n'); err != nil {
+		t.Fatalf("before the restart: %v", err)
+	}
+	old.SetReadDeadline(time.Time{})
+	oldEnded := make(chan error, 1)
+	go func() {
+		_, err := r.ReadString('\n')
+		oldEnded <- err
+	}()
+
+	restart()
+	start := time.Now()
+	c, err := Dial(context.Background(), cfg, "smaug", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := exchangeBytes(c, 1<<10, 2); err != nil {
+		t.Fatalf("after the restart, with the old stream open (%v): %v", time.Since(start).Round(time.Second), err)
+	}
+	t.Logf("first connection after the restart took %v", time.Since(start).Round(time.Millisecond))
+	select {
+	case err := <-oldEnded:
+		if err == nil {
+			t.Error("the old stream read a line from a server that restarted")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the old stream on the closed Client is still open")
+	}
+	s, _ := Load(cfg)
+	log, _ := os.ReadFile(s.LogPath())
+	if !strings.Contains(string(log), "closed the client and its streams") {
+		t.Errorf("the log does not show the dead Client closed:\n%s", log)
+	}
+}
+
 func TestHolderClosesItsClientAndExitsWhenIdle(t *testing.T) {
 	t.Setenv("TUNNEL_TEST_CLIENT_IDLE", "1s")
 	t.Setenv("TUNNEL_TEST_MIN_LIFE", "500ms")

@@ -11,6 +11,12 @@ number means anything else.
 
 ### Security
 
+- **A job's limits have upper bounds**: memory at most 1 PiB, CPU at most
+  100000 CPUs and pids at most 4194304. The client, the runner and the
+  warden each refuse a job outside them. A job asking for more pids than
+  the kernel's maximum used to run with no pids limit at all, because
+  systemd left `pids.max` at `max`; and a CPU limit large enough
+  overflowed when converted for systemd.
 - **The egress proxy refuses the networks of the machine it runs on**,
   even where their addresses are globally routable. On a network with an
   ISP's IPv6 prefix, the host, its router and every machine on the LAN
@@ -68,6 +74,14 @@ number means anything else.
   with a warning, and a service or `include` `env_file` (or an `include`'s
   unnamed `.env`) that git ignores is refused: see
   [Compose files](docs/reference/compose.md#which-files).
+- **Compose files that git ignores are no longer read**, so a local
+  override's inline `environment:` values stay on the laptop. A discovered
+  file that git ignores, such as an ignored `compose.override.yml` or
+  `compose.allmyram.yaml`, is skipped with a warning; one named with
+  `--compose-file`, in `COMPOSE_FILE`, by `include` or by `extends.file`
+  is refused. If the job service was only in a skipped file, the error
+  says so. To use such a file, take out any secrets and then track it or
+  stop git ignoring it.
 - **Run records on a runner omit the job's and its services'
   environments**, and a runner rewrites older records without them when it
   starts.
@@ -93,6 +107,106 @@ number means anything else.
   Submitting with an idempotency key reads only that key's entry and its
   run record, so unrelated unreadable records and long run histories no
   longer block or slow a submit.
+- **`HOARDABLE` is the memory left for new jobs.** It used to be the
+  total a runner lends, which counts what running jobs hold and so stayed
+  level as they filled the host: three 16 GiB jobs on a 64 GiB host left
+  it near 56 GiB. Heartbeats now also carry
+  `allmyram.host.memory.available_for_jobs`: what the host could free,
+  less `owner_reserve`, less what running jobs may still take (their
+  memory limits less the memory they hold that can't be reclaimed). A job
+  reserves its limit as soon as the runner records it, so jobs submitted
+  together don't count the same memory twice, and gives it up once its
+  sandbox is stopped. `allmyram hoard`'s `HOARDABLE` column and Hoard.app
+  show it, and a new `TOTAL` column shows the total, which keeps its meaning
+  in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
+  query. The sink's `runners` query, `follow` heartbeats, `hoard --json`
+  and `serve` gain `available_for_jobs_bytes`. An older sink leaves the
+  key out, and it is null in `hoard --json` and `serve` for an older runner
+  or through an older sink: `HOARDABLE` shows `-`, and while that
+  runner is up and reports its total, `hoard` lists an `attention`
+  problem saying so. The runner still does not refuse a job for memory.
+
+### The client
+
+- **The tunnel replaces a dead connection to a runner at once after a
+  sleep or a runner restart.** A connection attempt that timed out while
+  another command's connection (an `attach`, a git push, the Mac app's sink
+  follow) was still open used to leave every new command to that runner
+  refused until the old connection's keepalive gave up: 35 s, or up to 5
+  minutes 20 s behind a push. Now, if nothing has come from the runner for
+  20 s, the tunnel closes its tailcat client, cutting the old connections,
+  and the same command connects on a new one. `run` and `attach`
+  reattach where they were while following a run; a `run` cut while it
+  pushes its snapshot fails before submitting and has to be run again. A
+  runner heard from within 20 s keeps its connections, and is replaced if
+  it then stays silent for 20 s. See
+  [the tunnel](docs/reference/cli.md#the-tunnel).
+- **The tunnel's log is capped.** At 4 MiB it moves to `log.1`, replacing
+  the one there, and starts again, so a tunnel the Mac app keeps up all day
+  no longer grows its log without bound. Each line now starts with the date
+  and time in UTC to the nanosecond, where it had the local time of day to
+  the microsecond.
+- **`allmyram run --detach`** exits 0 as soon as the runner has accepted
+  the run, with the run ID alone on stdout, and leaves the run going. A
+  backgrounded `run` that an agent's harness later sends SIGTERM used to
+  cancel a healthy run. Follow a detached run with `attach`, which prints
+  its output, fetches its artifacts and exits with its status; `status`
+  and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
+  [Detached runs](docs/reference/cli.md#detached-runs).
+
+### Hoard, the Mac app
+
+- **A native macOS run shows its target, not a blank image and zero
+  limits.** The laptop's ledger records a job's `target`, `allmyram
+  serve` sends it in the run's `submit`, and Hoard's details of a
+  `--target macos` run say "Target: macOS VM" with only its time limit,
+  and its usage leaves out the sink's memory limit and reservation, which
+  come from a container limit a VM does not have. Runs recorded before
+  this have no target and show as before.
+- **Hoard's relative times and running durations move on by themselves.**
+  "just now", "40s ago" and a running run's "for 12m so far" used to stay
+  as they were until `serve` sent a change. Views now redraw each second
+  while a run is running, and every 15 seconds otherwise. While the
+  picture is not live, a running run's details, like its row, give how
+  long it had run when last heard from, as "11m+", rather than counting
+  on.
+- **Hoard follows a running run's output.** The run's details, and its
+  own window, read newer output every 2 seconds while the run may still
+  run, with no need to press Load newer output, and stop when another run
+  is selected or the view closes. Once a run followed this way ends, the
+  rest of its output is read 2 seconds later, every page of it, so the
+  last lines, which can reach the sink after the ending, appear too.
+  After a failed read, as on a laptop with no sink, nothing more is read
+  until Try again succeeds.
+
+- **A page of a run's output costs less.** `allmyram serve` keeps what it
+  read of the ledger for a run's output, or a cancel, and reads it again
+  when a ledger file has changed, or after a read that missed a file: with
+  a year of ledger weeks, the laptop's part of a page went from 37 ms to
+  under 1 ms. The sink is asked to read only the hourly files from an hour
+  before the run's submit to now, in place of every file it keeps; a run
+  with no usable submit time in the ledger, such as one this laptop only
+  attached to or one whose start is recorded before its submit, is still
+  read from every file. Every sink with the `output` query takes
+  this window.
+
+### The agent skill
+
+- **`allmyram link-skill` installs the `using-allmyram` skill** for coding
+  agents, which the binary now carries, so a release user no longer needs
+  a checkout to get it. It writes it to `~/.claude/skills` and
+  `~/.agents/skills`, each when the directory `~/.claude` or `~/.agents`
+  exists, or to `~/.agents/skills` alone when neither is there. A path
+  it cannot inspect, such as a link to something gone, is reported and
+  nothing is installed in its place. It replaces only a copy it
+  wrote itself and nobody changed since; a link is left alone, and
+  anything else is refused with an `mv` command to move it aside. See
+  [`allmyram link-skill`](docs/reference/link-skill.md).
+- **Hoard's Settings has an Install Agent Skill button**, under the
+  command-line tool, which runs `link-skill` with the `allmyram` inside
+  Hoard and shows what is installed where. The skill is a copy: after an
+  upgrade whose skill differs, Settings offers to replace a copy you have
+  not changed.
 
 ## v0.1.4 (2026-12-19)
 

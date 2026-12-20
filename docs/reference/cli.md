@@ -67,6 +67,8 @@ holds it.
 | Command | Does |
 |---|---|
 | `--version` | prints this binary's version (see [`allmyram --version`](#allmyram-version)) |
+| `link-cli` | makes `~/.local/bin/allmyram` a link to this binary (see [`allmyram link-cli`](link-cli.md)) |
+| `link-skill` | installs the `using-allmyram` skill for coding agents, which this binary carries, into `~/.claude/skills` and `~/.agents/skills` (see [`allmyram link-skill`](link-skill.md)) |
 
 ## `allmyram --version`
 
@@ -147,9 +149,9 @@ files are found and what each field does.
 | `--target macos` | Linux container | run an offline command in a fresh [macOS guest](mac-runner.md#native-macos-jobs) on an opted-in Mac, ignoring Compose. Accepts a time limit but no container flags |
 | `--image` | the Compose job service's | container image to run COMMAND in; required for Linux without a Compose job service |
 | `--runner` | required unless `--dry-run` | the runner, by its name in `client.json` |
-| `--cpus` | `4` | CPU limit in CPUs; fractions allowed |
-| `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024) |
-| `--pids` | `4096` | limit on the job's processes and threads |
+| `--cpus` | `4` | CPU limit in CPUs; fractions allowed, from 0.01 to 100000 |
+| `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024); at most 1 PiB |
+| `--pids` | `4096` | limit on the host tasks in the job's cgroup (`pids.max`); under gVisor those are the sandbox's own threads, not the job's processes one for one. At most 4194304, the Linux kernel's own maximum |
 | `--time-limit` | the runner's, normally `2h` | stop the job after this long |
 | `--workdir` | the job service's `working_dir`, else the repo's top level | directory to run COMMAND in, relative to the top level |
 | `--entrypoint EXE` | the job service's `entrypoint`, else the image's | the executable to run COMMAND through, as `nerdctl run --entrypoint`; `""` runs COMMAND directly |
@@ -161,6 +163,7 @@ files are found and what each field does.
 | `--no-compose` | | ignore the repo's Compose files; not with `--compose-file` or `--service` |
 | `--service NAME` | `job` | the Compose service to run COMMAND in |
 | `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner |
+| `--detach` | | exit 0 once the runner has accepted the run, with the run ID alone on stdout, and leave the run going (see [Detached runs](#detached-runs)); not with `--dry-run` or `--artifacts-dir` |
 | `--artifacts-dir DIR` | `./allmyram-artifacts` | where the job's artifacts are fetched to when it ends, as `DIR/RUN`; a relative DIR is from the current directory. The snapshot leaves DIR out, so it may not be the repo's top level or hold it |
 
 COMMAND runs through the job's entrypoint, as `nerdctl run` does:
@@ -169,7 +172,8 @@ sets one (none when it is `[]` or `""`), and otherwise the image's.
 `--entrypoint EXE` runs COMMAND as EXE's arguments, and `--entrypoint ""`
 runs COMMAND with no entrypoint at all.
 `--cpus`, `--memory`, `--pids`, `--time-limit` and `--gpu` cover every
-container of the job together.
+container of the job together. The runner and the warden check the limits
+too, whatever the client sent, and refuse a job outside them.
 
 A job takes at most 8 pads. Pad options:
 
@@ -178,6 +182,44 @@ A job takes at most 8 pads. Pad options:
 | `ro` | mount the pad read-only and never publish it |
 | `fresh` | start the pad empty; not with `ro` |
 | `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
+
+### Detached runs
+
+With `--detach`, `run` sends the snapshot, submits the job, records the
+submit and the run ID in the ledger, asks the runner whether the run failed
+to start, prints the run ID alone on stdout and exits 0. The runner normally
+answers the submit once it has created the run's sandbox (a submit retried
+after a lost reply may find the run still starting), so the job's command
+may still be waiting for its services, and may yet fail to start; `status`
+and `attach` then say so. The runner needs
+nothing more from the client. Before the run ID is printed, Ctrl-C or
+SIGTERM cancels the run and exits as an interrupted attached `run` does
+(see [Exit codes](#exit-codes)); after it,
+a signal to the client reaches no run. stdout never carries anything but
+the run ID, even when such a cancel finds the job already finished: its
+output is left for `attach`. Besides the warnings any `run` prints, stderr
+gets this line:
+
+```
+allmyram: run RUN goes on without this client; follow it with: allmyram attach --runner NAME RUN
+```
+
+A refused or failed submit exits as `run` does (see [Exit codes](#exit-codes)),
+and so does a run that has already failed to start, with 125 and nothing on
+stdout. If the run ID cannot be written to stdout, `run` exits 125 and
+names the run, which goes on, on stderr.
+What an attached `run` does after the submit is left to later commands:
+
+| Attached `run` | After `--detach` |
+|---|---|
+| prints the job's output | `attach` prints it from the start |
+| exits with the job's exit status | `attach` exits with it; `status` shows it in `exit_code` |
+| fetches the artifacts | `attach` (with its `--artifacts-dir`) or `artifacts` (with `--dir`) |
+| records how the run ended in the ledger | `attach` records it; with a sink, `runs` and Hoard record the sink's ending |
+| prints usage and pad warnings | `attach` prints them |
+
+`status` shows how a run ended but records nothing in the ledger. Without
+a sink, a detached run that is never attached stays `started` in `runs`.
 
 ### What `run` prints when the job ends
 
@@ -278,7 +320,8 @@ have it, and a command that scans or packages `/workspace` sees `.git`.
 
 ## Exit codes
 
-`run` and `attach` exit with the job's exit status, except:
+`run` and `attach` exit with the job's exit status, except (`run --detach`
+exits 0 once the runner has accepted the run):
 
 | Code | Meaning |
 |---|---|
@@ -487,7 +530,7 @@ cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|
-| `submit` | what was submitted: `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
+| `submit` | what was submitted: `target` (`macos` for a job in a macOS VM, which has an empty `image` and zero `limits`; absent for a Linux container and in lines written before targets were recorded), `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
 | `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)), `artifacts` (what the runner kept of the run's artifacts when it ended, as `run` or `attach` on this laptop saw it: `files`, `bytes`, `skipped`, `expires` and `not_kept`, as in `status`), `from` (`client`, or `sink` for an ending the sink gave) and, from the sink, `sink` (see [Runs and hoard JSON](hoard-json.md#run)). A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
@@ -537,11 +580,11 @@ a newline (see [Runs and hoard JSON](hoard-json.md)).
 ```
 hoard: wrong
   wrong: delta is lost, with 1 run in flight when last seen 19:40 UTC
-RUNNER   STATE  HEARTBEAT                          HOARDABLE  RUNS                   HOST CERT
-alpha    up     11:59:50                           41.2 GiB   2 running              ends 2027-01-14 12:00 PST (30d0h left)
-bravo    quiet  asleep or off, last seen 10:30     -          -                      ends 2027-01-13 12:00 PST (29d0h left)
-charlie  quiet  asleep or off, not seen in 7 days  -          -                      not seen yet
-delta    lost   last seen 11:40                    -          1 unknown since 11:40  ends 2027-01-12 12:00 PST (28d0h left)
+RUNNER   STATE  HEARTBEAT                          HOARDABLE  TOTAL     RUNS                   HOST CERT
+alpha    up     11:59:50                           12.0 GiB   41.2 GiB  2 running              ends 2027-01-14 12:00 PST (30d0h left)
+bravo    quiet  asleep or off, last seen 10:30     -          -         -                      ends 2027-01-13 12:00 PST (29d0h left)
+charlie  quiet  asleep or off, not seen in 7 days  -          -         -                      not seen yet
+delta    lost   last seen 11:40                    -          -         1 unknown since 11:40  ends 2027-01-12 12:00 PST (28d0h left)
 sink collector: answered; host certificate ends 2027-03-05 14:00 PST (80d2h left)
 laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 2026-12-15 21:12 PST (9h12m left)
 ```
@@ -553,8 +596,18 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 | `lost` | quiet with a run in flight at its last heartbeat | `last seen 15:04` | `1 unknown since 15:04`: those runs may have ended since |
 | `unknown` | the sink did not answer, or the laptop has no sink (in JSON, `state` is then null) | `-` | `-` |
 
-`HOARDABLE` is the memory the runner could lend to jobs at its latest
-heartbeat, or `-`. `HOST CERT` is when the runner's host certificate ends,
+`HOARDABLE` is the memory left on the runner for new jobs at its latest
+heartbeat: what the host could free, less the owner's reserve and what
+running jobs may still take (their memory limits less the memory they hold
+that can't be reclaimed, as read from `jobs_cgroup`; without it, the whole
+limits). `TOTAL` is all the memory the runner offers,
+counting what its running jobs hold; with `jobs_cgroup` set, as an install
+sets it, it does not fall as jobs take memory, so it says how much the
+runner offers, not how much room is left. Each is `-` with no reading. An
+older runner, or one whose heartbeats go through an older sink, does not
+report what is left: its `HOARDABLE` is `-`, and while it is up and
+reports its total, `hoard` lists an `attention` problem saying so until
+both are upgraded. `HOST CERT` is when the runner's host certificate ends,
 as the laptop last saw it, or `not seen yet`. A sink that did not answer
 prints `sink collector: did not answer:` and the reason (the same reasons
 as [`runs`](#when-the-sink-cannot-answer)), or `sink collector: could not
@@ -797,7 +850,7 @@ explains why.
 |---|---|
 | `lock` | an fcntl lock the running tunnel holds; the file stays when it exits |
 | `config` | the real path of the config the tunnel serves; present while it is ready |
-| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts |
+| `log` | the tunnel's log, mode 0600, replaced each time a tunnel starts; each line starts with the time in UTC to the nanosecond. At 4 MiB it is moved to `log.1`, replacing the one there, and started again |
 | `MID.sock` | one socket per runner or sink in the config, mode 0600 |
 
 `KID` is the first 16 hex digits of a SHA-256 over the client's tailcat public
@@ -811,15 +864,17 @@ address has a new `MID`.
 | Behaviour | |
 |---|---|
 | Start | a command that finds no socket for its member starts the tunnel, detached from its terminal, and waits up to 12 s for it |
-| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network, and `run` and `attach` reconnect |
+| Config change | a command whose member has no socket, because the config changed, makes the running tunnel exit and starts a new one; connections through the old one are cut, as by a dropped network: `run` and `attach` following a run reconnect, and a `run` still pushing its snapshot fails before it submits and has to be run again |
 | Two configs, one key | the second config is refused, with an error naming the first |
 | Tailcat client | made on a destination's first connection, closed after 1 minute with no connection through it |
 | Exit | the tunnel exits when it holds no connection and no tailcat client, never earlier than 10 s after it was ready, and it removes its sockets and `config`; it also exits when its `lock` or `config` file is removed |
 | `SIGTERM` | closes every connection and exits |
-| A dial that fails | closes the local connection; the command's error names the tunnel's log. A tailcat client whose dial timed out (10 s) is replaced at once if nothing else uses it, and the dial is tried once more |
+| A dial that fails | closes the local connection; the command's error names the tunnel's log. A tailcat client whose dial timed out (10 s) is replaced at once, and the dial tried once more, if nothing else uses it or nothing has come from its runner for 20 s (a laptop that slept, a runner that restarted); its other connections are cut: `run` and `attach` following a run reconnect, and a `run` still pushing its snapshot fails before it submits and has to be run again. If its runner was heard from in the last 20 s, other connections through it are kept and new ones refused until it is heard from again or has been silent for 20 s, when it is replaced |
 | `--verbose` | `run`, `attach`, `status` and `cancel` print `tunnel log: PATH` once |
 
-The 1 minute, 10 s and 10 s are fixed, not settings.
+The 1 minute, 10 s, 10 s and 20 s are fixed, not settings. Every connection
+the client makes sends an SSH keepalive every 15 s, so a runner that is there
+is heard from within 20 s.
 
 ## `client.json`
 

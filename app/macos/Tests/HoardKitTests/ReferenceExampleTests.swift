@@ -68,6 +68,18 @@ import Testing
         #expect(seen == ["Ready", "ErrorBody", "CancelAnswer", "OutputAnswer", "RunAnswer", "RunList", "Health", "Event"])
     }
 
+    /// The reference's macOS run reaches the app with its target; its Linux
+    /// runs, like runs recorded before targets were, have none.
+    @Test func aRunsTargetDecodes() throws {
+        let runs = try Self.blocks("serve-api.md").compactMap { example -> Run? in
+            let data = Data(example.utf8)
+            guard let keys = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  keys["run"] != nil, keys["type"] == nil else { return nil }
+            return try HoardJSON.decode(RunAnswer.self, from: data).run
+        }
+        #expect(runs.map { $0.submit?.target } == [nil, "macos"])
+    }
+
     @Test func everyHoardJSONEventExampleDecodes() throws {
         let lines = try Self.blocks("hoard-json.md").flatMap { $0.split(separator: "\n").map(String.init) }
         var types: Set<String> = []

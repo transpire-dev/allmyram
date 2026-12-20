@@ -38,14 +38,18 @@ public enum Fixtures {
     public static let longCert = cert(t("00:00", day: 14, month: 1, year: 2027), daysLeft: 29)
 
     public static func runner(_ name: String, state: String?, lastHeartbeat: String? = t("14:06:59"), age: Double? = 1,
-                              hoardable: Int64? = 41 << 30, active: [(String, Int64, Double)] = [],
+                              hoardable: Int64? = 41 << 30, available: Int64?? = nil, active: [(String, Int64, Double)] = [],
                               hostCert: String = longCert) -> String {
+        // `available` left out is the same as `hoardable`; .some(nil) is a
+        // runner too old to say.
+        let left = available ?? hoardable
         func q(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
         let runs = active.map { #"{"run_id":"\#($0.0)","memory_bytes":\#($0.1),"cpu_seconds":\#($0.2)}"# }
             .joined(separator: ",")
         return #"""
         {"name":"\#(name)","state":\#(q(state)),"last_heartbeat":\#(q(lastHeartbeat)),"age_seconds":\#(age.map { String($0) } ?? "null"),
-         "hoardable_bytes":\#(hoardable.map { String($0) } ?? "null"),"active_runs":[\#(runs)],"host_cert":\#(hostCert)}
+         "hoardable_bytes":\#(hoardable.map { String($0) } ?? "null"),"available_for_jobs_bytes":\#(left.map { String($0) } ?? "null"),
+         "active_runs":[\#(runs)],"host_cert":\#(hostCert)}
         """#
     }
 

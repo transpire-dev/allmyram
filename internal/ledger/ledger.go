@@ -62,6 +62,10 @@ type Line struct {
 // Submit is what the laptop sent: the job without its environment values, and
 // where it came from.
 type Submit struct {
+	// Target is job.TargetMacOS for a command in a macOS VM, which has no
+	// image and no container limits; empty for a Linux container, and in
+	// lines written before targets were recorded.
+	Target           string     `json:"target,omitempty"`
 	RepoPath         string     `json:"repo_path"` // the working tree's top level
 	RepoKey          string     `json:"repo_key"`  // snapshot.RepoKey
 	Origin           string     `json:"origin,omitempty"`
@@ -172,6 +176,7 @@ func Open(d laptopdir.Dir) *Ledger {
 // values. The caller fills the repo fields.
 func SubmitOf(j job.Job) *Submit {
 	s := &Submit{
+		Target:           j.Target,
 		Image:            j.Image,
 		Entrypoint:       j.Entrypoint,
 		Command:          j.Command,

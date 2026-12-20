@@ -152,7 +152,12 @@ public final class RunDetailModel {
             return
         }
         loading = true
-        defer { loading = false }
+        defer {
+            loading = false
+            let waiting = readEnded
+            readEnded = []
+            waiting.forEach { $0.resume() }
+        }
         do {
             take(try await api.output(runID, from: cursor))
         } catch {
@@ -171,6 +176,79 @@ public final class RunDetailModel {
             guard run.runId != nil, !run.elsewhere, pagesRead == 0, outputError == nil else { return }
             await loadOutput(for: run)
         }.value
+    }
+
+    /// How often a run that may still run has its newer output read.
+    public static let followInterval: Duration = .seconds(2)
+    /// How long after a followed run ends its output is read once more:
+    /// the runner's last frames can reach the sink after its ending.
+    public static let trailingWait: Duration = .seconds(2)
+
+    /// Whether `follow` has read a run that may still run, and owes it a
+    /// trailing read after it ends.
+    @ObservationIgnored private var followed = false
+    /// The one of the follows under way that reads, when the pane and the
+    /// run's window both follow this model; the others only wait.
+    @ObservationIgnored private var reader: Int?
+    @ObservationIgnored private var followsBegun = 0
+    /// Waiting for the read under way to end.
+    @ObservationIgnored private var readEnded: [CheckedContinuation<Void, Never>] = []
+
+    /// Keeps the output up to date for a view of `run`, a snapshot the view
+    /// starts again each time the run's state changes. While the run may
+    /// still run, reads the next page from the cursor every
+    /// `followInterval`, until the task is cancelled. Once a run read here
+    /// has ended, waits `trailingWait` and reads every page left. A run
+    /// that had ended before it was followed is not read here. After a
+    /// failed read nothing is read until one succeeds, as Try again's: a
+    /// laptop with no sink, or with serve gone, is not asked each interval.
+    /// `pause` waits, and throws once the view has gone.
+    public func follow(_ run: Run, pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async {
+        guard Self.asksForOutput(run) else { return }
+        guard Self.mayRun(run) else {
+            guard followed else { return }
+            do { try await pause(Self.trailingWait) } catch { return }
+            // Another view's follow may have read it meanwhile.
+            guard followed, !Task.isCancelled else { return }
+            followed = false
+            await readRest(run)
+            return
+        }
+        followed = true
+        let me = followsBegun
+        followsBegun += 1
+        defer { if reader == me { reader = nil } }
+        while true {
+            do { try await pause(Self.followInterval) } catch { return }
+            // Gone as the pause ended, before this resumed.
+            if Task.isCancelled { return }
+            if reader == nil { reader = me }
+            guard reader == me, outputError == nil else { continue }
+            await readWhole(run)
+        }
+    }
+
+    /// Reads page after page until the sink says there is no more, a read
+    /// fails, or a page moves the cursor nowhere.
+    private func readRest(_ run: Run) async {
+        while !Task.isCancelled {
+            // A read under way, as Load newer output's or Try again's, may
+            // have begun before the last frames came; read on from where
+            // it ends.
+            while loading { await withCheckedContinuation { readEnded.append($0) } }
+            if outputError != nil || Task.isCancelled { return }
+            let before = (cursor, pagesRead)
+            await readWhole(run)
+            // Another read took the turn first: wait for it, and go on.
+            if pagesRead == before.1, outputError == nil, loading { continue }
+            if !more || pagesRead == before.1 || cursor == before.0 { return }
+        }
+    }
+
+    /// Reads the next page, not cancelled with the view that asked: a
+    /// request cut short would show as a failed read.
+    private func readWhole(_ run: Run) async {
+        await Task { await loadOutput(for: run) }.value
     }
 
     /// Adds a page of output, joining frames of one stream that come in a
@@ -325,8 +403,13 @@ public final class RunDetailModel {
     /// its key shows (serve finds the run in this laptop's ledger), and in
     /// a state `allmyram cancel` acts on, one that may still run.
     static func cancellable(_ run: Run) -> Bool {
-        run.key != nil && !run.elsewhere
-            && (run.state == .running || run.state == .started || run.state == .unknown)
+        run.key != nil && !run.elsewhere && mayRun(run)
+    }
+
+    /// Whether the run may still run, and print: running, started, or
+    /// unknown.
+    static func mayRun(_ run: Run) -> Bool {
+        run.state == .running || run.state == .started || run.state == .unknown
     }
 
     /// Asks serve to cancel the run, while it may run and was sent from

@@ -53,9 +53,11 @@ type Heartbeat struct {
 	Uptime     time.Duration
 
 	MemPressureSome, MemPressureFull, CPUPressureSome float64
-	Hoardable                                         int64
-	IdleCores                                         float64
-	HoardableGiBMinutes, IdleCoreMinutes              float64
+	// Hoardable is the memory the runner lends to jobs in all, counting
+	// what they hold; AvailableForJobs is what is left of it for new jobs.
+	Hoardable, AvailableForJobs          int64
+	IdleCores                            float64
+	HoardableGiBMinutes, IdleCoreMinutes float64
 
 	RunnerMemory, WardenMemory int64
 	Shipper                    ShipperStats
@@ -132,6 +134,7 @@ func HeartbeatMetrics(r Resource, h Heartbeat) []byte {
 			gauge("allmyram.host.memory.pressure", "%", d(h.MemPressureSome, window("some")), d(h.MemPressureFull, window("full"))),
 			gauge("allmyram.host.cpu.pressure", "%", d(h.CPUPressureSome, window("some"))),
 			gauge("allmyram.host.memory.hoardable", "By", i(h.Hoardable)),
+			gauge("allmyram.host.memory.available_for_jobs", "By", i(h.AvailableForJobs)),
 			gauge("allmyram.host.cpu.idle_cores", "{core}", d(h.IdleCores)),
 			sum("allmyram.host.memory.hoardable_gib_minutes", "GiBy.min", d(h.HoardableGiBMinutes)),
 			sum("allmyram.host.cpu.idle_core_minutes", "{core}.min", d(h.IdleCoreMinutes)),

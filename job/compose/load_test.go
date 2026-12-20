@@ -32,6 +32,21 @@ func testdata(t *testing.T, elem ...string) string {
 	return p
 }
 
+// testRepo copies the case directory testdata/elem[0] to a new directory
+// and makes elem, joined, below it a git repo of its own, as newGitRepo
+// does, returning its path. Load asks git whether each Compose file is
+// ignored, so a case needs a repo, and not the source tree's: that may be
+// a copy with no .git, as on a test host, and the user's ignore rules
+// apply in it.
+func testRepo(t *testing.T, elem ...string) string {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), elem[0])
+	if err := os.CopyFS(root, os.DirFS(testdata(t, elem[0]))); err != nil {
+		t.Fatal(err)
+	}
+	return initGitRepo(t, filepath.Join(root, filepath.Join(elem[1:]...)))
+}
+
 // composeEnvVars are the process environment variables compose-go reads
 // whatever the interpolation environment says, or reads from the process
 // environment when Options.Env is nil.
@@ -89,7 +104,7 @@ func findService(t *testing.T, j job.Job, name string) job.Service {
 
 func TestDiscovery(t *testing.T) {
 	t.Run("found from a subdirectory, with override and allmyram file", func(t *testing.T) {
-		top := testdata(t, "discovery")
+		top := testRepo(t, "discovery")
 		res := mustLoad(t, Options{Dir: filepath.Join(top, "sub"), RepoTop: top, Command: []string{"true"}})
 		want := []string{
 			filepath.Join(top, "docker-compose.yml"),
@@ -109,7 +124,7 @@ func TestDiscovery(t *testing.T) {
 	})
 
 	t.Run("nothing above RepoTop", func(t *testing.T) {
-		top := testdata(t, "above", "repo")
+		top := testRepo(t, "above", "repo")
 		_, err := load(t, Options{Dir: filepath.Join(top, "sub"), RepoTop: top, Command: []string{"true"}})
 		if !errors.Is(err, ErrNoCompose) {
 			t.Errorf("err = %v, want ErrNoCompose", err)
@@ -117,7 +132,7 @@ func TestDiscovery(t *testing.T) {
 	})
 
 	t.Run("no files", func(t *testing.T) {
-		top := testdata(t, "empty")
+		top := testRepo(t, "empty")
 		_, err := load(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}})
 		if !errors.Is(err, ErrNoCompose) {
 			t.Errorf("err = %v, want ErrNoCompose", err)
@@ -125,7 +140,7 @@ func TestDiscovery(t *testing.T) {
 	})
 
 	t.Run("Files replaces discovery, in order", func(t *testing.T) {
-		top := testdata(t, "explicit")
+		top := testRepo(t, "explicit")
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Files: []string{"first.yaml", "second.yaml"},
 			Command: []string{"true"}})
 		want := []string{filepath.Join(top, "first.yaml"), filepath.Join(top, "second.yaml")}
@@ -142,7 +157,7 @@ func TestDiscovery(t *testing.T) {
 }
 
 func TestPathsOutsideRepo(t *testing.T) {
-	top := testdata(t, "outside", "repo")
+	top := testRepo(t, "outside", "repo")
 	t.Run("Compose file", func(t *testing.T) {
 		_, err := load(t, Options{Dir: top, RepoTop: top, Files: []string{"../other.yaml"}, Command: []string{"true"}})
 		if err == nil || !strings.Contains(err.Error(), "outside the repository") {
@@ -156,7 +171,7 @@ func TestPathsOutsideRepo(t *testing.T) {
 			t.Fatalf("err = %v, want *RefusalError", err)
 		}
 		want := []Problem{{Service: "job", Field: "env_file",
-			Reason: filepath.Join(testdata(t, "outside"), "shared.env") + " is outside the repository"}}
+			Reason: filepath.Join(filepath.Dir(top), "shared.env") + " is outside the repository"}}
 		if !reflect.DeepEqual(refusal.Problems, want) {
 			t.Errorf("Problems = %+v, want %+v", refusal.Problems, want)
 		}
@@ -164,7 +179,7 @@ func TestPathsOutsideRepo(t *testing.T) {
 }
 
 func TestSelection(t *testing.T) {
-	top := testdata(t, "transpire")
+	top := testRepo(t, "transpire")
 	res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"just", "check"}})
 	j := res.Job
 
@@ -236,7 +251,7 @@ func TestSelection(t *testing.T) {
 }
 
 func TestMissingService(t *testing.T) {
-	top := testdata(t, "transpire")
+	top := testRepo(t, "transpire")
 	_, err := load(t, Options{Dir: top, RepoTop: top, Service: "nope", Command: []string{"true"}})
 	var notFound *ServiceNotFoundError
 	if !errors.As(err, &notFound) {
@@ -257,12 +272,7 @@ func TestMissingService(t *testing.T) {
 }
 
 func TestInterpolation(t *testing.T) {
-	// In a repo of its own, so whether git ignores its .env doesn't hang on
-	// where the source tree is.
-	top := newGitRepo(t)
-	if err := os.CopyFS(top, os.DirFS(testdata(t, "interp"))); err != nil {
-		t.Fatal(err)
-	}
+	top := testRepo(t, "interp")
 	t.Run("Env wins over .env", func(t *testing.T) {
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Env: map[string]string{"TAG": "from-env"},
 			Command: []string{"true"}})
@@ -313,13 +323,22 @@ func TestInterpolation(t *testing.T) {
 // would send git config's writes to another file.
 func newGitRepo(t *testing.T) string {
 	t.Helper()
+	return initGitRepo(t, t.TempDir())
+}
+
+// initGitRepo makes dir, which may exist, an empty git repo as newGitRepo
+// does, and returns it.
+func initGitRepo(t *testing.T, dir string) string {
+	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG"} {
 		t.Setenv(k, "") // restores the old value after the test
 		os.Unsetenv(k)
 	}
-	dir := t.TempDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, args := range [][]string{{"init", "-q"}, {"config", "core.excludesFile", "/dev/null"}} {
 		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -438,8 +457,151 @@ func TestIgnoredEnvFileRefused(t *testing.T) {
 	})
 }
 
+// gitAdd stages files in the repo at dir, even ones .gitignore matches.
+func gitAdd(t *testing.T, dir string, files ...string) {
+	t.Helper()
+	args := append([]string{"-C", dir, "add", "-f", "--"}, files...)
+	if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+}
+
+// A Compose file that git ignores is not in the snapshot, so its inline
+// values would reach the job only by being read on the laptop. One that
+// discovery finds is skipped with a warning, as the project's .env is; one
+// the user or a Compose file names is refused, as an ignored env_file is.
+func TestIgnoredComposeFile(t *testing.T) {
+	const base = "services: {job: {image: a:1, environment: {FROM_BASE: 'yes'}}}\n"
+	const secret = "services: {job: {environment: {SECRET: from-ignored-file}}}\n"
+	// repo makes a repo that ignores *.local.yaml and the override and
+	// allmyram file names, holding files.
+	repo := func(t *testing.T, files map[string]string) string {
+		t.Helper()
+		isolateEnv(t)
+		dir := newGitRepo(t)
+		writeFile(t, filepath.Join(dir, ".gitignore"),
+			"*.local.yaml\ncompose.override.yaml\ncompose.allmyram.yaml\nignored/\n")
+		for f, content := range files {
+			writeFile(t, filepath.Join(dir, f), content)
+		}
+		return dir
+	}
+	wantSkipped := func(t *testing.T, res Result, file string) {
+		t.Helper()
+		if _, ok := res.Job.Env["SECRET"]; ok {
+			t.Errorf("Env = %v, want nothing from the ignored %s", res.Job.Env, file)
+		}
+		if slices.Contains(res.Files, file) {
+			t.Errorf("Files = %v, want %s left out", res.Files, file)
+		}
+		want := file + " is ignored by git, so allmyram does not read it"
+		if !slices.Contains(res.Warnings, want) {
+			t.Errorf("Warnings = %q, want %q", res.Warnings, want)
+		}
+	}
+	wantRefused := func(t *testing.T, err error, file string) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), file+" is ignored by git") {
+			t.Errorf("err = %v, want %s refused as ignored by git", err, file)
+		}
+	}
+
+	for _, name := range []string{"compose.override.yaml", "compose.allmyram.yaml"} {
+		t.Run("discovered "+name+" skipped", func(t *testing.T) {
+			dir := repo(t, map[string]string{"compose.yaml": base, name: secret})
+			res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			wantSkipped(t, res, filepath.Join(dir, name))
+			if res.Job.Env["FROM_BASE"] != "yes" {
+				t.Errorf("Env = %v, want compose.yaml still read", res.Job.Env)
+			}
+		})
+	}
+	t.Run("only discovered file ignored", func(t *testing.T) {
+		dir := repo(t, map[string]string{"compose.yaml": base})
+		writeFile(t, filepath.Join(dir, ".gitignore"), "compose.yaml\n")
+		_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		if errors.Is(err, ErrNoCompose) {
+			t.Errorf("err = %v, want something other than ErrNoCompose, which lets --image run without services", err)
+		}
+		if err == nil || !strings.Contains(err.Error(), filepath.Join(dir, "compose.yaml")+" is ignored by git") {
+			t.Errorf("err = %v, want it to say compose.yaml was skipped as ignored by git", err)
+		}
+	})
+	t.Run("job service only in a skipped file", func(t *testing.T) {
+		dir := repo(t, map[string]string{
+			"compose.yaml":          "services: {db: {image: db:1}}\n",
+			"compose.override.yaml": "services: {job: {image: a:1}}\n",
+		})
+		_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		var notFound *ServiceNotFoundError
+		if !errors.As(err, &notFound) {
+			t.Fatalf("err = %v, want *ServiceNotFoundError", err)
+		}
+		override := filepath.Join(dir, "compose.override.yaml")
+		if !slices.Equal(notFound.Skipped, []string{override}) {
+			t.Errorf("Skipped = %v, want %v", notFound.Skipped, []string{override})
+		}
+		if !strings.Contains(err.Error(), override) || !strings.Contains(err.Error(), "ignored by git") {
+			t.Errorf("message %q doesn't say %s was skipped as ignored by git", err, override)
+		}
+	})
+	t.Run("named with Files refused", func(t *testing.T) {
+		dir := repo(t, map[string]string{"compose.yaml": base, "secret.local.yaml": secret})
+		_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir,
+			Files: []string{"compose.yaml", "secret.local.yaml"}, Command: []string{"true"}})
+		wantRefused(t, err, filepath.Join(dir, "secret.local.yaml"))
+	})
+	t.Run("named with COMPOSE_FILE refused", func(t *testing.T) {
+		dir := repo(t, map[string]string{"compose.yaml": base, "secret.local.yaml": secret})
+		t.Setenv("COMPOSE_FILE", filepath.Join(dir, "compose.yaml")+":"+filepath.Join(dir, "secret.local.yaml"))
+		_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		wantRefused(t, err, filepath.Join(dir, "secret.local.yaml"))
+	})
+	t.Run("include refused", func(t *testing.T) {
+		dir := repo(t, map[string]string{
+			"compose.yaml":     "include: [ignored/inc.yaml]\n" + base,
+			"ignored/inc.yaml": "services: {extra: {image: extra:1, environment: {SECRET: x}}}\n",
+		})
+		_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		wantRefused(t, err, filepath.Join(dir, "ignored", "inc.yaml"))
+	})
+	t.Run("extends refused", func(t *testing.T) {
+		dir := repo(t, map[string]string{
+			"compose.yaml":      "services: {job: {extends: {file: common.local.yaml, service: base}}}\n",
+			"common.local.yaml": "services: {base: {image: a:1, environment: {SECRET: x}}}\n",
+		})
+		_, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		wantRefused(t, err, filepath.Join(dir, "common.local.yaml"))
+	})
+	t.Run("tracked despite .gitignore", func(t *testing.T) {
+		dir := repo(t, map[string]string{"compose.yaml": base, "compose.override.yaml": secret})
+		gitAdd(t, dir, "compose.override.yaml")
+		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if res.Job.Env["SECRET"] != "from-ignored-file" {
+			t.Errorf("Env = %v, want the tracked override read", res.Job.Env)
+		}
+	})
+	t.Run("untracked and not ignored", func(t *testing.T) {
+		// Take puts untracked files that git doesn't ignore in the snapshot.
+		dir := repo(t, map[string]string{"compose.yaml": base, "compose.override.yml": secret})
+		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if res.Job.Env["SECRET"] != "from-ignored-file" {
+			t.Errorf("Env = %v, want the untracked override read", res.Job.Env)
+		}
+	})
+}
+
 func TestJobService(t *testing.T) {
-	top := testdata(t, "jobsvc")
+	top := testRepo(t, "jobsvc")
 	t.Run("job", func(t *testing.T) {
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"go", "test", "./..."}})
 		j := res.Job
@@ -508,7 +670,7 @@ func TestRefusalErrorListsEveryProblem(t *testing.T) {
 }
 
 func TestHealthcheckDefaults(t *testing.T) {
-	top := testdata(t, "health")
+	top := testRepo(t, "health")
 	j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}}).Job
 
 	want := &job.Healthcheck{Test: []string{"CMD", "true"}, Interval: 30 * time.Second,
@@ -533,7 +695,7 @@ func TestHealthcheckDefaults(t *testing.T) {
 }
 
 func TestEntrypointForms(t *testing.T) {
-	top := testdata(t, "entry")
+	top := testRepo(t, "entry")
 	j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"/bin/run"}}).Job
 	if j.Entrypoint == nil || len(*j.Entrypoint) != 0 {
 		t.Errorf("job Entrypoint = %v, want &[]string{} for entrypoint: []", j.Entrypoint)
@@ -553,7 +715,7 @@ func TestEntrypointForms(t *testing.T) {
 }
 
 func TestSelectionOrder(t *testing.T) {
-	top := testdata(t, "order")
+	top := testRepo(t, "order")
 	for range 20 { // the dependency walk visits siblings in map order
 		j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}}).Job
 		// By name, except that each service follows its dependencies.
@@ -564,7 +726,7 @@ func TestSelectionOrder(t *testing.T) {
 }
 
 func TestComposeFileEnv(t *testing.T) {
-	dir := t.TempDir()
+	dir := newGitRepo(t)
 	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: discovered:1}}\n")
 	writeFile(t, filepath.Join(dir, "compose.allmyram.yaml"), "services: {job: {image: allmyram:1}}\n")
 	named := filepath.Join(dir, "ci", "named.yaml")
@@ -602,7 +764,7 @@ func TestComposeFileEnv(t *testing.T) {
 		// compose-go v2.17.0 takes the empty entry as the current
 		// directory and refuses it, so Load gets an error and never an
 		// empty file list.
-		empty := t.TempDir()
+		empty := newGitRepo(t)
 		_, err := load(t, Options{Dir: empty, RepoTop: empty, Command: []string{"true"},
 			Env: map[string]string{"COMPOSE_FILE": ""}})
 		if err == nil || !strings.Contains(err.Error(), "COMPOSE_FILE") {
@@ -621,7 +783,7 @@ func TestComposeFileEnv(t *testing.T) {
 }
 
 func TestComposeGoWarnings(t *testing.T) {
-	dir := t.TempDir()
+	dir := newGitRepo(t)
 	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
 	writeFile(t, filepath.Join(dir, "docker-compose.yml"), "services: {job: {image: b:1}}\n")
 
@@ -667,7 +829,7 @@ func TestSymlinkedFilesOutsideRepo(t *testing.T) {
 	writeFile(t, outside, "services: {job: {image: elsewhere:1}}\n")
 	for _, name := range []string{"compose.yaml", "compose.override.yaml", "compose.allmyram.yaml"} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := newGitRepo(t)
 			if name != "compose.yaml" {
 				writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
 			}
@@ -768,6 +930,7 @@ func TestReferencedFilesOutsideRepo(t *testing.T) {
 			// sub/ leaves it.
 			dir := filepath.Join(filepath.Dir(outsideDir), "repo-"+strings.ReplaceAll(c.name, " ", "-"))
 			t.Cleanup(func() { os.RemoveAll(dir) })
+			initGitRepo(t, dir)
 			for name, content := range c.files {
 				p := filepath.Join(dir, name)
 				if content == "LINK" {
@@ -848,7 +1011,7 @@ func TestImplicitDotEnvOutsideRepo(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
+			dir := newGitRepo(t)
 			for f, content := range files {
 				p := filepath.Join(dir, f)
 				if content == "LINK" {
@@ -926,7 +1089,7 @@ func TestUnselectedServiceEnvFileNotRead(t *testing.T) {
 
 // The result names the service the job came from, the default included.
 func TestResultNamesTheService(t *testing.T) {
-	top := testdata(t, "transpire")
+	top := testRepo(t, "transpire")
 	for _, given := range []string{"", DefaultService} {
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: given, Command: []string{"true"}})
 		if res.Service != DefaultService {

@@ -72,8 +72,15 @@ const microsPerMilli = 1000
 
 // Properties are the slice's unit properties: the job's limits, plus a
 // description. CPUWeight 0 is systemd's "idle" weight, which writes
-// cpu.idle = 1 so a job yields to everything else on the host.
-func Properties(runID string, l job.Limits) []dbus.Property {
+// cpu.idle = 1. The kernel treats an idle cgroup as low priority relative to
+// its peers only, and a job slice's peers are the other job slices, so this
+// does not make jobs yield to the host's own processes: those compete with
+// allmyram.slice, which has the default weight. Limits outside
+// job's bounds are refused, so no conversion below can overflow.
+func Properties(runID string, l job.Limits) ([]dbus.Property, error) {
+	if err := l.Validate(); err != nil {
+		return nil, fmt.Errorf("jobslice: %w", err)
+	}
 	return []dbus.Property{
 		dbus.PropDescription("allmyram job " + runID),
 		{Name: "MemoryMax", Value: godbus.MakeVariant(uint64(l.MemoryBytes))},
@@ -81,5 +88,5 @@ func Properties(runID string, l job.Limits) []dbus.Property {
 		{Name: "CPUQuotaPerSecUSec", Value: godbus.MakeVariant(uint64(l.CPUMillis * microsPerMilli))},
 		{Name: "CPUWeight", Value: godbus.MakeVariant(uint64(0))},
 		{Name: "TasksMax", Value: godbus.MakeVariant(uint64(l.Pids))},
-	}
+	}, nil
 }
