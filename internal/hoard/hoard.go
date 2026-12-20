@@ -65,6 +65,8 @@ type Hoard struct {
 	// until ctx ends, and says whether d passed.
 	retryMin, retryMax, tooOldRetry time.Duration
 	pause                           func(ctx context.Context, d time.Duration) bool
+
+	ledgerIndex ledgerIndex // for Output and Cancel
 }
 
 // New returns a Hoard over the laptop directory dir, reaching the sink

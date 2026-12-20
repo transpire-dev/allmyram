@@ -144,9 +144,11 @@ func TestOutput(t *testing.T) {
 			t.Errorf("frame = %s; want the sink's time as it sent it", out.Frames[0])
 		}
 	}
-	want := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{rid(1)}, StdoutOffset: 10, StderrOffset: 20}
+	// Submitted an hour before testNow, which is on the hour: two hours
+	// back, and the current one.
+	want := sinkquery.Request{Name: sinkquery.Output, RunIDs: []string{rid(1)}, StdoutOffset: 10, StderrOffset: 20, Hours: 2}
 	for _, req := range f.requests() {
-		if !slices.Equal(req.RunIDs, want.RunIDs) || req.StdoutOffset != 10 || req.StderrOffset != 20 || req.Hours != 0 {
+		if !slices.Equal(req.RunIDs, want.RunIDs) || req.StdoutOffset != 10 || req.StderrOffset != 20 || req.Hours != want.Hours {
 			t.Errorf("asked %+v; want %+v", req, want)
 		}
 	}
