@@ -7,7 +7,7 @@
 // compose-go, the library and version nerdctl compose uses, so discovery,
 // override merging, profiles and interpolation match nerdctl, except that
 // nothing on the laptop the snapshot leaves out is read: not the process
-// environment, and not a .env or env_file that git ignores.
+// environment, and not a Compose file, .env or env_file that git ignores.
 package compose
 
 import (
@@ -72,10 +72,24 @@ var ErrNoCompose = errors.New("compose: no Compose files found")
 type ServiceNotFoundError struct {
 	Service string
 	Files   []string
+	Skipped []string // discovered files left out because git ignores them
 }
 
 func (e *ServiceNotFoundError) Error() string {
-	return fmt.Sprintf("compose: no service %q in %s", e.Service, strings.Join(e.Files, ", "))
+	msg := fmt.Sprintf("compose: no service %q in %s", e.Service, strings.Join(e.Files, ", "))
+	if len(e.Skipped) > 0 {
+		msg += "; " + IgnoredNote(e.Skipped)
+	}
+	return msg
+}
+
+// IgnoredNote says that git ignores files, so allmyram did not read them,
+// naming them as given.
+func IgnoredNote(files []string) string {
+	if len(files) == 1 {
+		return files[0] + " is ignored by git, so allmyram did not read it"
+	}
+	return strings.Join(files, ", ") + " are ignored by git, so allmyram did not read them"
 }
 
 // Problem is one reason a service can't run as Compose describes it.
@@ -120,9 +134,33 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	defer captureLogs(&res.Warnings)()
 
 	top := resolvePath(opts.RepoTop)
-	res.Files, err = composeFiles(opts, top)
+	files, discovered, err := composeFiles(opts, top)
 	if err != nil {
 		return res, err
+	}
+	// A Compose file git ignores is not in the snapshot, so its values
+	// would reach the job only by being read here. One that discovery
+	// finds is skipped, as the project's .env is; one that is named is
+	// refused, by checkReferences, as an ignored env_file is.
+	var skipped []string
+	if discovered {
+		for _, f := range files {
+			ignored, err := snapshot.Ignored(ctx, top, f)
+			if err != nil {
+				return res, fmt.Errorf("compose: %s: %w", f, err)
+			}
+			if ignored {
+				skipped = append(skipped, f)
+				res.Warnings = append(res.Warnings, f+" is ignored by git, so allmyram does not read it")
+				continue
+			}
+			res.Files = append(res.Files, f)
+		}
+		if len(res.Files) == 0 {
+			return res, fmt.Errorf("compose: no Compose file to read: %s", IgnoredNote(skipped))
+		}
+	} else {
+		res.Files = files
 	}
 
 	if err := checkReferences(ctx, res.Files, opts.RepoTop, top); err != nil {
@@ -158,7 +196,7 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		name = DefaultService
 	}
 	if _, ok := project.Services[name]; !ok {
-		return res, &ServiceNotFoundError{Service: name, Files: res.Files}
+		return res, &ServiceNotFoundError{Service: name, Files: res.Files, Skipped: skipped}
 	}
 	// Only the selected services run, so only their env_files are read,
 	// and only once each is known to be inside the repo.
@@ -246,10 +284,10 @@ func captureLogs(warnings *[]string) (restore func()) {
 // composeFiles returns the absolute paths of the Compose files to load, in
 // load order: opts.Files when set; otherwise the files COMPOSE_FILE names,
 // as nerdctl and Docker honour it; otherwise what compose-go's discovery
-// finds from opts.Dir plus an allmyram override beside them. Every file,
-// after following symlinks, must be inside the repo.
-func composeFiles(opts Options, top string) ([]string, error) {
-	var files []string
+// finds from opts.Dir plus an allmyram override beside them; discovered
+// says it was the last. Every file, after following symlinks, must be
+// inside the repo.
+func composeFiles(opts Options, top string) (files []string, discovered bool, err error) {
 	if len(opts.Files) > 0 {
 		for _, f := range opts.Files {
 			if !filepath.IsAbs(f) {
@@ -257,7 +295,7 @@ func composeFiles(opts Options, top string) ([]string, error) {
 			}
 			files = append(files, filepath.Clean(f))
 		}
-		return files, checkInside(files, opts.RepoTop, top)
+		return files, false, checkInside(files, opts.RepoTop, top)
 	}
 
 	// compose-go reads COMPOSE_FILE from the interpolation environment;
@@ -270,21 +308,21 @@ func composeFiles(opts Options, top string) ([]string, error) {
 		cli.WithDefaultConfigPath,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("compose: %w", err)
+		return nil, false, fmt.Errorf("compose: %w", err)
 	}
 	files = po.ConfigPaths
 	if _, fromEnv := po.Environment[consts.ComposeFilePath]; fromEnv {
 		if slices.Contains(files, "-") {
-			return nil, errors.New("compose: COMPOSE_FILE names standard input, which allmyram doesn't read")
+			return nil, false, errors.New("compose: COMPOSE_FILE names standard input, which allmyram doesn't read")
 		}
-		return files, checkInside(files, opts.RepoTop, top)
+		return files, false, checkInside(files, opts.RepoTop, top)
 	}
 
 	// Whatever discovery finds above RepoTop belongs to another project,
 	// and finding it means the repo itself has none. Where a file sits is
 	// its directory's place, before the file's own symlink is followed.
 	if len(files) == 0 || !inside(top, resolvePath(filepath.Dir(files[0]))) {
-		return nil, ErrNoCompose
+		return nil, false, ErrNoCompose
 	}
 	dir := filepath.Dir(files[0])
 	for _, name := range allmyramFileNames {
@@ -294,7 +332,7 @@ func composeFiles(opts Options, top string) ([]string, error) {
 			break
 		}
 	}
-	return files, checkInside(files, opts.RepoTop, top)
+	return files, true, checkInside(files, opts.RepoTop, top)
 }
 
 // checkInside refuses any of files that, after following symlinks, is not

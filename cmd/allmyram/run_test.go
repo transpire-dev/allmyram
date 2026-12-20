@@ -588,11 +588,17 @@ func repoWith(t *testing.T, files map[string]string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "init", "-q")
-	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v\n%s", err, out)
+	// Compose loading asks git what it ignores, so the repo ignores only
+	// what its own .gitignore says: not the user's global or system config,
+	// nor the global ignore file git reads unconfigured.
+	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.excludesFile", "/dev/null"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
 	}
 	for name, content := range files {
 		path := filepath.Join(repo, filepath.FromSlash(name))
@@ -808,6 +814,22 @@ func TestRunNoJobService(t *testing.T) {
 	stderr = refuseRun(t, "--runner", "smaug", "--service", "web", "--image", "x", "--", "true")
 	if !strings.Contains(stderr, `no service "web" in docker-compose.yml`) {
 		t.Errorf("--service web: stderr = %q, want it to name web", stderr)
+	}
+}
+
+// A job service defined only in an override git ignores is not read, and
+// the refusal says why, not only that there is no job service.
+func TestRunJobServiceInIgnoredOverride(t *testing.T) {
+	repo := repoWith(t, map[string]string{
+		".gitignore":           "compose.override.yml\n",
+		"compose.yml":          "services:\n  db:\n    image: postgres:18\n",
+		"compose.override.yml": "services:\n  job:\n    image: alpine\n    environment: {SECRET: x}\n",
+	})
+	stderr := refuseRun(t, "--runner", "smaug", "--", "true")
+	want := "allmyram run: " + filepath.Join(repo, "compose.override.yml") + " is ignored by git, so allmyram does not read it\n" +
+		`allmyram run: no service "job" in compose.yml; compose.override.yml is ignored by git, so allmyram did not read it; name one with --service, or pass --image to run without services` + "\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 }
 

@@ -39,13 +39,20 @@ Discovery that finds files only above the repo's top level finds none.
   `${VAR:-default}`, and a variable `environment` lists without a value
   stays unset. To give the job a value from the laptop, pass it with
   `--env`.
+- A Compose file that discovery finds (an override or
+  `compose.allmyram.yaml` included) is skipped when git ignores it, and
+  allmyram says so on stderr: it is not in the snapshot, and its values,
+  such as `environment:` written inline, would otherwise leave the laptop
+  with the job. If that leaves no Compose file, or no job service, the
+  error names the skipped files.
 - The project's `.env` fills in interpolation, as in nerdctl, unless git
-  ignores it: an ignored `.env` is not in the snapshot, so allmyram skips
-  it and says so on stderr.
-- An `env_file`, an `include`'s `env_file`, or the `.env` an `include`
-  reads without being named, that git ignores is refused, for the same
-  reason. A tracked file is in the snapshot whatever `.gitignore` says, and
-  is read.
+  ignores it: an ignored `.env` is skipped in the same way.
+- A Compose file named with `--compose-file`, in `COMPOSE_FILE`, by an
+  `include` or by `extends.file`, and an `env_file`, an `include`'s
+  `env_file`, or the `.env` an `include` reads without being named, is
+  refused when git ignores it, for the same reason. A tracked file is in
+  the snapshot whatever `.gitignore` says, and is read, as is an untracked
+  file git doesn't ignore.
 - The selected services' `env_file` contents are read on the laptop; the
   other services' are not read at all, so a missing one breaks nothing.
   The values become part of the job and travel in its request.

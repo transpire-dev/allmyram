@@ -520,14 +520,20 @@ func composeJob(ctx context.Context, opts compose.Options, serviceGiven, imageGi
 		return compose.Result{}, false, nil
 	case errors.As(err, &notFound):
 		files := strings.Join(repoRelative(opts.RepoTop, notFound.Files), ", ")
+		// The service may be in a file skipped as ignored by git; the
+		// warnings above say so too, but the error is what is read.
+		var skipped string
+		if len(notFound.Skipped) > 0 {
+			skipped = "; " + compose.IgnoredNote(repoRelative(opts.RepoTop, notFound.Skipped))
+		}
 		switch {
 		case serviceGiven:
-			return compose.Result{}, false, fmt.Errorf("no service %q in %s", notFound.Service, files)
+			return compose.Result{}, false, fmt.Errorf("no service %q in %s%s", notFound.Service, files, skipped)
 		case imageGiven:
 			fmt.Fprintf(stderr, "allmyram run: found Compose files (%s) but no service named %q; running --image without services\n", files, notFound.Service)
 			return compose.Result{}, false, nil
 		default:
-			return compose.Result{}, false, fmt.Errorf("no service %q in %s; name one with --service, or pass --image to run without services", notFound.Service, files)
+			return compose.Result{}, false, fmt.Errorf("no service %q in %s%s; name one with --service, or pass --image to run without services", notFound.Service, files, skipped)
 		}
 	default:
 		return compose.Result{}, false, err
