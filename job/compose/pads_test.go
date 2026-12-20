@@ -176,7 +176,7 @@ volumes:
 	})
 
 	t.Run("transpire", func(t *testing.T) {
-		top := testdata(t, "transpire")
+		top := testRepo(t, "transpire")
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"just", "check"}})
 		want := []job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", SoftMaxBytes: 10 << 30}}
 		if !reflect.DeepEqual(res.Job.Pads, want) {

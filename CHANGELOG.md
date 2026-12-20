@@ -61,6 +61,14 @@ number means anything else.
   with a warning, and a service or `include` `env_file` (or an `include`'s
   unnamed `.env`) that git ignores is refused: see
   [Compose files](docs/reference/compose.md#which-files).
+- **Compose files that git ignores are no longer read**, so a local
+  override's inline `environment:` values stay on the laptop. A discovered
+  file that git ignores, such as an ignored `compose.override.yml` or
+  `compose.allmyram.yaml`, is skipped with a warning; one named with
+  `--compose-file`, in `COMPOSE_FILE`, by `include` or by `extends.file`
+  is refused. If the job service was only in a skipped file, the error
+  says so. To use such a file, take out any secrets and then track it or
+  stop git ignoring it.
 - **Run records on a runner omit the job's and its services'
   environments**, and a runner rewrites older records without them when it
   starts.

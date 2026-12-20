@@ -27,7 +27,7 @@ func writeFile(t *testing.T, path, content string) {
 // loads the repo's job service.
 func loadCompose(t *testing.T, content string) (Result, error) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := newGitRepo(t)
 	writeFile(t, filepath.Join(dir, "compose.yaml"), content)
 	return load(t, Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
 }
