@@ -290,10 +290,11 @@ Ctrl-C or SIGTERM cancels the run and waits for the runner to confirm; a
 second one stops waiting. A client killed outright leaves the run going, to
 follow again with allmyram attach.
 
---detach exits 0 as soon as the runner has started the job, with the run ID
+--detach exits 0 as soon as the runner has accepted the run, with the run ID
 alone on stdout, and leaves the run going: use it when the command is
-backgrounded or may be killed, as by an agent's harness. Until the run ID is
-printed, Ctrl-C or SIGTERM cancels the run as above. Follow the run with
+backgrounded or may be killed, as by an agent's harness. A run that has
+already failed to start exits 125 instead. Until the run ID is printed,
+Ctrl-C or SIGTERM cancels the run as above. Follow the run with
 allmyram attach (its output, exit status and artifacts), allmyram status and
 allmyram runs; fetch its artifacts with allmyram artifacts.
 

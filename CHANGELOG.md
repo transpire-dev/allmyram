@@ -89,8 +89,8 @@ number means anything else.
 
 ### The client
 
-- **`allmyram run --detach`** exits 0 as soon as the runner has started
-  the job, with the run ID alone on stdout, and leaves the run going. A
+- **`allmyram run --detach`** exits 0 as soon as the runner has accepted
+  the run, with the run ID alone on stdout, and leaves the run going. A
   backgrounded `run` that an agent's harness later sends SIGTERM used to
   cancel a healthy run. Follow a detached run with `attach`, which prints
   its output, fetches its artifacts and exits with its status; `status`

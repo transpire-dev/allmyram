@@ -996,11 +996,35 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return f.cancelRun()
 	}
 	if req.Detach {
-		fmt.Fprintln(stdout, runID)
-		fmt.Fprintf(stderr, "allmyram: run %s goes on without this client; follow it with: %s\n", runID, c.command("attach", "--runner", c.name, runID))
-		return 0
+		return f.detach(ctx)
 	}
 	return f.follow(ctx)
+}
+
+// detach hands a run the runner has accepted over to later commands: it
+// prints the run ID alone on stdout and returns 0. A run that has already
+// failed to start, as a submit retried after a refusal finds it, is
+// concluded instead, as an attached run would be. A run still waiting for
+// its services may yet fail to start; status and attach say so.
+func (f *follower) detach(ctx context.Context) int {
+	follow := f.c.command("attach", "--runner", f.c.name, f.runID)
+	out, err := f.c.call(ctx, "status "+f.runID, nil)
+	if ctx.Err() != nil {
+		return f.cancelRun()
+	}
+	var st finalLine
+	switch {
+	case err != nil:
+		fmt.Fprintf(f.stderr, "allmyram: warning: could not check that run %s started (%v)\n", f.runID, err)
+	case json.Unmarshal(out, &st) == nil && st.Reason == "StartFailed":
+		return f.conclude(ctx, st)
+	}
+	if _, err := fmt.Fprintln(f.stdout, f.runID); err != nil {
+		fmt.Fprintf(f.stderr, "allmyram: could not write run %s's ID (%v); the run goes on: follow it with: %s\n", f.runID, err, follow)
+		return ExitFailed
+	}
+	fmt.Fprintf(f.stderr, "allmyram: run %s goes on without this client; follow it with: %s\n", f.runID, follow)
+	return 0
 }
 
 // recordRefused records in the ledger that the runner refused the submit

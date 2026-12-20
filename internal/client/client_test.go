@@ -1186,8 +1186,8 @@ func TestRunDetachLeavesTheRunGoing(t *testing.T) {
 	if want := "allmyram attach" + g.cfg() + " --runner smaug " + runID; !strings.Contains(stderr.String(), want) {
 		t.Errorf("stderr %q should say how to follow the run: %s", stderr.String(), want)
 	}
-	if n := g.dials.Load(); n != 1 {
-		t.Errorf("dialled %d times, want 1: the submit, and no attach", n)
+	if n := g.dials.Load(); n != 2 {
+		t.Errorf("dialled %d times, want 2: the submit and the check that the run did not fail to start, and no attach", n)
 	}
 
 	var status bytes.Buffer
@@ -1214,6 +1214,55 @@ func TestRunDetachLeavesTheRunGoing(t *testing.T) {
 	runs := ledger.Runs(lines)
 	if len(runs) != 1 || runs[0].State != ledger.StateEnded || runs[0].Key != lines[0].Key {
 		t.Errorf("ledger runs %+v, want the one run, ended", runs)
+	}
+}
+
+// A run that has already failed to start, as the retried submit after a
+// refusal finds it, is no run to detach from: run --detach reports it as an
+// attached run would, with no run ID on stdout.
+func TestRunDetachReportsAStartFailure(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog()
+	g.backend.createErr = fmt.Errorf("boom")
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	if code != ExitFailed || !strings.Contains(stderr.String(), `failed to start on runner "smaug"`) {
+		t.Errorf("exit %d, stderr %q; want 125 and the start failure", code, stderr.String())
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want no run ID", stdout.String())
+	}
+	lines, _ := g.readLedger()
+	if runs := ledger.Runs(lines); len(runs) != 1 || runs[0].State != ledger.StateEnded || runs[0].End.Reason != "StartFailed" {
+		t.Errorf("ledger runs %+v, want the run ended StartFailed", runs)
+	}
+}
+
+// failingWriter fails every write, as a stdout on a full disk.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// A run ID that could not be written is a failure, but the run goes on, and
+// stderr names it so the caller need not submit again.
+func TestRunDetachReportsAnUnwritableRunID(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog()
+	g.running()
+	var stderr lockedBuffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, failingWriter{}, &stderr)
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runner created %d runs, want 1", len(ids))
+	}
+	if want := "allmyram attach" + g.cfg() + " --runner smaug " + ids[0]; code != ExitFailed || !strings.Contains(stderr.String(), "no space left") || !strings.Contains(stderr.String(), want) {
+		t.Errorf("exit %d, stderr %q; want 125, the write error and %s", code, stderr.String(), want)
+	}
+	var status bytes.Buffer
+	if err := g.client(runnerName).Status(context.Background(), ids[0], &status); err != nil || !strings.Contains(status.String(), `"state":"Running"`) {
+		t.Errorf("status %q, %v; want the run still Running", status.String(), err)
 	}
 }
 
