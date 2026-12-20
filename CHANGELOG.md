@@ -121,6 +121,14 @@ number means anything else.
   no longer grows its log without bound. Each line now starts with the date
   and time in UTC to the nanosecond, where it had the local time of day to
   the microsecond.
+- **`allmyram run --detach`** exits 0 as soon as the runner has accepted
+  the run, with the run ID alone on stdout, and leaves the run going. A
+  backgrounded `run` that an agent's harness later sends SIGTERM used to
+  cancel a healthy run. Follow a detached run with `attach`, which prints
+  its output, fetches its artifacts and exits with its status; `status`
+  and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
+  [Detached runs](docs/reference/cli.md#detached-runs).
+
 ### Hoard, the Mac app
 
 - **A native macOS run shows its target, not a blank image and zero
@@ -145,6 +153,7 @@ number means anything else.
   last lines, which can reach the sink after the ending, appear too.
   After a failed read, as on a laptop with no sink, nothing more is read
   until Try again succeeds.
+
 ### The agent skill
 
 - **`allmyram link-skill` installs the `using-allmyram` skill** for coding

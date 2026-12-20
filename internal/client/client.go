@@ -884,11 +884,17 @@ type RunRequest struct {
 	// the flags alone. Only the ledger records them; the runner gets the job.
 	Service      string
 	ComposeFiles []string
+
+	// Detach returns once the runner has answered the submit, with the run
+	// ID alone on stdout, and leaves the run going without following it.
+	Detach bool
 }
 
 // Run snapshots the working tree, sends it to the runner, runs the job and
 // follows its output, returning the exit status for `allmyram run`: the
-// job's own, or one of the Exit constants with the reason on stderr.
+// job's own, or one of the Exit constants with the reason on stderr. A
+// detached run returns 0 once the runner has started it; an interrupt before
+// then still cancels it, since its caller has no run ID to follow or cancel.
 func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		fmt.Fprintf(stderr, "allmyram run: %v\n", err)
@@ -934,6 +940,12 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	// its submit in the ledger.
 	c.record(ledger.Line{Kind: ledger.KindSubmit, Key: key, Submit: c.submitRecord(ctx, req, repo, branch, sha)})
 	f := &follower{c: c, key: key, stdout: stdout, stderr: stderr, offsets: map[string]int64{}}
+	if req.Detach {
+		// A detached run's stdout carries its run ID alone: should an
+		// interrupt before the handoff find the job finished, its output
+		// is left for attach.
+		f.stdout = io.Discard
+	}
 	// The runner starts the run (the image pull included) before it
 	// answers, so an interrupt here must not drop the submit: the run would
 	// go on unseen. The submit is bounded only by a second interrupt, and an
@@ -989,7 +1001,36 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	if ctx.Err() != nil {
 		return f.cancelRun()
 	}
+	if req.Detach {
+		return f.detach(ctx, stdout)
+	}
 	return f.follow(ctx)
+}
+
+// detach hands a run the runner has accepted over to later commands: it
+// prints the run ID alone on stdout and returns 0. A run that has already
+// failed to start, as a submit retried after a refusal finds it, is
+// concluded instead, as an attached run would be. A run still waiting for
+// its services may yet fail to start; status and attach say so.
+func (f *follower) detach(ctx context.Context, stdout io.Writer) int {
+	follow := f.c.command("attach", "--runner", f.c.name, f.runID)
+	out, err := f.c.call(ctx, "status "+f.runID, nil)
+	if ctx.Err() != nil {
+		return f.cancelRun()
+	}
+	var st finalLine
+	switch {
+	case err != nil:
+		fmt.Fprintf(f.stderr, "allmyram: warning: could not check that run %s started (%v)\n", f.runID, err)
+	case json.Unmarshal(out, &st) == nil && st.Reason == "StartFailed":
+		return f.conclude(ctx, st)
+	}
+	if _, err := fmt.Fprintln(stdout, f.runID); err != nil {
+		fmt.Fprintf(f.stderr, "allmyram: could not write run %s's ID (%v); the run goes on: follow it with: %s\n", f.runID, err, follow)
+		return ExitFailed
+	}
+	fmt.Fprintf(f.stderr, "allmyram: run %s goes on without this client; follow it with: %s\n", f.runID, follow)
+	return 0
 }
 
 // recordRefused records in the ledger that the runner refused the submit

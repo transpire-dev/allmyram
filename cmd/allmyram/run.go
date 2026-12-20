@@ -254,10 +254,10 @@ func (s *stringsFlag) Set(v string) error {
 
 // runOptions is a parsed `allmyram run`.
 type runOptions struct {
-	config, runner  string
-	verbose, dryRun bool
-	dir             string // the working directory, where the snapshot and Compose discovery start
-	job             job.Job
+	config, runner          string
+	verbose, dryRun, detach bool
+	dir                     string // the working directory, where the snapshot and Compose discovery start
+	job                     job.Job
 	// service and composeFiles name the Compose service and files the job
 	// came from, the files from the repo's top level; empty when the job
 	// is the flags' alone.
@@ -289,6 +289,14 @@ minutes, or could not confirm a cancel; 130 the run was cancelled.
 Ctrl-C or SIGTERM cancels the run and waits for the runner to confirm; a
 second one stops waiting. A client killed outright leaves the run going, to
 follow again with allmyram attach.
+
+--detach exits 0 as soon as the runner has accepted the run, with the run ID
+alone on stdout, and leaves the run going: use it when the command is
+backgrounded or may be killed, as by an agent's harness. A run that has
+already failed to start exits 125 instead. Until the run ID is printed,
+Ctrl-C or SIGTERM cancels the run as above. Follow the run with
+allmyram attach (its output, exit status and artifacts), allmyram status and
+allmyram runs; fetch its artifacts with allmyram artifacts.
 
 Use --target macos for an offline macOS VM on a configured Mac runner.
 It runs COMMAND directly in the repository root and skips Compose. Only
@@ -338,6 +346,7 @@ flags:
 	noCompose := fs.Bool("no-compose", false, "ignore the repo's Compose files")
 	service := fs.String("service", compose.DefaultService, "the Compose service to run COMMAND in")
 	dryRun := fs.Bool("dry-run", false, "print the job as JSON on stdout instead of running it")
+	detach := fs.Bool("detach", false, "submit the job, print its run ID alone on stdout, and exit 0 while it runs on; follow it with attach, status and runs, and fetch its artifacts with artifacts")
 	artifactsDir := artifactsDirFlag(fs)
 
 	var pads []padFlag
@@ -380,6 +389,14 @@ flags:
 	if *runner == "" && !*dryRun {
 		return usage("--runner is required")
 	}
+	if *detach {
+		switch {
+		case *dryRun:
+			return usage("--detach and --dry-run can't be used together: a dry run starts nothing")
+		case given["artifacts-dir"]:
+			return usage("--detach fetches no artifacts, so --artifacts-dir does not apply; once the run ends, fetch them with: allmyram artifacts --dir DIR RUN (or follow it with allmyram attach --artifacts-dir DIR)")
+		}
+	}
 	if *noCompose {
 		for _, name := range []string{"compose-file", "service"} {
 			if given[name] {
@@ -419,7 +436,7 @@ flags:
 		if err := j.Validate(); err != nil {
 			return usage("%v", err)
 		}
-		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j, artifactsDir: arts}, 0, true
+		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}, 0, true
 	}
 	mem, err := job.ParseBytes(*memory)
 	if err != nil {
@@ -487,7 +504,7 @@ flags:
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, dir: dir, job: j, artifactsDir: arts}
+	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}
 	if fromCompose {
 		opts.service, opts.composeFiles = res.Service, res.Files
 	}
@@ -587,12 +604,12 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return client.ExitFailed
 	}
 	// SIGINT or SIGTERM cancels the run; a second stops waiting for the
-	// runner to confirm.
+	// runner to confirm. A detached run is past their reach once it returns.
 	intr := client.NotifyInterrupts()
 	defer intr.Stop()
 	c.AbortWaitOn(intr.Abort)
 	return c.Run(intr.Cancel, client.RunRequest{
-		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles,
+		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles, Detach: opts.detach,
 	}, stdout, stderr)
 }
 

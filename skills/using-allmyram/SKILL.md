@@ -11,11 +11,11 @@ description: Use when allmyram is installed and a task has slow, heavy or parall
 
 Three judgments decide whether a run helps: **what to send**, **how to split it**, and **how to send it**. The CLI's help covers the flags. This skill covers what the help cannot tell you. Details and a worked example are in [reference.md](reference.md).
 
-Core principle: **a job returns a verdict and a log, and nothing else.** Send work whose result is "passed or failed, and here is why".
+Core principle: **a job returns a verdict, a log, and only the files it puts in `$ALLMYRAM_ARTIFACTS`.** Send work whose result is "passed or failed, and here is why", with reports or screenshots alongside when they help.
 
 ## 1. What to send
 
-A job gets: tracked and untracked-but-not-ignored files, an image, a command, limits. It runs as an unprivileged user with no root, no Docker, no secrets, and the internet only through an HTTP proxy. It gives back: output and an exit status. Files it writes are discarded.
+A job gets: tracked and untracked-but-not-ignored files, an image, a command, limits. It runs as an unprivileged user with no root, no Docker, no secrets, and the internet only through an HTTP proxy. It gives back: output, an exit status, and the files it writes into the directory `$ALLMYRAM_ARTIFACTS` names, which land on the laptop in `./allmyram-artifacts/RUN` (section 3). Every other file it writes is discarded.
 
 | Work | Send it? | Why |
 |---|---|---|
@@ -23,13 +23,15 @@ A job gets: tracked and untracked-but-not-ignored files, an image, a command, li
 | Several suites, versions or commits at once | Yes | See section 2 before splitting. |
 | A check that regenerates files and fails on a diff | Yes | `/workspace` is a one-commit git repository, so `git diff --exit-code` works. |
 | Anything under about ten seconds locally | No | A trivial job costs 2 to 4 s before it starts, plus set-up. Run it here. |
-| Formatter, code generator, build whose output you keep | No | Nothing comes back but output. |
+| A report, screenshot, result bundle or binary from a slow job | Yes | Write it into `$ALLMYRAM_ARTIFACTS`; it comes back to `./allmyram-artifacts/RUN`. Over 1 GiB, nothing is kept. |
+| Formatter or code generator meant to change your tree | No | Artifacts land beside the tree, not in it; you would copy them back. Run it here. |
 | Needs credentials, a private registry or ignored files (`.env`) | No | Compose `secrets` are refused and there is no safe way to hand a job a credential; untracked ignored files are not in the snapshot. |
 | Needs Docker, root, `apt-get`, real cgroups | No | Refused or impossible in the sandbox. |
 | Interactive: a debugger, a shell, stdin | No | No stdin and no attach-to-shell. |
 | Needs git history, tags or another branch | No | The job has one commit and no remotes. |
 | GPU | Ask the owner | `--gpu` is beta and most runners refuse it. |
 | A dev server or database you reach from the laptop | No | Not built. |
+| macOS-only work (`xcodebuild`, a macOS test) | Yes, on a Mac with native jobs | `--target macos`: see "macOS jobs" in section 3. |
 
 Side effects outside the sandbox (deploys, pushes, writes to a real database) are a question for the user, wherever they would run.
 
@@ -55,7 +57,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
 
 - **Bisect:** older commits lack your job files. Copy `compose.allmyram.yaml` and the job scripts into each worktree untracked; untracked files that are not ignored are sent. If a commit's own Compose file lacks a service yours builds on, or is missing, use a job file that defines every service itself and pass it with `--compose-file`. Have the job script exit with distinct codes for "set-up or build failed" and "the test failed" (codes of your own, below 120), so only the test's result becomes good or bad. Skip a commit that will not build, and stop on 123 to 126, 130 and 137: those say nothing about the commit. Several commits per round, one job each, beats one at a time.
 
-- Runs do not coordinate. A runner takes every job it is sent, so you can overload one. Two or three heavy jobs on one runner is plenty; spread the rest or wait.
+- Runs do not coordinate. A runner takes every job it is sent (a Mac is the exception: see "macOS jobs" below), so you can overload one. Two or three heavy jobs on one runner is plenty; spread the rest or wait.
 - Caches are per runner. Keep sending the same work to the same runner.
 - Each `run` is a new run. Repeating the command starts another one; it does not resume.
 - Tests that pass alone can fail under load (fixed sleeps, tight timeouts). That is a finding about the test, to report, not to tune away.
@@ -70,7 +72,7 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
    allmyram info --config ~/.config/allmyram/client.json
    ```
 
-   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use. Every command takes the flag (`run`, `status`, `attach`, `cancel`, `runs`, `hoard`, `watch`, `serve`): pass it each time. `runs` lists the runs this laptop sent, `hoard` shows each runner's state and the sink's, `watch` prints the hoard's changes as JSON lines, and `serve` answers the same over HTTP for the Mac app.
+   That default config is often not the one in use. If `info` lists no runners, ask the user which config they use. Every command takes the flag (`run`, `status`, `attach`, `cancel`, `artifacts`, `runs`, `hoard`, `watch`, `serve`): pass it each time. `runs` lists the runs this laptop sent, `hoard` shows each runner's state and the sink's, `watch` prints the hoard's changes as JSON lines, and `serve` answers the same over HTTP for the Mac app.
 
    **`--runner NAME` is required; nothing picks one for you.** `allmyram hoard --config PATH` shows what to choose from:
 
@@ -86,12 +88,20 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
    allmyram run --config PATH --runner NAME --no-compose --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 1m -- uname -m
    ```
 
-   It takes a few seconds and prints the architecture. It cannot show the machine's size: inside a job, `nproc` and `free` report the job's own limits. A runner that is asleep or off fails after about 20 seconds with exit 125 and `the tunnel could not reach the member` or `could not reach runner`, and nothing was submitted. A Mac runner refuses pads and GPU, runs arm64 images, and by default has a small VM, so it suits small jobs without caches.
+   It takes a few seconds and prints the architecture. It cannot show the machine's size: inside a job, `nproc` and `free` report the job's own limits. A runner that is asleep or off fails after about 20 seconds with exit 125 and `the tunnel could not reach the member` or `could not reach runner`, and nothing was submitted. A Mac runner refuses pads and GPU, runs arm64 images, and by default has a small VM, so it suits small jobs without caches. A Mac installed with `--macos-only` runs no Linux jobs: the probe exits 125 at once with `this runner accepts only native macOS jobs`. That answer is itself the probe's result; to check such a runner further, send a macOS job (below), which boots a VM. A runner without native jobs answers `--target macos` with exit 125 and `native macOS jobs are not enabled on this runner`.
 2. Put the job in `compose.allmyram.yaml` as a service named `job`, beside the project's Compose file, with the services it needs under `depends_on`. Services share the job's localhost: reach them by service name or `localhost`.
 3. `allmyram run --dry-run -- COMMAND` (no `--runner` needed) prints the job as JSON without sending it, and reports every Compose field allmyram refuses. Check the image, the command, that each service you need is listed, and that each pad is there. Fix refusals in `compose.allmyram.yaml` (reference.md), not in the project's own Compose file.
 4. Point **every directory a tool writes** at a pad: each tool's home, its download cache, the virtualenv, the build output. One missed directory re-downloads on every run. See the table in reference.md.
 5. Keep secrets out by hand. `${VAR}` and bare `environment:` entries never read your shell's environment, and a `.env` or `env_file` that git ignores is skipped or refused. But a tracked `.env` or `env_file` is read and sent with the job, and a tracked file is in the snapshot whatever `.gitignore` says, so do not track credentials. `--env K=V` sends exactly what you give it.
 6. Leave the proxy variables alone. Never unset `NO_PROXY` in a job; use `localhost` or `127.0.0.1`, not `[::1]`.
+
+### macOS jobs
+
+`allmyram run --runner NAME --target macos --time-limit 30m -- COMMAND` runs COMMAND at the root of the snapshot in a fresh, offline macOS VM (4 virtual CPUs, 6 GiB) on a Mac whose runner has native jobs. Compose is skipped, and only `--time-limit` applies: `--image`, `--memory`, `--cpus`, `--env`, `--pad` and the other container flags are refused. The VM has no network and no environment of yours, so the base image must hold every tool. The time limit starts once the VM is ready. There is no queue: a native job fails to start (exit 125) while Linux jobs run on that Mac or another native job holds it, and while a native job holds the Mac, Linux jobs sent there fail to start too. Send one kind of work at a time to a Mac. `$ALLMYRAM_ARTIFACTS` works as in a container job, so an `.xcresult` bundle can come back. Probe one with:
+
+```sh
+allmyram run --config PATH --runner NAME --target macos --time-limit 5m -- uname -m
+```
 
 ### Limits
 
@@ -118,12 +128,22 @@ Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Mem
 | 124 | The job hit its time limit | Find the hang; bound steps inside the job |
 | 125 | allmyram failed, the job was refused, or it never started | Read stderr. If it names a run, `status` (below) gives `reason` and `detail` |
 | 126 | Runner restarted, was unreachable for 10 minutes, or could not confirm a cancel | With a run ID, `status` first: still running, `attach`; finished, take its result; `RunnerRestarted`, rerun. With no run ID, the job may have started: tell the user before sending it again |
-| 130 | Cancelled | |
+| 130 | Cancelled: Ctrl-C or SIGTERM to `run` or `attach`, or `allmyram cancel` | If you did not mean to, see "Long runs" below |
 | 137 | The job was killed for exceeding `--memory` (`status` says `OOMKilled`) | Raise `--memory` from the usage line |
 
 A job that itself exits with one of these numbers looks the same; `status` tells them apart by `reason`.
 
-**Long runs.** Run `allmyram run` as a background command and send its output to a file on the laptop (`> check.log 2>&1`) so you keep a copy; the usage line is on stderr. `allmyram runs --config PATH` lists every job this laptop sent, newest first, with its run ID, runner, state, how long it took and its peak memory, so it gives you a running job's ID and tells you how an earlier one ended (`--since 3h`, `--repo`, `--runner`, `--state` narrow it; `--json` for a program). A row with no run ID and `no reply` is a submit whose answer was lost: it may be running, so tell the user before sending it again. With the ID, `allmyram status --config PATH --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --config PATH --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
+**Files back.** Anything the job (its own container, not its services) writes into `$ALLMYRAM_ARTIFACTS` is fetched when `run` or `attach` sees the run end, into `./allmyram-artifacts/RUN` (`--artifacts-dir DIR` for `DIR/RUN`), and stderr says where. Links and special files are left out. If the fetch failed or nothing fetched them, `allmyram artifacts --config PATH RUN` (`--dir DIR`) does it later, while the runner still has them. Only this laptop can fetch them; the runner keeps them for 24 times the run's duration (an hour to a week), or less if its disk runs low; over 1 GiB nothing is kept. Each `run` leaves out of its snapshot only the artifacts directory it was itself given (`./allmyram-artifacts` unless `--artifacts-dir` says otherwise), and a directory allmyram creates for artifacts is git-ignored. Fetched files ride along with the next job unless that run's artifacts directory holds them or git ignores them: an untracked file `git status` lists is sent, and so is anything you commit.
+
+**Long runs.** Ctrl-C or SIGTERM to `run` or `attach` cancels the run, so do not leave either running in the background where your harness may kill it on a timeout or at cleanup. With a client whose `allmyram run -h` lists `--detach` (newer than v0.1.4), submit with it instead; with an older one, run `run` in the foreground with a time limit your harness allows. `--detach` prints the run ID alone on stdout and exits 0 as soon as the runner has accepted the run, and the run goes on whatever happens to your shell. A job still waiting for its services can yet fail to start, so take the verdict from `attach`, never from `--detach`'s 0.
+
+```sh
+id=$(allmyram run --config PATH --runner NAME --detach [the run's other flags] -- COMMAND)
+[ -n "$id" ] && allmyram status --config PATH --runner NAME "$id"   # poll until state is Exited or Stopped
+[ -n "$id" ] && allmyram attach --config PATH --runner NAME "$id" > check.log 2>&1   # then collect
+```
+
+Go on only with a non-empty ID. If `--detach` exits non-zero, read stderr, then check `allmyram runs` before sending the job again: a `no reply` row may be running, so ask the user first, and a `started` row for the job is a run you can follow by its ID. A run can go from `WaitingForServices` straight to `Stopped` if a service never becomes healthy. `attach` on an ended run replays the output the runner kept (it says so if it deleted it to free disk), prints the usage line, fetches the artifacts (first waiting for the runner to finish archiving them, so give it time when they are large), records the end in `runs`, and exits with the job's status, so it gives you everything an attached `run` would have. If its fetch fails, `allmyram artifacts` retries it. `--detach` refuses `--artifacts-dir` (give it to `attach`) and `--dry-run`. `allmyram runs --config PATH` lists every job this laptop sent, newest first, with its run ID, runner, state, how long it took and its peak memory, so it gives you a running job's ID and tells you how an earlier one ended (`--since 3h`, `--repo`, `--runner`, `--state` narrow it; `--json` for a program). A row with no run ID and `no reply` is a submit whose answer was lost: it may be running, so tell the user before sending it again. With the ID, `allmyram status --config PATH --runner NAME RUN` (flags before the ID) shows state and usage so far, and `allmyram attach --config PATH --runner NAME RUN` replays the output from the start if the client died. A job outlives its client. Ctrl-C cancels the run, and a cancelled run saves no pads.
 
 A failure before the job's command starts (exit 125) is almost always one of: a Compose field allmyram refuses, a service that never became healthy, an image that cannot be pulled without credentials, or a runner that is asleep.
 
@@ -139,7 +159,7 @@ Check in this order, and change one thing at a time:
 
 ## Not built: do not plan around these
 
-Automatic runner choice, labels or job kinds, returning files, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
+Automatic runner choice, labels or job kinds, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
 
 ## Common mistakes
 
@@ -147,7 +167,9 @@ Automatic runner choice, labels or job kinds, returning files, secrets, building
 |---|---|---|
 | One job per recipe or per language | Set-up and cold caches multiplied; slower than one job | One job, steps in parallel inside |
 | Offloading a 2-second test | Slower than local | Keep it here |
-| Sending work whose product is a file | The file is discarded | Run it locally |
+| Writing a report or product anywhere but `$ALLMYRAM_ARTIFACTS` | Discarded with the sandbox | Write it into `$ALLMYRAM_ARTIFACTS` |
+| Backgrounding `allmyram run` or `attach` under a harness that may kill it | The kill cancels the run | `run --detach`, then `status` and `attach` |
+| Probing a `--macos-only` runner with a Linux job | Exit 125, `accepts only native macOS jobs` | `--target macos` |
 | Guessing `--memory` | Killed (137), or far too much held | Size from the last usage line |
 | Only the main cache in a pad | Gigabytes re-downloaded into memory each run | Every tool home, cache, venv, build dir |
 | Virtualenv or build output in `/workspace` | Rebuilt every run | Put it in a pad |

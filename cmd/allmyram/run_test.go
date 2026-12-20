@@ -1173,6 +1173,34 @@ func TestRunTargetMacOS(t *testing.T) {
 	}
 }
 
+func TestParseRunFlagsDetach(t *testing.T) {
+	repoWith(t, nil)
+	var stderr bytes.Buffer
+	for _, args := range [][]string{
+		{"--runner", "alpha", "--image", "alpine", "--detach", "true"},
+		{"--runner", "mini", "--target", "macos", "--detach", "true"},
+	} {
+		opts, _, ok := parseRunFlags(args, &stderr)
+		if !ok || !opts.detach {
+			t.Errorf("%v: ok=%v detach=%v, stderr %q; want a detached run", args, ok, opts.detach, stderr.String())
+		}
+	}
+	if opts, _, ok := parseRunFlags([]string{"--runner", "alpha", "--image", "alpine", "true"}, &stderr); !ok || opts.detach {
+		t.Errorf("default: ok=%v detach=%v; want an attached run", ok, opts.detach)
+	}
+	// A detached run fetches no artifacts, and a dry run starts nothing.
+	for flag, later := range map[string]string{
+		"--artifacts-dir=out": "allmyram artifacts --dir",
+		"--dry-run":           "--dry-run",
+	} {
+		errs := refuseRun(t, "--runner", "alpha", "--image", "alpine", "--detach", flag, "true")
+		name, _, _ := strings.Cut(flag, "=")
+		if !strings.Contains(errs, "--detach") || !strings.Contains(errs, name) || !strings.Contains(errs, later) {
+			t.Errorf("%s: stderr %q; want it to name --detach, %s and %q", flag, errs, name, later)
+		}
+	}
+}
+
 func TestParseRunFlagsArtifactsDir(t *testing.T) {
 	repo := repoWith(t, nil)
 	base := []string{"--runner", "alpha", "--image", "alpine"}

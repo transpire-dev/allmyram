@@ -163,6 +163,7 @@ files are found and what each field does.
 | `--no-compose` | | ignore the repo's Compose files; not with `--compose-file` or `--service` |
 | `--service NAME` | `job` | the Compose service to run COMMAND in |
 | `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner |
+| `--detach` | | exit 0 once the runner has accepted the run, with the run ID alone on stdout, and leave the run going (see [Detached runs](#detached-runs)); not with `--dry-run` or `--artifacts-dir` |
 | `--artifacts-dir DIR` | `./allmyram-artifacts` | where the job's artifacts are fetched to when it ends, as `DIR/RUN`; a relative DIR is from the current directory. The snapshot leaves DIR out, so it may not be the repo's top level or hold it |
 
 COMMAND runs through the job's entrypoint, as `nerdctl run` does:
@@ -173,6 +174,44 @@ runs COMMAND with no entrypoint at all.
 `--cpus`, `--memory`, `--pids`, `--time-limit` and `--gpu` cover every
 container of the job together. The runner and the warden check the limits
 too, whatever the client sent, and refuse a job outside them.
+
+### Detached runs
+
+With `--detach`, `run` sends the snapshot, submits the job, records the
+submit and the run ID in the ledger, asks the runner whether the run failed
+to start, prints the run ID alone on stdout and exits 0. The runner normally
+answers the submit once it has created the run's sandbox (a submit retried
+after a lost reply may find the run still starting), so the job's command
+may still be waiting for its services, and may yet fail to start; `status`
+and `attach` then say so. The runner needs
+nothing more from the client. Before the run ID is printed, Ctrl-C or
+SIGTERM cancels the run and exits as an interrupted attached `run` does
+(see [Exit codes](#exit-codes)); after it,
+a signal to the client reaches no run. stdout never carries anything but
+the run ID, even when such a cancel finds the job already finished: its
+output is left for `attach`. Besides the warnings any `run` prints, stderr
+gets this line:
+
+```
+allmyram: run RUN goes on without this client; follow it with: allmyram attach --runner NAME RUN
+```
+
+A refused or failed submit exits as `run` does (see [Exit codes](#exit-codes)),
+and so does a run that has already failed to start, with 125 and nothing on
+stdout. If the run ID cannot be written to stdout, `run` exits 125 and
+names the run, which goes on, on stderr.
+What an attached `run` does after the submit is left to later commands:
+
+| Attached `run` | After `--detach` |
+|---|---|
+| prints the job's output | `attach` prints it from the start |
+| exits with the job's exit status | `attach` exits with it; `status` shows it in `exit_code` |
+| fetches the artifacts | `attach` (with its `--artifacts-dir`) or `artifacts` (with `--dir`) |
+| records how the run ended in the ledger | `attach` records it; with a sink, `runs` and Hoard record the sink's ending |
+| prints usage and pad warnings | `attach` prints them |
+
+`status` shows how a run ended but records nothing in the ledger. Without
+a sink, a detached run that is never attached stays `started` in `runs`.
 
 A job takes at most 8 pads. Pad options:
 
@@ -281,7 +320,8 @@ have it, and a command that scans or packages `/workspace` sees `.git`.
 
 ## Exit codes
 
-`run` and `attach` exit with the job's exit status, except:
+`run` and `attach` exit with the job's exit status, except (`run --detach`
+exits 0 once the runner has accepted the run):
 
 | Code | Meaning |
 |---|---|
