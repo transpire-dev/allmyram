@@ -5,6 +5,7 @@ package job
 
 import (
 	"encoding/json"
+	"math"
 	"reflect"
 	"regexp"
 	"strings"
@@ -62,6 +63,39 @@ func TestValidateRejects(t *testing.T) {
 		mutate(&j)
 		if j.Validate() == nil {
 			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestValidateLimitBounds(t *testing.T) {
+	base := Job{Image: "docker.io/library/alpine:3.20", Command: []string{"true"},
+		Limits: Limits{MemoryBytes: 256 << 20, CPUMillis: 1000, Pids: 512}}
+	for name, c := range map[string]struct {
+		set     func(*Limits)
+		wantErr string // "" accepts
+	}{
+		"memory at max":   {func(l *Limits) { l.MemoryBytes = MaxMemoryBytes }, ""},
+		"memory over max": {func(l *Limits) { l.MemoryBytes = MaxMemoryBytes + 1 }, "memory limit 1125899906842625 bytes is above the maximum of 1125899906842624 (1 PiB)"},
+		"cpu at max":      {func(l *Limits) { l.CPUMillis = MaxCPUMillis }, ""},
+		"cpu over max":    {func(l *Limits) { l.CPUMillis = MaxCPUMillis + 1 }, "cpu limit 100000001 millicores is above the maximum of 100000000 (100000 CPUs)"},
+		// The report's input: millicores whose microseconds overflow int64.
+		"cpu overflowing micros": {func(l *Limits) { l.CPUMillis = math.MaxInt64/1000 + 1 }, "cpu limit 9223372036854776 millicores is above the maximum"},
+		"pids at max":            {func(l *Limits) { l.Pids = MaxPids }, ""},
+		"pids over max":          {func(l *Limits) { l.Pids = MaxPids + 1 }, "pids limit 4194305 is above the maximum of 4194304"},
+	} {
+		j := base
+		c.set(&j.Limits)
+		err := j.Validate()
+		switch {
+		case c.wantErr == "" && err != nil:
+			t.Errorf("%s: rejected: %v", name, err)
+		case c.wantErr != "" && err == nil:
+			t.Errorf("%s: accepted", name)
+		case c.wantErr != "" && !strings.Contains(err.Error(), c.wantErr):
+			t.Errorf("%s: err = %v, want it to contain %q", name, err, c.wantErr)
+		}
+		if lerr := j.Limits.Validate(); (lerr == nil) != (c.wantErr == "") {
+			t.Errorf("%s: Limits.Validate() = %v, Job.Validate() = %v; want them to agree", name, lerr, err)
 		}
 	}
 }
