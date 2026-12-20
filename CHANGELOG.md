@@ -11,6 +11,12 @@ number means anything else.
 
 ### Security
 
+- **A job's limits have upper bounds**: memory at most 1 PiB, CPU at most
+  100000 CPUs and pids at most 4194304. The client, the runner and the
+  warden each refuse a job outside them. A job asking for more pids than
+  the kernel's maximum used to run with no pids limit at all, because
+  systemd left `pids.max` at `max`; and a CPU limit large enough
+  overflowed when converted for systemd.
 - **The egress proxy refuses the networks of the machine it runs on**,
   even where their addresses are globally routable. On a network with an
   ISP's IPv6 prefix, the host, its router and every machine on the LAN

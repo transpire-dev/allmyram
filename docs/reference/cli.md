@@ -147,9 +147,9 @@ files are found and what each field does.
 | `--target macos` | Linux container | run an offline command in a fresh [macOS guest](mac-runner.md#native-macos-jobs) on an opted-in Mac, ignoring Compose. Accepts a time limit but no container flags |
 | `--image` | the Compose job service's | container image to run COMMAND in; required for Linux without a Compose job service |
 | `--runner` | required unless `--dry-run` | the runner, by its name in `client.json` |
-| `--cpus` | `4` | CPU limit in CPUs; fractions allowed |
-| `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024) |
-| `--pids` | `4096` | limit on the job's processes and threads |
+| `--cpus` | `4` | CPU limit in CPUs; fractions allowed, from 0.01 to 100000 |
+| `--memory` | `4G` | memory limit: bytes, or a number with K, M, G or T (powers of 1024); at most 1 PiB |
+| `--pids` | `4096` | limit on the job's processes and threads; at most 4194304, the Linux kernel's own maximum |
 | `--time-limit` | the runner's, normally `2h` | stop the job after this long |
 | `--workdir` | the job service's `working_dir`, else the repo's top level | directory to run COMMAND in, relative to the top level |
 | `--entrypoint EXE` | the job service's `entrypoint`, else the image's | the executable to run COMMAND through, as `nerdctl run --entrypoint`; `""` runs COMMAND directly |
@@ -169,7 +169,8 @@ sets one (none when it is `[]` or `""`), and otherwise the image's.
 `--entrypoint EXE` runs COMMAND as EXE's arguments, and `--entrypoint ""`
 runs COMMAND with no entrypoint at all.
 `--cpus`, `--memory`, `--pids`, `--time-limit` and `--gpu` cover every
-container of the job together.
+container of the job together. The runner and the warden check the limits
+too, whatever the client sent, and refuse a job outside them.
 
 A job takes at most 8 pads. Pad options:
 
