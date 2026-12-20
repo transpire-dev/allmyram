@@ -73,9 +73,10 @@ const microsPerMilli = 1000
 // Properties are the slice's unit properties: the job's limits, plus a
 // description. CPUWeight 0 is systemd's "idle" weight, which writes
 // cpu.idle = 1. The kernel treats an idle cgroup as low priority relative to
-// its peers only, and a job slice's peers are the other job slices, so this
-// does not make jobs yield to the host's own processes: those compete with
-// allmyram.slice, which has the default weight. Limits outside
+// its peers only, and a job slice's peers are the other job slices. Jobs
+// yield to the host's own processes through allmyram.slice, which a runner
+// host's install makes idle too (deploy/linux/allmyram-slice-yield.conf).
+// Limits outside
 // job's bounds are refused, so no conversion below can overflow.
 func Properties(runID string, l job.Limits) ([]dbus.Property, error) {
 	if err := l.Validate(); err != nil {

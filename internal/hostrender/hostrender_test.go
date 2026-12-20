@@ -155,6 +155,7 @@ func TestRunnerMatchesGolden(t *testing.T) {
 		"/etc/systemd/system/allmyram-runner.service",
 		"/etc/systemd/system/allmyram-warden.service",
 		"/etc/systemd/system/allmyram.slice",
+		"/etc/systemd/system/allmyram.slice.d/50-yield-to-host.conf",
 		"/etc/tmpfiles.d/allmyram-cni.conf",
 	}
 	if got := paths(files); !equalStrings(got, want) {

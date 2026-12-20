@@ -451,10 +451,10 @@ stateDiagram-v2
 admit against the memory that's free now; when you need the machine back, the
 newest jobs are preempted and reported as such. Memory admission and
 preemption aren't built yet: today a runner takes every job it's sent, each
-within its own limits. Idle priority isn't in effect yet either: each Linux
-job's slice, on a Linux host or in a Mac's Lima VM, gets `cpu.idle`, which
-the kernel applies only against the slice's peers, the other jobs, so on a
-busy Linux host jobs and the owner's processes share the CPU by the default
-weights. Nothing lowers jobs' disk I/O either, and on a Mac nothing lowers
-the VM's priority. A restarted runner stops any sandbox it has no record of, so nothing runs on
+within its own limits. On a Linux host, `allmyram.slice`, which holds every
+job, the warden and containerd, has `cpu.idle` and the lowest `io.weight`, so
+the owner's processes win the CPU, and the disk where the host uses the BFQ
+scheduler or `io.cost`. Each job's slice has `cpu.idle` too, which ranks it
+against the other jobs only. On a Mac nothing lowers the VM's priority.
+A restarted runner stops any sandbox it has no record of, so nothing runs on
 without supervision.

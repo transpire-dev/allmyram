@@ -13,6 +13,9 @@ down, eats their memory or reaches their network breaks that deal, and no
 amount of throughput makes up for it.
 
 - Jobs run at idle priority, so the owner's own work always wins the CPU.
+  On a Linux runner the same goes for the disk where the kernel can rank
+  disk I/O, which needs the BFQ scheduler or `io.cost`; install says when
+  a host has neither.
 - A runner admits a job only when the memory free right now covers the job,
   its sandbox overhead and a reserve for the owner. Under memory pressure it
   stops admitting, then preempts the newest jobs.

@@ -27,6 +27,10 @@ import (
 // warden.json names.
 const ContainerdSocket = "/run/allmyram/containerd/containerd.sock"
 
+// SliceYieldDropIn makes a runner host's allmyram.slice, and so every job,
+// yield the CPU and the disk to the host's own processes.
+const SliceYieldDropIn = "/etc/systemd/system/allmyram.slice.d/50-yield-to-host.conf"
+
 // DefaultDataDir is where job data lives unless an install names another
 // place; it is also where allmyram keeps everything that is not job data.
 const DefaultDataDir = "/var/lib/allmyram"
@@ -181,6 +185,7 @@ func Runner(v RunnerValues) ([]File, error) {
 		{"/etc/polkit-1/rules.d/50-allmyram.rules", "50-allmyram.rules", 0o644, ""},
 		{"/etc/tmpfiles.d/allmyram-cni.conf", "allmyram-cni.conf", 0o644, ""},
 		{units + "allmyram.slice", "allmyram.slice", 0o644, ""},
+		{SliceYieldDropIn, "allmyram-slice-yield.conf", 0o644, ""},
 		{units + "allmyram-jobs.slice", "allmyram-jobs.slice", 0o644, ""},
 		{units + "allmyram-containerd.service", "allmyram-containerd.service", 0o644, ""},
 		{ContainerdProxyDropIn, "allmyram-containerd-egress-proxy.conf", 0o644, ""},

@@ -39,7 +39,7 @@ var runnerUnitFiles = []string{
 
 // runnerDropIns are the unit drop-ins install may have written for the
 // runner.
-var runnerDropIns = []string{hostrender.ContainerdProxyDropIn, hostrender.WardenDataDirDropIn, hostrender.RunnerDataDirDropIn}
+var runnerDropIns = []string{hostrender.ContainerdProxyDropIn, hostrender.WardenDataDirDropIn, hostrender.RunnerDataDirDropIn, hostrender.SliceYieldDropIn}
 
 // runnerRootFiles are the files outside /etc/allmyram and the unit directory
 // that install wrote for the runner.

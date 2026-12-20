@@ -88,6 +88,17 @@ number means anything else.
 
 ### Runners
 
+- **Jobs on a Linux runner now yield the CPU to the host's own work.**
+  Each job's slice had `cpu.idle`, but the kernel ranks an idle cgroup
+  against its siblings only, the other jobs, so jobs as a group shared the
+  CPU evenly with everything else on the machine. `allmyram.slice` now
+  has `CPUWeight=idle` and `IOWeight=1` itself, from the drop-in
+  `allmyram.slice.d/50-yield-to-host.conf`. The warden and containerd
+  are in that slice and yield with the jobs. The disk weight has an
+  effect only where a disk uses the BFQ scheduler or `io.cost` is on;
+  `allmyram-warden install` prints a note when neither is so. A running
+  host takes the setting when the next unit starts in the slice, which
+  an upgrade's restart of the warden does.
 - **A runner whose disk filled with logs gets going again by itself.**
   Below the [free-space floor](docs/reference/linux-runner.md#the-free-space-floor),
   once deleting unfetched artifacts is not enough, the runner deletes

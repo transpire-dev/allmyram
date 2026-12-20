@@ -163,7 +163,7 @@ func ApplyRunner(p Plan, f Facts, stdout, stderr io.Writer) int {
 	// systemd-tmpfiles reads /etc/tmpfiles.d, which a host may not have made.
 	// The drop-ins go in directories of their own.
 	for _, f := range files {
-		if dir := filepath.Dir(f.Path); f.Path == tmpfilesRule || strings.HasSuffix(dir, ".service.d") {
+		if dir := filepath.Dir(f.Path); f.Path == tmpfilesRule || strings.HasSuffix(dir, ".d") {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
 				return fail(err)
 			}
@@ -295,6 +295,9 @@ then here, pasting the invite when asked:
 	}
 	if others := groupMembers("allmyram-warden"); others != "" {
 		fmt.Fprintf(stderr, "note: group allmyram-warden (containerd's socket, root-equivalent) also has: %s\n", others)
+	}
+	if !ioWeightWorks("/sys") {
+		fmt.Fprintln(stdout, ioWeightNote)
 	}
 	fmt.Fprintf(stdout, "egress self-check: %s\n", selfCheck)
 	if !joined {
