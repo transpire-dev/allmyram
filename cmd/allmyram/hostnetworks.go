@@ -39,7 +39,14 @@ func keepHostNetworks(ctx context.Context, path string, interval time.Duration, 
 		defer close(stopped)
 		t := time.NewTicker(interval)
 		defer t.Stop()
-		failing := false
+		// What the proxy reads now. Each change is logged once, not every
+		// interval.
+		const (
+			listed    = iota // the current list
+			withdrawn        // no list: the proxy refuses every request
+			stale            // an old list neither replaced nor removed
+		)
+		state := listed
 		for {
 			select {
 			case <-ctx.Done():
@@ -50,19 +57,24 @@ func keepHostNetworks(ctx context.Context, path string, interval time.Duration, 
 			if err != nil {
 				// A list that may be out of date must not stay where the proxy
 				// reads it.
+				next := withdrawn
 				if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-					log.Error("list the Mac's networks for the VM's proxy, or remove the old list; the proxy may still use it", "file", path, "err", errors.Join(err, rerr))
-				} else if !failing {
-					log.Error("list the Mac's networks for the VM's proxy; it refuses every request until they are listed", "file", path, "err", err)
+					next, err = stale, errors.Join(err, rerr)
 				}
-				failing = true
+				if next != state {
+					if next == stale {
+						log.Error("list the Mac's networks for the VM's proxy, or remove the old list; the proxy may still use it", "file", path, "err", err)
+					} else {
+						log.Error("list the Mac's networks for the VM's proxy; it refuses every request until they are listed", "file", path, "err", err)
+					}
+				}
+				state = next
 				continue
 			}
-			if failing {
+			if state != listed {
 				log.Info("listed the Mac's networks for the VM's proxy again")
-				failing = false
-			}
-			if changed {
+				state = listed
+			} else if changed {
 				log.Info("listed the Mac's networks for the VM's proxy", "file", path)
 			}
 		}

@@ -132,3 +132,44 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	defer l.mu.Unlock()
 	return l.w.Write(p)
 }
+
+// When the old list can be neither replaced nor removed, the runner says the
+// proxy may still use it, once, not at every interval, and says so again
+// when it lists the networks once more.
+func TestKeepHostNetworksLogsAStaleListOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
+	src := &networksSource{nets: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}
+	var logBuf bytes.Buffer
+	var logMu sync.Mutex
+	log := slog.New(slog.NewTextHandler(&lockedWriter{w: &logBuf, mu: &logMu}, nil))
+	logged := func(s string) int {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return strings.Count(logBuf.String(), s)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stopped, err := keepHostNetworks(ctx, path, time.Millisecond, src.read, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory that is not empty can't be renamed over or removed.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "in-the-way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const staleMsg = "the proxy may still use it"
+	waitUntil(t, "the stale list is logged", func() bool { return logged(staleMsg) > 0 })
+	time.Sleep(50 * time.Millisecond) // dozens of intervals
+	if n := logged(staleMsg); n != 1 {
+		t.Errorf("stale list logged %d times, want once", n)
+	}
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the list is written again", func() bool { return logged("listed the Mac's networks for the VM's proxy again") == 1 })
+	cancel()
+	<-stopped
+}
