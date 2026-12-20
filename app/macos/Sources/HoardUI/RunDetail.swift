@@ -118,9 +118,16 @@ public struct RunDetail: Sendable, Hashable {
             if let o = s.origin { f.append(Field("Origin", o, code: true)) }
             if let b = s.branch { f.append(Field("Branch", b, code: true)) }
             f.append(Field("Commit", s.snapshot, code: true))
-            f.append(Field("Image", s.image, code: true))
-            if let svc = s.service { f.append(Field("Service", svc, code: true)) }
-            f.append(Field("Limits", Self.limits(s)))
+            if s.target == Submit.macOS {
+                // A VM has no image and no container limits: zeros there
+                // mean "none", which the time limit alone describes.
+                f.append(Field("Target", "macOS VM"))
+                if let t = s.timeLimitSeconds { f.append(Field("Limits", Self.timeLimit(t))) }
+            } else {
+                f.append(Field("Image", s.image, code: true))
+                if let svc = s.service { f.append(Field("Service", svc, code: true)) }
+                f.append(Field("Limits", Self.limits(s)))
+            }
             f.append(Field("Client", s.clientVersion))
             groups.append(FieldGroup(title: "Job", fields: f))
         } else if run.elsewhere {
@@ -136,8 +143,10 @@ public struct RunDetail: Sendable, Hashable {
         if cpus.hasSuffix(".") { cpus.removeLast() }
         let cpu = "\(cpus) CPU\(cpus == "1" ? "" : "s")"
         var parts = [Format.bytes(s.limits.memoryBytes), cpu, "\(s.limits.pids) processes"]
-        if let t = s.timeLimitSeconds { parts.append("\(Format.duration(Double(t))) at most") }
+        if let t = s.timeLimitSeconds { parts.append(timeLimit(t)) }
         if s.gpu { parts.append("GPU") }
         return parts.joined(separator: ", ")
     }
+
+    private static func timeLimit(_ seconds: Int64) -> String { "\(Format.duration(Double(seconds))) at most" }
 }

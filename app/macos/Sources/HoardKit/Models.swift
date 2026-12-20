@@ -208,6 +208,12 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct Submit: Codable, Hashable, Sendable {
+    /// `macos` for a command in a macOS VM, which has no image and no
+    /// container limits; nil for a Linux container, and for a run recorded
+    /// before targets were.
+    public var target: String?
+    /// The target of a command in a macOS VM.
+    public static let macOS = "macos"
     public var repoPath: String
     public var repoKey: String
     public var origin: String?

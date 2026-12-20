@@ -209,6 +209,37 @@ func TestSubmitOfLeavesOutEnv(t *testing.T) {
 	}
 }
 
+// A macOS job has no image and no container limits; its target says what
+// it ran in. A Linux job's line has no target, as lines written before
+// targets existed do not.
+func TestSubmitOfRecordsTheTarget(t *testing.T) {
+	mac := SubmitOf(job.Job{Target: job.TargetMacOS, Command: []string{"xcodebuild"}, TimeLimit: time.Minute})
+	if mac.Target != job.TargetMacOS {
+		t.Errorf("target %q, want %q", mac.Target, job.TargetMacOS)
+	}
+	b, err := json.Marshal(mac)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"target":"macos"`) {
+		t.Errorf("line lacks the target: %s", b)
+	}
+	linux, err := json.Marshal(SubmitOf(job.Job{Image: "busybox", Command: []string{"true"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(linux), "target") {
+		t.Errorf("a Linux job's line has a target: %s", linux)
+	}
+	var old Submit
+	if err := json.Unmarshal([]byte(`{"repo_path":"/r","repo_key":"k","snapshot":"s","image":"busybox","command":["true"],"limits":{"memory_bytes":1,"cpu_millis":1000,"pids":1},"client_version":"v0.1.0"}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.Target != "" || old.Image != "busybox" {
+		t.Errorf("an older line reads as target %q image %q", old.Target, old.Image)
+	}
+}
+
 func TestAppendCapsALongCommand(t *testing.T) {
 	l, dir := openLedger(t)
 	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)

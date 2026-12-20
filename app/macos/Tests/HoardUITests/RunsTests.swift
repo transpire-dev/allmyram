@@ -304,6 +304,35 @@ import Testing
         #expect(d.groups[1].fields.last?.value == "the sink")
     }
 
+    /// A macOS VM has no image and no container limits: the job says what
+    /// it ran in, and its time limit alone.
+    @Test func detailsOfAMacOSRun() {
+        func job(_ timeLimit: String) -> [String: String] {
+            let d = RunDetail(run(#"""
+            {"run_id":"r-1","runner":"macbook","state":"ended","submit":{"target":"macos","repo_path":"/src/example",
+             "repo_key":"rk","snapshot":"9fceb02","image":"","command":["swift","test"],
+             "limits":{"memory_bytes":0,"cpu_millis":0,"pids":0}\#(timeLimit),"client_version":"v0.1.0"}}
+            """#), clock)
+            return Dictionary(uniqueKeysWithValues: (d.groups.last?.fields ?? []).map { ($0.label, $0.value) })
+        }
+        let timed = job(#","time_limit_seconds":900"#)
+        #expect(timed["Target"] == "macOS VM")
+        #expect(timed["Image"] == nil)
+        #expect(timed["Limits"] == "15m at most")
+        let untimed = job("")
+        #expect(untimed["Target"] == "macOS VM")
+        #expect(untimed["Limits"] == nil)
+        #expect(untimed["Command"] == "swift test")
+    }
+
+    /// A Linux run, and one recorded before targets were, show their image
+    /// and limits and no target.
+    @Test func detailsOfALinuxRunHaveNoTarget() {
+        let job = Dictionary(uniqueKeysWithValues: RunDetail(run(Fixtures.runFailed), clock).groups.last!.fields.map { ($0.label, $0.value) })
+        #expect(job["Target"] == nil)
+        #expect(job["Image"] != nil)
+    }
+
     @Test func detailsOfARunningRunAndOneFromElsewhere() {
         let d = RunDetail(run(Fixtures.runRunningCheck), clock)
         #expect(d.summary == "running on alpha, for 12m so far")

@@ -87,6 +87,14 @@ number means anything else.
   run record, so unrelated unreadable records and long run histories no
   longer block or slow a submit.
 
+### Hoard, the Mac app
+
+- **A native macOS run shows its target, not a blank image and zero
+  limits.** The laptop's ledger records a job's `target`, `allmyram
+  serve` sends it in the run's `submit`, and Hoard's details of a
+  `--target macos` run say "Target: macOS VM" with only its time limit.
+  Runs recorded before this have no target and show as before.
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.

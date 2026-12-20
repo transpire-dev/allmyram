@@ -118,6 +118,15 @@ the sink as `runs` joins it: within 10 seconds the sink is asked whether it
 is running and, when the run has a run ID and the ledger holds no ending
 from the sink for it, how it ended. `sink` says how that went.
 
+A run in a macOS VM (`allmyram run --target macos`) has `"target":"macos"`
+in its `submit`, an empty `image` and zero `limits`: only its time limit
+applies. A Linux run has no `target`, and neither does a run the ledger
+recorded before targets were.
+
+```json
+{"run":{"key":"0c4f9a7e21d3b856","run_id":"r-00000000000000b2","runner":"macbook","state":"ended","submitted":"2026-12-15T14:01:02.000000000Z","started":"2026-12-15T14:01:40.000000000Z","ended":"2026-12-15T14:04:00.000000000Z","submit":{"target":"macos","repo_path":"/src/example","repo_key":"3b18e512dba79e4c8300dd08aeb37f8e728b8dad","snapshot":"9fceb02d0ae598e95dc970b74767f19372d61af8","image":"","command":["swift","test"],"limits":{"memory_bytes":0,"cpu_millis":0,"pids":0},"time_limit_seconds":900,"client_version":"v0.1.0"},"end":{"state":"Exited","reason":"Completed","exit_code":0,"from":"client"},"duration_seconds":140},"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false}}
+```
+
 ### `GET /v1/runs/ID/output`
 
 ```json
