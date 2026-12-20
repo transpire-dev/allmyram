@@ -34,7 +34,7 @@ func testHealth() hoard.Health {
 	return hoard.Health{
 		Time: hoard.Time{Time: hoardNow},
 		Runners: []hoard.RunnerHealth{
-			{Name: "alpha", State: hoard.RunnerUp, LastHeartbeat: &hoard.Time{Time: upBeat}, AgeSeconds: ptr(10.0), HoardableBytes: ptr(int64(44_238_372_864)),
+			{Name: "alpha", State: hoard.RunnerUp, LastHeartbeat: &hoard.Time{Time: upBeat}, AgeSeconds: ptr(10.0), HoardableBytes: ptr(int64(44_238_372_864)), AvailableForJobsBytes: ptr(int64(12 << 30)),
 				ActiveRuns: []hoard.ActiveRun{{RunID: "r-00000000000000a1"}, {RunID: "r-00000000000000a2"}}, HostCert: cert(30 * 24 * time.Hour)},
 			{Name: "bravo", State: hoard.RunnerQuiet, LastHeartbeat: &hoard.Time{Time: quietBeat}, AgeSeconds: ptr(5400.0), ActiveRuns: []hoard.ActiveRun{}, HostCert: cert(29 * 24 * time.Hour)},
 			{Name: "charlie", State: hoard.RunnerQuiet, ActiveRuns: []hoard.ActiveRun{}},
@@ -66,12 +66,12 @@ func hoardLines(t *testing.T, h hoard.Health) (map[string]string, string) {
 
 func TestPrintHoardTable(t *testing.T) {
 	lines, out := hoardLines(t, testHealth())
-	if f := strings.Fields(lines["RUNNER"]); strings.Join(f, " ") != "RUNNER STATE HEARTBEAT HOARDABLE RUNS HOST CERT" {
+	if f := strings.Fields(lines["RUNNER"]); strings.Join(f, " ") != "RUNNER STATE HEARTBEAT HOARDABLE TOTAL RUNS HOST CERT" {
 		t.Errorf("header %q", lines["RUNNER"])
 	}
 	at := func(d time.Duration) string { return hoardNow.Add(d).Format("15:04") }
 	for name, want := range map[string][]string{
-		"alpha":   {" up ", hoardNow.Add(-10 * time.Second).Format("15:04:05"), "41.2 GiB", "2 running", "ends "},
+		"alpha":   {" up ", hoardNow.Add(-10 * time.Second).Format("15:04:05"), "2 running", "ends "},
 		"bravo":   {" quiet ", "asleep or off, last seen " + at(-90*time.Minute) + " ", "ends "},
 		"charlie": {" quiet ", "asleep or off, not seen in 7 days", "not seen yet"},
 		"delta":   {" lost ", "last seen " + at(-20*time.Minute) + " ", "1 unknown since " + at(-20*time.Minute)},
@@ -83,6 +83,10 @@ func TestPrintHoardTable(t *testing.T) {
 				t.Errorf("line %q lacks %q\n%s", lines[name], w, out)
 			}
 		}
+	}
+	// What is left for new jobs, then the total the runner lends.
+	if f := strings.Fields(lines["alpha"]); len(f) < 7 || strings.Join(f[3:7], " ") != "12.0 GiB 41.2 GiB" {
+		t.Errorf("alpha's line %q; want 12.0 GiB hoardable and 41.2 GiB total", lines["alpha"])
 	}
 	if strings.Contains(lines["delta"], "asleep") {
 		t.Errorf("a lost runner is not asleep: %q", lines["delta"])
@@ -109,6 +113,17 @@ func TestPrintHoardProblemsFirst(t *testing.T) {
 	}
 }
 
+// A runner older than available_for_jobs_bytes gives only its total: the
+// HOARDABLE column says nothing rather than show the total as what is left.
+func TestPrintHoardOlderRunner(t *testing.T) {
+	h := testHealth()
+	h.Runners[0].AvailableForJobsBytes = nil
+	lines, _ := hoardLines(t, h)
+	if f := strings.Fields(lines["alpha"]); len(f) < 6 || f[3] != "-" || f[4]+" "+f[5] != "41.2 GiB" {
+		t.Errorf("line %q; want - for hoardable and 41.2 GiB total", lines["alpha"])
+	}
+}
+
 func TestPrintHoardQuietRunnerSeenOnAnotherDay(t *testing.T) {
 	h := testHealth()
 	before := hoardNow.Add(-36 * time.Hour)
@@ -123,14 +138,14 @@ func TestPrintHoardWhenTheSinkDidNotAnswer(t *testing.T) {
 	h := testHealth()
 	for i := range h.Runners {
 		r := &h.Runners[i]
-		r.State, r.LastHeartbeat, r.AgeSeconds, r.HoardableBytes, r.ActiveRuns = "", nil, nil, nil, []hoard.ActiveRun{}
+		r.State, r.LastHeartbeat, r.AgeSeconds, r.HoardableBytes, r.AvailableForJobsBytes, r.ActiveRuns = "", nil, nil, nil, nil, []hoard.ActiveRun{}
 	}
 	h.Sink.SinkStatus = hoard.SinkStatus{Name: "collector", Asked: true, Error: "the sink did not answer within 10s"}
 	lines, out := hoardLines(t, h)
 	for _, name := range []string{"alpha", "bravo", "charlie", "delta"} {
 		f := strings.Fields(lines[name])
-		if len(f) < 5 || f[1] != "unknown" || f[2] != "-" || f[3] != "-" || f[4] != "-" {
-			t.Errorf("line %q; want unknown and - for heartbeat, hoardable and runs", lines[name])
+		if len(f) < 6 || f[1] != "unknown" || f[2] != "-" || f[3] != "-" || f[4] != "-" || f[5] != "-" {
+			t.Errorf("line %q; want unknown and - for heartbeat, hoardable, total and runs", lines[name])
 		}
 	}
 	if !strings.Contains(lines["alpha"], "ends ") || !strings.Contains(lines["charlie"], "not seen yet") {

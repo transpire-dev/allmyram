@@ -377,7 +377,7 @@ func TestHeartbeatReachesSink(t *testing.T) {
 	parts := []string{`"allmyram.runner.uptime"`, `"allmyram.shipper.ram"`, `"allmyram-runner"`, `"smaug"`}
 	host := hostReadable()
 	if host {
-		parts = append(parts, `"allmyram.host.memory.hoardable"`)
+		parts = append(parts, `"allmyram.host.memory.hoardable"`, `"allmyram.host.memory.available_for_jobs"`)
 	}
 	line := s.waitForLine(t, parts...)
 	if !host && strings.Contains(line, "allmyram.host.") {

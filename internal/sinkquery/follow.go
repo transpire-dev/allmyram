@@ -63,12 +63,13 @@ type Heartbeat struct {
 	Received Time   `json:"received"` // the sink's clock when the batch arrived
 	// UptimeSeconds and the host's readings are as in a Runner row; each
 	// reading is null when the heartbeat had no host reading.
-	UptimeSeconds      float64        `json:"uptime_seconds"`
-	HoardableBytes     *int64         `json:"hoardable_bytes"`
-	IdleCores          *float64       `json:"idle_cores"`
-	MemoryPressureSome *float64       `json:"memory_pressure_some"`
-	CPUPressureSome    *float64       `json:"cpu_pressure_some"`
-	ActiveRuns         []HeartbeatRun `json:"active_runs"` // [] when none
+	UptimeSeconds         float64        `json:"uptime_seconds"`
+	HoardableBytes        *int64         `json:"hoardable_bytes"`
+	AvailableForJobsBytes *int64         `json:"available_for_jobs_bytes"`
+	IdleCores             *float64       `json:"idle_cores"`
+	MemoryPressureSome    *float64       `json:"memory_pressure_some"`
+	CPUPressureSome       *float64       `json:"cpu_pressure_some"`
+	ActiveRuns            []HeartbeatRun `json:"active_runs"` // [] when none
 }
 
 // HeartbeatRun is a run a heartbeat lists as running.

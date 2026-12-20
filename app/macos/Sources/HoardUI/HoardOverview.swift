@@ -66,7 +66,7 @@ public struct RunnerRow: Sendable, Hashable, Identifiable {
         }
         lastHeartbeat = r.lastHeartbeat.map { "\(Format.relative($0.date, clock)), at \(Format.clock($0.date, clock))" } ?? "–"
         // Only an up runner's figure is now; a quiet or lost one's is old.
-        hoardable = r.state == .up ? r.hoardableBytes.map(Format.bytes) ?? "–" : "–"
+        hoardable = r.state == .up ? r.availableForJobsBytes.map(Format.bytes) ?? "–" : "–"
         let n = r.activeRuns.count
         if r.state == .up || r.state == nil {
             activeRuns = n == 0 ? "none" : "\(n) running"

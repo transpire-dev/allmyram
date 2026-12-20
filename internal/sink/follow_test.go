@@ -216,10 +216,10 @@ func TestHubSnapshotFirstThenHeartbeat(t *testing.T) {
 	w.heartbeat("alpha", h)
 
 	got := f.heartbeat()
-	hoardable, idle, mem, cpu := int64(40<<30), 3.0, 1.25, 2.5
+	hoardable, available, idle, mem, cpu := int64(40<<30), int64(10<<30), 3.0, 1.25, 2.5
 	want := sinkquery.Heartbeat{
 		Runner: "alpha", Time: sinkquery.Time{Time: at}, Received: sinkquery.Time{Time: received},
-		UptimeSeconds: 3600, HoardableBytes: &hoardable, IdleCores: &idle,
+		UptimeSeconds: 3600, HoardableBytes: &hoardable, AvailableForJobsBytes: &available, IdleCores: &idle,
 		MemoryPressureSome: &mem, CPUPressureSome: &cpu,
 		ActiveRuns: []sinkquery.HeartbeatRun{
 			{RunID: runID(1), MemoryBytes: 512 << 20, CPUSeconds: 90.5},
@@ -278,6 +278,18 @@ func TestHubIgnoresAnOlderHeartbeat(t *testing.T) {
 	}
 }
 
+func TestHubHeartbeatFromAnOlderRunnerHasNullAvailableForJobs(t *testing.T) {
+	w := newHubWorld(t, HubOptions{})
+	f := follow(t, w.hub)
+	f.snapshot()
+	must(t, w.store.Append("alpha", "metrics", olderRunnerHeartbeat(t, "alpha", hb(hubStart, 40<<30))))
+
+	got := f.heartbeat()
+	if got.HoardableBytes == nil || *got.HoardableBytes != 40<<30 || got.AvailableForJobsBytes != nil {
+		t.Errorf("heartbeat = %+v, want 40 GiB hoardable and no available_for_jobs_bytes", got)
+	}
+}
+
 func TestHubHeartbeatWithoutHostHasNullHoardable(t *testing.T) {
 	w := newHubWorld(t, HubOptions{})
 	f := follow(t, w.hub)
@@ -285,7 +297,7 @@ func TestHubHeartbeatWithoutHostHasNullHoardable(t *testing.T) {
 	w.heartbeat("alpha", telemetry.Heartbeat{At: hubStart, Uptime: time.Hour, NoHost: true})
 
 	got := f.heartbeat()
-	if got.HoardableBytes != nil || got.IdleCores != nil || got.MemoryPressureSome != nil || got.CPUPressureSome != nil {
+	if got.HoardableBytes != nil || got.AvailableForJobsBytes != nil || got.IdleCores != nil || got.MemoryPressureSome != nil || got.CPUPressureSome != nil {
 		t.Errorf("heartbeat = %+v, want no host readings", got)
 	}
 	if got.ActiveRuns == nil || len(got.ActiveRuns) != 0 {
@@ -437,7 +449,7 @@ func TestHubMatchesTheQueries(t *testing.T) {
 		hb := snap.Runners[i]
 		got := sinkquery.Runner{
 			Runner: hb.Runner, LastHeartbeat: hb.Time, AgeSeconds: r.AgeSeconds, UptimeSeconds: hb.UptimeSeconds,
-			HoardableBytes: hb.HoardableBytes, IdleCores: hb.IdleCores,
+			HoardableBytes: hb.HoardableBytes, AvailableForJobsBytes: hb.AvailableForJobsBytes, IdleCores: hb.IdleCores,
 			MemoryPressureSome: hb.MemoryPressureSome, CPUPressureSome: hb.CPUPressureSome,
 		}
 		if !reflect.DeepEqual(got, r) {

@@ -51,9 +51,15 @@ type RunnerHealth struct {
 	State RunnerState `json:"state"`
 	// LastHeartbeat and AgeSeconds are null when the sink has no heartbeat
 	// from the runner in the last 7 days, or did not answer.
-	LastHeartbeat  *Time    `json:"last_heartbeat"`
-	AgeSeconds     *float64 `json:"age_seconds"`
-	HoardableBytes *int64   `json:"hoardable_bytes"`
+	LastHeartbeat *Time    `json:"last_heartbeat"`
+	AgeSeconds    *float64 `json:"age_seconds"`
+	// HoardableBytes is the memory the runner lends to jobs in all,
+	// counting what its running jobs hold; AvailableForJobsBytes is what is
+	// left of it for new jobs. Both are null as LastHeartbeat is, or when
+	// the heartbeat could not read the host; AvailableForJobsBytes is also
+	// null from a runner older than it, which judge points out.
+	HoardableBytes        *int64 `json:"hoardable_bytes"`
+	AvailableForJobsBytes *int64 `json:"available_for_jobs_bytes"`
 	// ActiveRuns are the runs in the runner's latest heartbeat that have not
 	// ended. For a runner that is not up they are as of LastHeartbeat:
 	// unknown since then, not running.
@@ -146,6 +152,7 @@ func healthOf(ex owner.Expiries, now time.Time, sink SinkStatus, hostCert Cert, 
 				r.LastHeartbeat = &Time{row.LastHeartbeat.Time}
 				r.AgeSeconds = &row.AgeSeconds
 				r.HoardableBytes = row.HoardableBytes
+				r.AvailableForJobsBytes = row.AvailableForJobsBytes
 			}
 			switch {
 			case ok:

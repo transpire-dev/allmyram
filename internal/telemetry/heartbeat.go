@@ -14,12 +14,15 @@ const gibibyte = 1 << 30
 // HeartbeatSource assembles heartbeats from host readings, the runs in
 // progress and the shipper's state. Next is called by one goroutine.
 type HeartbeatSource struct {
-	Read     func() (hostmetrics.Sample, error)
-	Runs     func() []RunGauge   // nil for none
-	Shipper  func() ShipperStats // nil for an empty shipper
-	Reserve  int64               // the owner's memory reserve, in bytes
-	ARCShare float64             // the share of the ZFS cache counted as hoardable
-	Started  time.Time           // when the runner started
+	Read    func() (hostmetrics.Sample, error)
+	Runs    func() []RunGauge   // nil for none
+	Shipper func() ShipperStats // nil for an empty shipper
+	// Reserved is the sum of the memory limits of the runs in flight (see
+	// hostmetrics.AvailableForJobs); nil for none.
+	Reserved func() int64
+	Reserve  int64     // the owner's memory reserve, in bytes
+	ARCShare float64   // the share of the ZFS cache counted as hoardable
+	Started  time.Time // when the runner started
 
 	// monotonic reads a clock that only moves forward, and on Linux not
 	// while suspended; nil means the process's monotonic clock. Tests set it.
@@ -52,16 +55,21 @@ func (h *HeartbeatSource) Next(now time.Time) (Heartbeat, error) {
 		clock = monotonicNow
 	}
 	mono := clock()
+	var reserved int64
+	if h.Reserved != nil {
+		reserved = h.Reserved()
+	}
 	hb := Heartbeat{
-		At:              now,
-		PrevAt:          h.prevAt,
-		Uptime:          now.Sub(h.Started),
-		MemPressureSome: s.MemPressure.SomeAvg10,
-		MemPressureFull: s.MemPressure.FullAvg10,
-		CPUPressureSome: s.CPUPressure.SomeAvg10,
-		Hoardable:       hostmetrics.Hoardable(s, h.Reserve, h.ARCShare),
-		RunnerMemory:    s.SelfRSS,
-		WardenMemory:    s.WardenMemory,
+		At:               now,
+		PrevAt:           h.prevAt,
+		Uptime:           now.Sub(h.Started),
+		MemPressureSome:  s.MemPressure.SomeAvg10,
+		MemPressureFull:  s.MemPressure.FullAvg10,
+		CPUPressureSome:  s.CPUPressure.SomeAvg10,
+		Hoardable:        hostmetrics.Hoardable(s, h.Reserve, h.ARCShare),
+		AvailableForJobs: hostmetrics.AvailableForJobs(s, h.Reserve, h.ARCShare, reserved),
+		RunnerMemory:     s.SelfRSS,
+		WardenMemory:     s.WardenMemory,
 	}
 	if !h.prevAt.IsZero() {
 		elapsed := mono - h.prevMono

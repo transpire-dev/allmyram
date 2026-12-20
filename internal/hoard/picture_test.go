@@ -36,7 +36,7 @@ func beat(runner string, at time.Time, runs ...sinkquery.HeartbeatRun) sinkquery
 	}
 	return sinkquery.Heartbeat{
 		Runner: runner, Time: sinkquery.Time{Time: at}, Received: sinkquery.Time{Time: at},
-		UptimeSeconds: 3600, HoardableBytes: int64p(8 << 30), ActiveRuns: runs,
+		UptimeSeconds: 3600, HoardableBytes: int64p(8 << 30), AvailableForJobsBytes: int64p(2 << 30), ActiveRuns: runs,
 	}
 }
 
@@ -165,7 +165,7 @@ func TestPictureSnapshotIsHealth(t *testing.T) {
 	}
 
 	// The same as the sink's runners and active queries give it.
-	rows := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: alpha.Time, AgeSeconds: 10, UptimeSeconds: 3600, HoardableBytes: int64p(8 << 30)}}
+	rows := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: alpha.Time, AgeSeconds: 10, UptimeSeconds: 3600, HoardableBytes: int64p(8 << 30), AvailableForJobsBytes: int64p(2 << 30)}}
 	active := []sinkquery.ActiveRun{{Runner: "alpha", RunID: rid(1), Seen: alpha.Time, AgeSeconds: 10, MemoryBytes: 1 << 20, CPUSeconds: 12.5}}
 	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), answer: sinkAnswers(t, rows, active)}
 	want, err := newTestHoard(t, f, testNow).Health(context.Background())
@@ -726,7 +726,7 @@ func factsSinkAnswers(t *testing.T, sinkTime time.Time, hbs []sinkquery.Heartbea
 	var active []sinkquery.ActiveRun
 	for _, hb := range hbs {
 		age := sinkTime.Sub(hb.Time.Time).Seconds()
-		rows = append(rows, sinkquery.Runner{Runner: hb.Runner, LastHeartbeat: hb.Time, AgeSeconds: age, UptimeSeconds: hb.UptimeSeconds, HoardableBytes: hb.HoardableBytes})
+		rows = append(rows, sinkquery.Runner{Runner: hb.Runner, LastHeartbeat: hb.Time, AgeSeconds: age, UptimeSeconds: hb.UptimeSeconds, HoardableBytes: hb.HoardableBytes, AvailableForJobsBytes: hb.AvailableForJobsBytes})
 		for _, a := range hb.ActiveRuns {
 			active = append(active, sinkquery.ActiveRun{Runner: hb.Runner, RunID: a.RunID, Seen: hb.Time, AgeSeconds: age, MemoryBytes: a.MemoryBytes, CPUSeconds: a.CPUSeconds})
 		}

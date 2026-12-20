@@ -32,6 +32,7 @@ import (
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
+	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -73,9 +74,25 @@ func (d *telemetryDir) querier() *Querier {
 
 func runID(n int) string { return fmt.Sprintf("r-%016x", n) }
 
-// hb is a heartbeat at at with a host reading.
+// hb is a heartbeat at at with a host reading: hoardable in all, a quarter
+// of it left for new jobs.
 func hb(at time.Time, hoardable int64) telemetry.Heartbeat {
-	return telemetry.Heartbeat{At: at, Uptime: time.Hour, Hoardable: hoardable, IdleCores: 3}
+	return telemetry.Heartbeat{At: at, Uptime: time.Hour, Hoardable: hoardable, AvailableForJobs: hoardable / 4, IdleCores: 3}
+}
+
+// olderRunnerHeartbeat is h as a runner from before
+// allmyram.host.memory.available_for_jobs sends it.
+func olderRunnerHeartbeat(t *testing.T, runner string, h telemetry.Heartbeat) []byte {
+	t.Helper()
+	var md metricspb.MetricsData
+	must(t, proto.Unmarshal(telemetry.HeartbeatMetrics(telemetry.Resource{Runner: runner}, h), &md))
+	sm := md.ResourceMetrics[0].ScopeMetrics[0]
+	sm.Metrics = slices.DeleteFunc(sm.Metrics, func(m *metricspb.Metric) bool {
+		return m.Name == "allmyram.host.memory.available_for_jobs"
+	})
+	b, err := proto.Marshal(&md)
+	must(t, err)
+	return b
 }
 
 func runEnd(n int, finished time.Time) telemetry.RunEnd {
@@ -124,6 +141,9 @@ func TestQueryRunners(t *testing.T) {
 	if a.HoardableBytes == nil || *a.HoardableBytes != 40<<30 {
 		t.Errorf("alpha hoardable_bytes = %v, want %d", a.HoardableBytes, int64(40<<30))
 	}
+	if a.AvailableForJobsBytes == nil || *a.AvailableForJobsBytes != 10<<30 {
+		t.Errorf("alpha available_for_jobs_bytes = %v, want %d", a.AvailableForJobsBytes, int64(10<<30))
+	}
 	if a.UptimeSeconds != 3600 {
 		t.Errorf("alpha uptime_seconds = %v, want 3600", a.UptimeSeconds)
 	}
@@ -152,8 +172,8 @@ func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 		if !r.LastHeartbeat.Equal(latest) {
 			t.Errorf("%v earlier: last_heartbeat = %v, want %v", earlier, r.LastHeartbeat, latest)
 		}
-		if r.HoardableBytes != nil || r.IdleCores != nil || r.MemoryPressureSome != nil || r.CPUPressureSome != nil {
-			t.Errorf("%v earlier: readings = %v, %v, %v, %v; want all null", earlier, r.HoardableBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome)
+		if r.HoardableBytes != nil || r.AvailableForJobsBytes != nil || r.IdleCores != nil || r.MemoryPressureSome != nil || r.CPUPressureSome != nil {
+			t.Errorf("%v earlier: readings = %v, %v, %v, %v, %v; want all null", earlier, r.HoardableBytes, r.AvailableForJobsBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome)
 		}
 		if r.UptimeSeconds != 3600 {
 			t.Errorf("%v earlier: uptime_seconds = %v, want 3600", earlier, r.UptimeSeconds)
@@ -174,6 +194,25 @@ func TestQueryRunnersWithoutAnyHostReading(t *testing.T) {
 	}
 	if rows[0].UptimeSeconds != 3600 {
 		t.Errorf("uptime_seconds = %v, want 3600", rows[0].UptimeSeconds)
+	}
+}
+
+// A runner from before available_for_jobs gives its hoardable memory and
+// no figure for what is left for new jobs, even when an earlier heartbeat,
+// from a newer build it ran before, gave one.
+func TestQueryRunnersFromAnOlderRunner(t *testing.T) {
+	d := newTelemetryDir(t)
+	at := time.Now().Add(-10 * time.Second)
+	d.heartbeat("alpha", hb(at.Add(-time.Minute), 8<<30))
+	d.clock.t = at
+	must(t, d.Append("alpha", "metrics", olderRunnerHeartbeat(t, "alpha", hb(at, 40<<30))))
+
+	rows := query[sinkquery.Runner](t, d.querier(), sinkquery.Request{Name: sinkquery.Runners})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want one", rows)
+	}
+	if r := rows[0]; r.HoardableBytes == nil || *r.HoardableBytes != 40<<30 || r.AvailableForJobsBytes != nil {
+		t.Errorf("hoardable_bytes %v, available_for_jobs_bytes %v; want 40 GiB and null", r.HoardableBytes, r.AvailableForJobsBytes)
 	}
 }
 

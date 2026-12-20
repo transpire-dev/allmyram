@@ -479,7 +479,7 @@ func (p *picture) health(now time.Time) Health {
 		age := p.age(h)
 		rows = append(rows, sinkquery.Runner{
 			Runner: name, LastHeartbeat: h.hb.Time, AgeSeconds: age, UptimeSeconds: h.hb.UptimeSeconds,
-			HoardableBytes: h.hb.HoardableBytes, IdleCores: h.hb.IdleCores,
+			HoardableBytes: h.hb.HoardableBytes, AvailableForJobsBytes: h.hb.AvailableForJobsBytes, IdleCores: h.hb.IdleCores,
 			MemoryPressureSome: h.hb.MemoryPressureSome, CPUPressureSome: h.hb.CPUPressureSome,
 		})
 		for _, a := range h.hb.ActiveRuns {
