@@ -136,7 +136,7 @@ Adapt it: this is a shape, not a library. It needs bash 4.3 or later for `wait -
 
 ## Pads: what to put in them
 
-A pad is a cache directory the runner keeps between jobs: `--pad NAME:PATH` (this repo) or `--global-pad NAME:PATH` (every repo on that runner), or a Compose volume marked `x-allmyram: {pad: …}`. At most 8 per job. Not at or under `/workspace`, and not at `/tmp` itself.
+A pad is a cache directory the runner keeps between jobs: `--pad NAME:PATH` (this repo) or `--global-pad NAME:PATH` (every repo on that runner), or a Compose volume marked `x-allmyram: {pad: …}`. At most 8 per job. Not at or under `/workspace`, `/proc`, `/sys`, `/dev`, `/.allmyram-probe` or `/.allmyram-artifacts` (where the job sees its artifacts directory), and not at `/` or `/tmp` itself.
 
 For each tool, list **every** directory it writes and point each at a pad.
 
@@ -169,6 +169,7 @@ Rules that cost real time when missed:
 - The snapshot is taken from the git working tree you run `allmyram` in. Another commit means another checkout (a `git worktree`), and that commit must contain the job's files (`compose.allmyram.yaml`, scripts) or you pass `--no-compose --image` and an inline command.
 - Not in the snapshot: anything `.gitignore` excludes. Git LFS files and very large trees are refused. Large untracked files that are not ignored are uploaded every run: ignore them.
 - `/tmp` and `HOME`: memory, counted against `--memory`. Big scratch files go in `/var/tmp`, which is on disk. All of it is discarded at the end.
+- `$ALLMYRAM_ARTIFACTS`: set in the job's own container only (services do not get it), naming an empty directory, `/.allmyram-artifacts`. What the job leaves there is archived when the run ends, however it ended, encrypted to this laptop's key, and fetched by `run` or `attach` into `./allmyram-artifacts/RUN`, or later by `allmyram artifacts RUN`. Links, special files and unreadable files are left out and counted. Over 1 GiB of content nothing is kept, and the run says why. A run that never started keeps none.
 - Terminals: a pty under the sandbox ignores `VMIN`/`VTIME`. A read of an empty pty with `VMIN=0` blocks forever. Code that polls a pty must `select` or `poll` first. Give tests a timeout.
 - The kernel is gVisor's. Tests that need host kernel features (`/proc/pressure`, real cgroups) fail only there.
 - No Docker. A tool that asks `docker info` for anything gets "not found" and needs a fallback.
@@ -178,7 +179,7 @@ Rules that cost real time when missed:
 - The job is the `job` service plus everything it `depends_on`, transitively. Other services in the file do not run.
 - All containers share one network namespace and one set of limits. Two services on the same port are refused.
 - allmyram waits for `condition: service_healthy`. A healthcheck with only `test:` uses Docker's 30 s interval and delays the job at least 30 s: set `interval` and `start_interval`.
-- Refused fields stop the run before sending, all listed at once, and `--dry-run` reports them too: `privileged`, `cap_add`, `devices`, `user`, `platform`, `network_mode`, `pid`, `ipc`, `extra_hosts`, `secrets`, `configs`, bind mounts, non-default networks, `build` without `image`, and proxy variables in `environment`. Drop one for allmyram only with `!reset` in `compose.allmyram.yaml`, for example `user: !reset null`.
+- Refused fields stop the run before sending, all listed at once, and `--dry-run` reports them too: `privileged`, `cap_add`, `devices`, `user`, `platform`, `network_mode`, `pid`, `ipc`, `extra_hosts`, `secrets`, `configs`, bind mounts, non-default networks, `build` without `image`, and `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` or `ALLMYRAM_ARTIFACTS` in `environment` (or `--env`): the runner sets them. A pad at or under `/.allmyram-artifacts` is refused too (see Pads). Drop one for allmyram only with `!reset` in `compose.allmyram.yaml`, for example `user: !reset null`.
 - Accepted and harmless: `ports` (the published side is ignored), `expose`, `container_name`, `restart: "no"`. Warned and ignored: `mem_limit`, `cpus`, `deploy`, other `restart` policies. A named volume that is not a pad is per-run disk storage, gone with the run.
 - You cannot read a service's log while the job runs. A service that fails to start shows the end of its log in `status` under `detail`.
 
