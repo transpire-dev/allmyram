@@ -93,11 +93,13 @@ func TestHugeLimitsDoNotOverflowTheReservation(t *testing.T) {
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	huge := testJob()
 	huge.Limits.MemoryBytes = 6 << 60
-	g.submitBlocked(repo, snap, huge, huge)
+	ids := g.submitBlocked(repo, snap, huge, huge)
 	if got := g.r.ReservedMemory(); got != math.MaxInt64 {
 		t.Errorf("reserved memory %d, want %d", got, int64(math.MaxInt64))
 	}
 	close(g.backend.blockCreate)
+	<-ids // both Submits answer before the rig closes
+	<-ids
 }
 
 func TestFailedStartGivesUpItsReservation(t *testing.T) {
