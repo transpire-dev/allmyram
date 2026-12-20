@@ -12,15 +12,20 @@ public struct SkillLinkState: Decodable, Sendable, Equatable {
         public var kind: String
         /// Where a `link` points.
         public var pointsTo: String?
+        /// A free path to move an `other` target to, so the skill can be
+        /// installed.
+        public var moveTo: String?
         /// Whether this run wrote the skill there.
         public var changed: Bool
         /// Why it refused or failed there; empty when it did not.
         public var error: String
 
-        public init(path: String, kind: String, pointsTo: String? = nil, changed: Bool = false, error: String = "") {
+        public init(path: String, kind: String, pointsTo: String? = nil, moveTo: String? = nil,
+                    changed: Bool = false, error: String = "") {
             self.path = path
             self.kind = kind
             self.pointsTo = pointsTo
+            self.moveTo = moveTo
             self.changed = changed
             self.error = error
         }

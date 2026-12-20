@@ -50,10 +50,22 @@ one line for each file, its SHA-256 in hex, two spaces and its path, as
 | a copy whose files match this binary's skill | `installed` | nothing |
 | a copy another `allmyram` wrote, unchanged since: exactly the files its `.allmyram-skill` lists, with those SHA-256s | `outdated` | replaces it whole; files the new skill lacks are gone |
 | a symlink, such as a developer's link to a checkout | `link` | nothing, and it is not an error |
-| anything else: a file, a directory without `.allmyram-skill`, or a copy with a file changed, added or removed since it was written | `other` | nothing, and refuses with an `mv` command that moves it aside |
+| anything else: a file, a directory without `.allmyram-skill`, or a copy with a file changed, added or removed, or a directory added, since it was written | `other` | nothing, and refuses with an `mv` command that moves it aside to `move_to` |
 
 There is no flag to overwrite: move the target aside and run the command
-again.
+again. `move_to` is the target's path with `.old` added, or `.old-2`,
+`.old-3` and so on when that is taken, so the `mv` neither replaces nor
+moves into an earlier one.
+
+An outdated copy is moved aside before the new one goes in, checked again
+there, and put back untouched if it changed since the command looked at it.
+If the new copy is in place but the old one cannot be removed, the target
+is `installed` and its `error` names the hidden directory left beside it.
+
+When `~/.claude` or `~/.agents` exists but cannot be looked at, for
+instance a link into a directory the owner cannot read, its target is
+reported with `kind` `other` and the error, and nothing is written there.
+`~/.agents` is not used in its place.
 
 ## JSON
 
@@ -73,6 +85,7 @@ meaning.
 | `targets[].path` | where the skill goes |
 | `targets[].kind` | what is there, after this run: `none`, `installed`, `outdated`, `link` or `other`, as in the table above |
 | `targets[].points_to` | where a `link` points; left out otherwise |
+| `targets[].move_to` | a free path to move an `other` target to before running the command again; left out otherwise |
 | `targets[].changed` | `true` when this run wrote the skill there |
 | `targets[].error` | why the command refused or failed there; empty otherwise |
 

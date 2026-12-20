@@ -80,20 +80,28 @@ import Testing
     }
 
     @Test func somethingElseSaysHowToMoveIt() async {
-        let m = await Self.model(Self.state(.init(path: Self.claude, kind: "other", error: "long Go error")))
+        let m = await Self.model(Self.state(.init(path: Self.claude, kind: "other", moveTo: Self.claude + ".old-2", error: "long Go error")))
         #expect(m.lines == [NoticeLine(Mark(Symbols.wrong, .wrong),
-                                       "~/.claude/skills/using-allmyram holds something Hoard did not put there",
-                                       detail: "Hoard leaves it alone. To install, move it aside: mv ~/.claude/skills/using-allmyram ~/.claude/skills/using-allmyram.old")])
+                                       "~/.claude/skills/using-allmyram holds something Hoard will not replace",
+                                       detail: "It is not a copy Hoard installed, or it was changed since. To install, move it aside: mv ~/.claude/skills/using-allmyram ~/.claude/skills/using-allmyram.old-2")])
+        #expect(!m.canInstall)
+    }
+
+    @Test func aTargetThatCannotBeLookedAtShowsItsError() async {
+        let m = await Self.model(Self.state(.init(path: Self.claude, kind: "other",
+                                                  error: "stat /Users/someone/.claude: permission denied")))
+        #expect(m.lines == [NoticeLine(Mark(Symbols.wrong, .wrong), "stat /Users/someone/.claude: permission denied")])
         #expect(!m.canInstall)
     }
 
     @Test func aHomeWithASpaceIsQuotedAfterTheTilde() async {
         let m = AgentSkillModel(available: true, home: "/Users/some one") { _ in
-            Self.state(.init(path: "/Users/some one/.claude/skills/using-allmyram", kind: "other", error: "e"))
+            Self.state(.init(path: "/Users/some one/.claude/skills/using-allmyram", kind: "other",
+                             moveTo: "/Users/some one/.claude/skills/using-allmyram.old", error: "e"))
         }
         await m.refresh()
         #expect(m.lines.first?.detail ==
-                "Hoard leaves it alone. To install, move it aside: mv ~/.claude/skills/using-allmyram ~/.claude/skills/using-allmyram.old")
+                "It is not a copy Hoard installed, or it was changed since. To install, move it aside: mv ~/.claude/skills/using-allmyram ~/.claude/skills/using-allmyram.old")
         #expect(AgentSkillModel.shellWord("/Volumes/My Disk/x") == "'/Volumes/My Disk/x'")
         #expect(AgentSkillModel.shellWord("~/it's") == #"~/'it'\''s'"#)
     }

@@ -60,6 +60,7 @@ import Testing
         #expect(s.targets.count == 1)
         #expect(s.targets.first?.kind == "other")
         #expect(s.targets.first?.error.contains("mv ") == true)
+        #expect(s.targets.first?.moveTo == dir.path + ".old")
         #expect(s.failed)
         #expect(try String(contentsOf: dir.appendingPathComponent("SKILL.md"), encoding: .utf8) == "mine")
     }

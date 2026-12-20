@@ -270,7 +270,7 @@ struct Previews {
             ("skill-outdated", skillState(.init(path: claudeSkill, kind: "outdated"))),
             ("skill-link", skillState(.init(path: claudeSkill, kind: "link", pointsTo: previewHome + "/src/allmyram/skills/using-allmyram"),
                                       .init(path: agentsSkill, kind: "installed"))),
-            ("skill-other", skillState(.init(path: claudeSkill, kind: "other", error: "refused"))),
+            ("skill-other", skillState(.init(path: claudeSkill, kind: "other", moveTo: claudeSkill + ".old", error: "refused"))),
             ("skill-failed", .failure(CLILinkError("allmyram link-skill exited with status 3"))),
         ]
         for (name, answer) in skillStates {

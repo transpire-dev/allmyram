@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 var v1 = fstest.MapFS{
@@ -346,4 +348,145 @@ func TestSkillsDirIsAFile(t *testing.T) {
 	if tg.Error == "" || tg.Changed {
 		t.Fatalf("install = %+v", tg)
 	}
+}
+
+// A marker that is a named pipe is refused without being opened, which
+// would block.
+func TestMarkerThatIsAPipeIsRefused(t *testing.T) {
+	home := t.TempDir()
+	Install(opts(home, v1, "v1"))
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	os.Remove(filepath.Join(dir, MarkerName))
+	if err := syscall.Mkfifo(filepath.Join(dir, MarkerName), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan Target, 1)
+	go func() { done <- one(t, Inspect(opts(home, v1, "v1"))) }()
+	select {
+	case tg := <-done:
+		if tg.Kind != KindOther || tg.Error == "" {
+			t.Fatalf("inspect = %+v", tg)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("inspect blocked on the pipe")
+	}
+}
+
+// An empty directory the owner added is a change, so the copy is not
+// replaced.
+func TestAddedEmptyDirectoryIsAChange(t *testing.T) {
+	home := t.TempDir()
+	Install(opts(home, v1, "v1"))
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	mkdir(t, filepath.Join(dir, "notes"))
+	if tg := one(t, Install(opts(home, v2, "v2"))); tg.Kind != KindOther || tg.Changed {
+		t.Fatalf("install = %+v", tg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "notes")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An agent directory that cannot be looked at is reported, not taken for
+// absent, and the ~/.agents fallback is not used.
+func TestUnreadableAgentDirectoryIsReported(t *testing.T) {
+	home := t.TempDir()
+	locked := filepath.Join(home, "locked")
+	mkdir(t, filepath.Join(locked, "claude"))
+	if err := os.Symlink(filepath.Join(locked, "claude"), filepath.Join(home, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(locked, 0o000)
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	s := Install(opts(home, v1, "v1"))
+	tg := one(t, s)
+	if tg.Path != filepath.Join(home, ".claude", "skills", "demo") || tg.Error == "" || tg.Changed || !s.Failed() {
+		t.Fatalf("install = %+v", tg)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("made ~/.agents: %v", err)
+	}
+}
+
+// The place to move a refused target to is free, so the suggested mv
+// neither clobbers an earlier backup nor moves into it, and the command is
+// quoted for a home with a space.
+func TestMoveToIsFreeAndQuoted(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "some one")
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	write(t, dir, "a file\n")
+	write(t, dir+".old", "an earlier backup\n")
+	tg := one(t, Inspect(opts(home, v1, "v1")))
+	if tg.Kind != KindOther || tg.MoveTo != dir+".old-2" {
+		t.Fatalf("inspect = %+v", tg)
+	}
+	if want := "mv '" + dir + "' '" + dir + ".old-2'"; !strings.Contains(tg.Error, want) {
+		t.Fatalf("error %q lacks %q", tg.Error, want)
+	}
+	if tg := one(t, Install(opts(home, v1, "v1"))); tg.MoveTo != dir+".old-2" {
+		t.Fatalf("install = %+v", tg)
+	}
+	if b, _ := os.ReadFile(dir + ".old"); string(b) != "an earlier backup\n" {
+		t.Fatalf("backup now %q", b)
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		"/Users/a/.claude/skills/x": "/Users/a/.claude/skills/x",
+		"/Users/some one/x":         "'/Users/some one/x'",
+		"/it's":                     `'/it'\''s'`,
+	} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A copy changed between the look and the replace is moved back, not
+// deleted.
+func TestCopyChangedBeforeReplaceIsKept(t *testing.T) {
+	home := t.TempDir()
+	o := opts(home, v1, "v1")
+	Install(o)
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	inspected, why := ourCopy(dir)
+	if why != "" {
+		t.Fatal(why)
+	}
+	write(t, filepath.Join(dir, "SKILL.md"), "edited meanwhile\n")
+
+	want, _ := sums(v2)
+	published, err := opts(home, v2, "v2").write(dir, want, inspected)
+	if published || err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Fatalf("write = %v, %v", published, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "SKILL.md")); string(b) != "edited meanwhile\n" {
+		t.Fatalf("SKILL.md now %q", b)
+	}
+	if e := entries(t, filepath.Dir(dir)); len(e) != 1 {
+		t.Fatalf("skills dir holds %v", e)
+	}
+}
+
+// When the new copy is in place but the old one cannot be removed, the
+// target is installed and the error names what is left.
+func TestOldCopyThatCannotBeRemoved(t *testing.T) {
+	home := t.TempDir()
+	Install(opts(home, v1, "v1"))
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	os.Chmod(filepath.Join(dir, "sub"), 0o555)
+	t.Cleanup(func() {
+		filepath.WalkDir(filepath.Dir(dir), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(p, 0o755)
+			}
+			return nil
+		})
+	})
+	tg := one(t, Install(opts(home, v2, "v2")))
+	if tg.Kind != KindInstalled || !tg.Changed || !strings.Contains(tg.Error, ".demo.old-") {
+		t.Fatalf("install = %+v", tg)
+	}
+	sameFiles(t, dir, v2)
 }

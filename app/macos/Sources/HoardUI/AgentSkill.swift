@@ -88,11 +88,14 @@ public final class AgentSkillModel {
         case "link":
             return [NoticeLine(Mark(Symbols.allWell, .ok), "\(at) is a link, which Hoard leaves alone",
                                detail: t.pointsTo.map { "It links to \(CommandLineToolModel.tilde($0, home: home))" })]
+        case "other" where t.moveTo != nil:
+            // link-skill's error names full paths; this one is shorter.
+            let to = CommandLineToolModel.tilde(t.moveTo ?? "", home: home)
+            let move = "mv " + Self.shellWord(at) + " " + Self.shellWord(to)
+            return [NoticeLine(Mark(Symbols.wrong, .wrong), "\(at) holds something Hoard will not replace",
+                               detail: "It is not a copy Hoard installed, or it was changed since. To install, move it aside: \(move)")]
         case "other":
-            // link-skill's error names the full path; this one is shorter.
-            let move = "mv " + Self.shellWord(at) + " " + Self.shellWord(at + ".old")
-            return [NoticeLine(Mark(Symbols.wrong, .wrong), "\(at) holds something Hoard did not put there",
-                               detail: "Hoard leaves it alone. To install, move it aside: \(move)")]
+            return [NoticeLine(Mark(Symbols.wrong, .wrong), t.error.isEmpty ? "Hoard cannot use \(at)" : t.error)]
         default:
             var out: [NoticeLine] = []
             if !t.error.isEmpty { out.append(NoticeLine(Mark(Symbols.wrong, .wrong), t.error)) }
