@@ -60,6 +60,14 @@ import Testing
         #expect(CertLine(try cert(endsIn: week - 3600), host: true, asOf: asOf, clock).mark.tone == .ok)
     }
 
+    @Test func hoardableIsWhatIsLeftForNewJobs() {
+        let busy = Fixtures.decode(RunnerHealth.self, Fixtures.runner("alpha", state: "up", hoardable: 54 << 30, available: 6 << 30))
+        #expect(RunnerRow(busy, sinkAnswered: true, clock).hoardable == "6 GiB")
+        // A runner too old to say what is left shows nothing, not its total.
+        let older = Fixtures.decode(RunnerHealth.self, Fixtures.runner("alpha", state: "up", hoardable: 54 << 30, available: .some(nil)))
+        #expect(RunnerRow(older, sinkAnswered: true, clock).hoardable == "–")
+    }
+
     @Test func onlyARunnerThatIsUpShowsWhatItCanHoard() {
         let h = Fixtures.health(verdict: "wrong", problems: [("wrong", "charlie is lost")], runners: [
             Fixtures.runner("bravo", state: "quiet", lastHeartbeat: Fixtures.t("14:02"), age: 300, hoardable: 8 << 30),

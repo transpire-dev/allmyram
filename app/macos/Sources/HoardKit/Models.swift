@@ -320,7 +320,11 @@ public struct RunnerHealth: Codable, Hashable, Sendable, Identifiable {
     public var state: RunnerState?
     public var lastHeartbeat: APITime?
     public var ageSeconds: Double?
+    /// All the runner lends to jobs, counting what its jobs hold.
     public var hoardableBytes: Int64?
+    /// What is left of it for new jobs; nil also from a runner or `serve`
+    /// older than it.
+    public var availableForJobsBytes: Int64?
     public var activeRuns: [ActiveRun]
     public var hostCert: Cert
 

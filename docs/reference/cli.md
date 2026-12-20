@@ -537,11 +537,11 @@ a newline (see [Runs and hoard JSON](hoard-json.md)).
 ```
 hoard: wrong
   wrong: delta is lost, with 1 run in flight when last seen 19:40 UTC
-RUNNER   STATE  HEARTBEAT                          HOARDABLE  RUNS                   HOST CERT
-alpha    up     11:59:50                           41.2 GiB   2 running              ends 2027-01-14 12:00 PST (30d0h left)
-bravo    quiet  asleep or off, last seen 10:30     -          -                      ends 2027-01-13 12:00 PST (29d0h left)
-charlie  quiet  asleep or off, not seen in 7 days  -          -                      not seen yet
-delta    lost   last seen 11:40                    -          1 unknown since 11:40  ends 2027-01-12 12:00 PST (28d0h left)
+RUNNER   STATE  HEARTBEAT                          HOARDABLE  TOTAL     RUNS                   HOST CERT
+alpha    up     11:59:50                           12.0 GiB   41.2 GiB  2 running              ends 2027-01-14 12:00 PST (30d0h left)
+bravo    quiet  asleep or off, last seen 10:30     -          -         -                      ends 2027-01-13 12:00 PST (29d0h left)
+charlie  quiet  asleep or off, not seen in 7 days  -          -         -                      not seen yet
+delta    lost   last seen 11:40                    -          -         1 unknown since 11:40  ends 2027-01-12 12:00 PST (28d0h left)
 sink collector: answered; host certificate ends 2027-03-05 14:00 PST (80d2h left)
 laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 2026-12-15 21:12 PST (9h12m left)
 ```
@@ -553,8 +553,14 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 | `lost` | quiet with a run in flight at its last heartbeat | `last seen 15:04` | `1 unknown since 15:04`: those runs may have ended since |
 | `unknown` | the sink did not answer, or the laptop has no sink (in JSON, `state` is then null) | `-` | `-` |
 
-`HOARDABLE` is the memory the runner could lend to jobs at its latest
-heartbeat, or `-`. `HOST CERT` is when the runner's host certificate ends,
+`HOARDABLE` is the memory left on the runner for new jobs at its latest
+heartbeat: what the host could free, less the owner's reserve and the part
+of running jobs' memory limits they have not used yet. `TOTAL` is all the
+memory the runner lends, counting what its running jobs hold; it stays
+level as jobs take memory, so it measures use, not room. Each is `-` with
+no reading. An older runner, or one whose heartbeats go through an older
+sink, does not report what is left: its `HOARDABLE` is `-`, and while it
+is up the verdict needs attention until both are upgraded. `HOST CERT` is when the runner's host certificate ends,
 as the laptop last saw it, or `not seen yet`. A sink that did not answer
 prints `sink collector: did not answer:` and the reason (the same reasons
 as [`runs`](#when-the-sink-cannot-answer)), or `sink collector: could not

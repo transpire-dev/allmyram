@@ -75,12 +75,12 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
    **`--runner NAME` is required; nothing picks one for you.** `allmyram hoard --config PATH` shows what to choose from:
 
    ```
-   RUNNER   STATE  HEARTBEAT                       HOARDABLE  RUNS
-   alpha    up     11:45:32                        9.6 GiB    idle
-   bravo    quiet  asleep or off, last seen 09:34  48.8 GiB   -
+   RUNNER   STATE  HEARTBEAT                       HOARDABLE  TOTAL     RUNS
+   alpha    up     11:45:32                        9.6 GiB    41.2 GiB  2 running
+   bravo    quiet  asleep or off, last seen 09:34  -          -         -
    ```
 
-   Send only to a runner that is `up`. `quiet` means asleep or off; `lost` means it went quiet with a run in flight. `HOARDABLE` is the memory it could lend at its last heartbeat, so keep `--memory` under it; for a `quiet` runner it is an old figure. `RUNS` is what is running there now. `hoard` does not say which runner is fast or which is a Mac: ask the user once and write the answer down. If the sink cannot answer, `hoard` says so and the states are unknown; then check a runner with a probe from a small git repository (one without Git LFS files):
+   Send only to a runner that is `up`. `quiet` means asleep or off; `lost` means it went quiet with a run in flight. `HOARDABLE` is the memory left there for new jobs at its last heartbeat, after the owner's reserve and the memory limits of the jobs already running, so keep `--memory` under it; for a `quiet` runner it is an old figure. The runner does not refuse a job that asks for more; the host runs short of memory instead. `TOTAL` is all the memory the runner lends, including what its jobs hold: it measures use, not room, so never size a job by it. `HOARDABLE` shows `-` when there is no reading, and also when the runner or the sink is older than this figure (`hoard` then says so); ask the user before sending a big job there. `RUNS` is what is running there now. `hoard` does not say which runner is fast or which is a Mac: ask the user once and write the answer down. If the sink cannot answer, `hoard` says so and the states are unknown; then check a runner with a probe from a small git repository (one without Git LFS files):
 
    ```sh
    allmyram run --config PATH --runner NAME --no-compose --image docker.io/library/alpine:3.20 --cpus 1 --memory 1G --time-limit 1m -- uname -m

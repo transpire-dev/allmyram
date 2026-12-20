@@ -495,7 +495,8 @@ memory metrics (those marked "host" below) instead of sending zeros.
 | `allmyram.runner.uptime` | `s` | how long the runner has run |
 | `allmyram.host.memory.pressure` | `%` | memory pressure stall, 10-second average; `window` is `some` or `full` (host) |
 | `allmyram.host.cpu.pressure` | `%` | CPU pressure stall, `some`, 10-second average (host) |
-| `allmyram.host.memory.hoardable` | `By` | memory the runner could lend to jobs; see below (host) |
+| `allmyram.host.memory.hoardable` | `By` | memory the runner lends to jobs in all, counting what running jobs hold; see below (host) |
+| `allmyram.host.memory.available_for_jobs` | `By` | memory left for new jobs; see below (host) |
 | `allmyram.host.cpu.idle_cores` | `{core}` | average idle cores since the last heartbeat, counting the cores jobs used as idle; 0 in the first heartbeat (host) |
 | `allmyram.host.memory.hoardable_gib_minutes` | `GiBy.min` | the previous reading's hoardable memory times the minutes since it; a delta sum (host) |
 | `allmyram.host.cpu.idle_core_minutes` | `{core}.min` | idle cores times the minutes since the last heartbeat; a delta sum (host) |
@@ -512,7 +513,21 @@ Hoardable memory is `MemAvailable`, plus `zfs_cache_share` of the ZFS cache
 size above its minimum (`c_min`), plus the memory jobs hold that can't be
 reclaimed (their anonymous, shared, kernel and socket memory), less
 `owner_reserve`. It is never negative and never more than the host's memory
-less `owner_reserve`.
+less `owner_reserve`. Because it counts what jobs hold, it stays level as
+they take memory: it is the measure of how much memory the runner offers,
+which the sink's `usage` query compares use against, not of what is left.
+
+Memory available for jobs is what is left: `MemAvailable`, plus
+`zfs_cache_share` of the ZFS cache above `c_min`, less `owner_reserve`
+(again never more than the host's memory less `owner_reserve`), less each
+running job's memory limit minus its memory at the runner's latest status
+poll of it. A job reserves its whole limit from the moment the runner
+records it, before its sandbox exists, so jobs submitted together don't
+count the same memory twice; it gives the reservation up when it ends,
+however it ends. The figure is never negative. The runner reports it; it
+does not refuse jobs by it. A job's page cache counts as in use here,
+though the kernel could reclaim it, so a job with much cache reserves a
+little less than it could still take.
 
 ## Telemetry buffering
 

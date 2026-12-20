@@ -124,18 +124,20 @@ A reader warns only when `asked` is true and `answered` false.
 | Verdict | When |
 |---|---|
 | `wrong` | a runner is `lost`, or a runner's or the sink's host certificate has ended |
-| `attention` | nothing is wrong, but a host certificate ends within 7 days, or the sink was asked and did not answer |
+| `attention` | nothing is wrong, but a host certificate ends within 7 days, an up runner's memory left for new jobs is unknown because it or the sink is older, or the sink was asked and did not answer |
 | `ok` | neither |
 
 `problems` has one entry for each, everything `wrong` first, then
 everything that needs `attention`; within each, lost runners, then
-certificates, runners before the sink, then the sink not answering. Their
+certificates, runners before the sink, then runners whose memory left for
+new jobs is unknown, then the sink not answering. Their
 `text`, with times in UTC and the date when it is not the day of `time`:
 
 - `alpha is lost, with 2 runs in flight when last seen 14:02 UTC`
 - `alpha's certificate expired 2026-12-12 09:00 UTC`
 - `alpha's certificate expires in 3 days` (`in 1 day`, `within a day`)
 - `the sink collector's certificate expires in 3 days`
+- `how much memory alpha has left for new jobs is unknown: it or the sink runs an older allmyram`
 - `the sink did not answer: ` and the sink's `error`; with `day_key_busy`,
   `the sink could not be asked: ` and the same
 
@@ -158,7 +160,8 @@ words that name `allmyram renew-day-key`.
 | `state` | `up`, `quiet` or `lost`, as below; null when the sink did not answer |
 | `last_heartbeat` | the time of its latest heartbeat; null when the sink has none from it in the last 7 days, or did not answer |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock; null as above |
-| `hoardable_bytes` | bytes of memory it could lend to jobs at that heartbeat; null as above, or when the heartbeat could not read the host |
+| `hoardable_bytes` | bytes of memory it lends to jobs in all at that heartbeat, counting what its running jobs hold; null as above, or when the heartbeat could not read the host |
+| `available_for_jobs_bytes` | bytes of that memory left for new jobs; null as `hoardable_bytes` is, and when the runner or the sink is older than this field, which the verdict then points out while the runner is up |
 | `active_runs` | the runs its latest heartbeat lists that have not ended, each `run_id`, `memory_bytes` and `cpu_seconds`; `[]` when none, or when the sink did not answer. For a runner that is not up they are as of `last_heartbeat`: unknown since then, not running |
 | `host_cert` | its host certificate, as the laptop last saw it on connecting |
 

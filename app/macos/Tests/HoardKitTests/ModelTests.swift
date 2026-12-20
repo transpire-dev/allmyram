@@ -167,6 +167,17 @@ import Testing
         }
     }
 
+    @Test func decodesWhatIsLeftForNewJobsBesideTheTotal() throws {
+        let json = #"""
+        {"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,
+         "hoardable_bytes":57982058496,"available_for_jobs_bytes":6442450944,
+         "active_runs":[],"host_cert":{"expires":null,"days_left":null}}
+        """#
+        let r = try Fixture.decode(RunnerHealth.self, json)
+        #expect(r.hoardableBytes == 54 << 30)
+        #expect(r.availableForJobsBytes == 6 << 30)
+    }
+
     @Test func decodesARunnerTheSinkDidNotAnswerFor() throws {
         let json = #"""
         {"name":"charlie","state":null,"last_heartbeat":null,"age_seconds":null,"hoardable_bytes":null,
@@ -176,6 +187,8 @@ import Testing
         #expect(r.state == nil)
         #expect(r.lastHeartbeat == nil)
         #expect(r.hoardableBytes == nil)
+        // From a serve older than the field, which leaves it out.
+        #expect(r.availableForJobsBytes == nil)
     }
 
     @Test func decodesOneEventOfEachType() throws {

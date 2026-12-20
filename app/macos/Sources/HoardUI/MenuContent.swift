@@ -10,7 +10,8 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
     public var mark: Mark
     /// What it is doing: "idle", "2 running", "asleep or off, last seen 14:02".
     public var activity: String
-    /// "41 GiB hoardable", while it is up and says.
+    /// "41 GiB hoardable": the memory left for new jobs, while it is up
+    /// and says.
     public var memory: String?
 
     public var id: String { name }
@@ -31,11 +32,11 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
         case .up? where live:
             mark = Mark(Symbols.runnerUp, .ok)
             activity = n == 0 ? "idle" : "\(n) running"
-            memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
+            memory = r.availableForJobsBytes.map { "\(Format.bytes($0)) hoardable" }
         case .up?:
             mark = Mark(Symbols.runnerUp, .neutral)
             activity = n == 0 ? "was idle" : "had \(n) running"
-            memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
+            memory = r.availableForJobsBytes.map { "\(Format.bytes($0)) hoardable" }
         case .quiet?:
             mark = Mark(Symbols.runnerQuiet, .neutral)
             activity = "asleep or off, \(lastSeen)"

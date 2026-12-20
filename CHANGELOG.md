@@ -86,6 +86,22 @@ number means anything else.
   Submitting with an idempotency key reads only that key's entry and its
   run record, so unrelated unreadable records and long run histories no
   longer block or slow a submit.
+- **`HOARDABLE` is the memory left for new jobs.** It used to be the
+  total a runner lends, which counts what running jobs hold and so stayed
+  level as they filled the host: three 16 GiB jobs on a 64 GiB host left
+  it near 56 GiB. Heartbeats now also carry
+  `allmyram.host.memory.available_for_jobs`: what the host could free,
+  less `owner_reserve`, less the part of each running job's memory limit
+  it has not used yet. A job reserves its whole limit as soon as the
+  runner records it, so jobs submitted together don't count the same
+  memory twice. `allmyram hoard`'s `HOARDABLE` column and Hoard.app show
+  it, and a new `TOTAL` column shows the total, which keeps its meaning
+  in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
+  query. The sink's `runners` query, `follow` heartbeats, `hoard --json`
+  and `serve` gain `available_for_jobs_bytes`. It is null from an older
+  runner or through an older sink: `HOARDABLE` shows `-`, and while that
+  runner is up the verdict needs attention, saying so. The runner still
+  does not refuse a job for memory.
 
 ## v0.1.4 (2026-12-19)
 
