@@ -98,7 +98,9 @@ number means anything else.
   effect only where a disk uses the BFQ scheduler or `io.cost` is on;
   `allmyram-warden install` prints a note when neither is so. Install
   restarts the warden when the drop-in changes, which is when systemd
-  applies it; running jobs are left alone.
+  applies it. That restart alone leaves running jobs alone; an upgrade
+  also replaces the runner's binary, and the runner's restart ends them
+  as before.
 - **A runner whose disk filled with logs gets going again by itself.**
   Below the [free-space floor](docs/reference/linux-runner.md#the-free-space-floor),
   once deleting unfetched artifacts is not enough, the runner deletes
