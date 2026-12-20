@@ -236,3 +236,41 @@ func TestReadKeepsTheFramesBeforeATruncatedOne(t *testing.T) {
 		t.Errorf("unread %v, want [%s]", unread, name)
 	}
 }
+
+// Stamps are equal while nothing is written, and differ after an append
+// and after compression.
+func TestStamps(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	if s, err := l.Stamps(); err != nil || s != nil {
+		t.Fatalf("Stamps of a missing ledger = %v, %v; want none", s, err)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "b"))
+	stamps := func() []FileStamp {
+		t.Helper()
+		s, err := l.Stamps()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	first := stamps()
+	if len(first) != 2 || first[0].Name != "2026-W50.jsonl" || first[1].Name != "2026-W51.jsonl" {
+		t.Fatalf("Stamps = %+v; want the two weeks by name", first)
+	}
+	if again := stamps(); !slices.Equal(first, again) {
+		t.Errorf("Stamps changed with nothing written: %+v, then %+v", first, again)
+	}
+	writeWeek(t, l, week51, jsonLine(t, KindEnded, week51, "b"))
+	appended := stamps()
+	if slices.Equal(first, appended) {
+		t.Errorf("Stamps did not change after an append: %+v", appended)
+	}
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if compressed := stamps(); slices.Equal(appended, compressed) || compressed[0].Name != "2026-W50.jsonl.zst" {
+		t.Errorf("Stamps after compression = %+v; want week 50 compressed", compressed)
+	}
+}
