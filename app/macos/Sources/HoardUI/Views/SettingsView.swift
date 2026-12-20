@@ -4,14 +4,17 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the path to `allmyram`, and the command-line tool.
+/// Settings: the path to `allmyram`, the command-line tool and the agent
+/// skill.
 public struct SettingsView: View {
     @Bindable var settings: SettingsModel
     @Bindable var commandLineTool: CommandLineToolModel
+    var agentSkill: AgentSkillModel
 
-    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel) {
+    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel, agentSkill: AgentSkillModel) {
         self.settings = settings
         self.commandLineTool = commandLineTool
+        self.agentSkill = agentSkill
     }
 
     public var body: some View {
@@ -65,9 +68,28 @@ public struct SettingsView: View {
                     }
                 }
             }
+            if agentSkill.isShown {
+                Section("Agent Skill") {
+                    ForEach(agentSkill.lines) { line in
+                        NoticeRow(line)
+                            .font(.callout)
+                    }
+                    HStack {
+                        Spacer()
+                        Button(agentSkill.buttonTitle) {
+                            Task { await agentSkill.install() }
+                        }
+                        .disabled(!agentSkill.canInstall)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
-        .task { await commandLineTool.refresh() }
+        .task {
+            async let tool: Void = commandLineTool.refresh()
+            async let skill: Void = agentSkill.refresh()
+            _ = await (tool, skill)
+        }
         .frame(width: 540)
         .fixedSize(horizontal: false, vertical: true)
     }

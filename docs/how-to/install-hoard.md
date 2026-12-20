@@ -118,21 +118,52 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 `~/Library/Application Support/allmyram/bin`, and a Mac sink under
 `~/Library/Application Support/allmyram-sink/bin`; neither is affected.
 
+## Install the agent skill
+
+Hoard releases after v0.1.4 have this section; with an older one, link the
+skill from a checkout as
+[`skills/README.md`](https://github.com/transpire-dev/allmyram/blob/main/skills/README.md)
+shows.
+
+Settings' Agent Skill section says whether the `using-allmyram` skill for
+coding agents is installed, in `~/.claude/skills` for Claude Code and
+`~/.agents/skills` for agents that read that directory. Choose Install Agent
+Skill to install it from the `allmyram` inside Hoard. Hoard replaces only a
+copy it wrote itself and nobody changed; when something else is there,
+Settings shows an `mv` command that moves it aside to a free path. [Install the agent
+skill](set-up-the-laptop.md#install-the-agent-skill) says more, and
+`allmyram link-skill` does the same in Terminal.
+
 ## Upgrade
 
 Hoard does not update itself. Download the new release's zip, and replace
 `Hoard.app` in Applications. Quit Hoard first. The `allmyram` command
-follows, as above, and Settings are kept.
+follows, as above, and Settings are kept. The agent skill is a copy, so it
+does not follow: when the new release's skill differs and you have not
+changed your copy, Settings says it is from another allmyram, and Install
+Agent Skill replaces it.
 
 ## Uninstall
 
-1. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
-2. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`
+1. If you installed the agent skill, first ask the `allmyram` inside Hoard
+   which copies are unchanged, while it is still there:
+
+    ```sh
+    /Applications/Hoard.app/Contents/Helpers/allmyram link-skill --check
+    ```
+
+    Move each path it says is installed, or a copy from another allmyram,
+    to the Trash. Leave a path it calls a link or something else: that is
+    yours, or a copy you changed. If the command does not run, leave them
+    all.
+
+2. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
+3. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`
    shows where it points. If that is
    `Contents/Helpers/allmyram` inside the `Hoard.app` you just trashed, the
    link now points nowhere; remove it with `rm ~/.local/bin/allmyram`. If
    it shows a file, or a link into another copy of Hoard, leave it.
-3. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
+4. To forget Hoard's Settings as well: `defaults delete org.allmyram.hoard`.
 
 This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to
 the `allmyram` command, not to Hoard: its config, day key and certificates.

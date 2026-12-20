@@ -225,6 +225,33 @@ allmyram renew-day-key
 It prints the new day key's end. [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 
+## Install the agent skill
+
+If a coding agent works in your checkouts, install the `using-allmyram`
+skill. It tells the agent what work to send to your runners, how to split
+it, and what an exit status of `allmyram run` means. The `allmyram` binary
+carries it, so there is nothing more to download. Releases after v0.1.4
+have the command; with an older one, link the skill from a checkout as
+[`skills/README.md`](https://github.com/transpire-dev/allmyram/blob/main/skills/README.md)
+shows.
+
+```sh
+allmyram link-skill
+```
+
+It writes the skill to `~/.claude/skills/using-allmyram` for Claude Code
+and to `~/.agents/skills/using-allmyram` for agents that read that
+directory, each when `~/.claude` or `~/.agents` exists, and to
+`~/.agents/skills` alone when neither does. It prints one line for each.
+In Hoard, choose Install Agent Skill in Settings instead.
+
+If it says something else is there, that is a skill it did not write, or a
+copy you changed. It leaves it alone and prints an `mv` command that moves
+it aside to a path nothing uses yet; run that if you want this version, then `allmyram link-skill`
+again. If you linked the skill from a checkout of this repository, the link
+is left alone too. [`allmyram link-skill`](../reference/link-skill.md) has
+the details.
+
 ## Upgrade the laptop
 
 Upgrade your runners first: a runner refuses request fields it doesn't
@@ -241,6 +268,11 @@ first line is the new version:
 ```sh
 allmyram --version
 ```
+
+If you installed the [agent skill](#install-the-agent-skill), run
+`allmyram link-skill` again, or choose Install Agent Skill in Hoard's
+Settings when it offers it: the skill is a copy, so when the new release's
+skill differs, the old one stays until you do.
 
 ## Choosing the unlock mode
 

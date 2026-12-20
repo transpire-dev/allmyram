@@ -67,6 +67,8 @@ holds it.
 | Command | Does |
 |---|---|
 | `--version` | prints this binary's version (see [`allmyram --version`](#allmyram-version)) |
+| `link-cli` | makes `~/.local/bin/allmyram` a link to this binary (see [`allmyram link-cli`](link-cli.md)) |
+| `link-skill` | installs the `using-allmyram` skill for coding agents, which this binary carries, into `~/.claude/skills` and `~/.agents/skills` (see [`allmyram link-skill`](link-skill.md)) |
 
 ## `allmyram --version`
 
