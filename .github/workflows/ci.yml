@@ -27,6 +27,7 @@ jobs:
         run: go test ./...
 
   # Its own job, so the plain tests above still report quickly: the race detector makes the suite several times slower.
+  # -count=1 because a cached pass is no new look for races, which show only some of the time.
   race:
     runs-on: ubuntu-latest
     steps:
@@ -35,7 +36,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Test with the race detector
-        run: go test -race ./...
+        run: go test -race -count=1 ./...
 
   docs:
     runs-on: ubuntu-latest
