@@ -6,10 +6,12 @@ package runner
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
 	"allmyram.org/internal/warden"
+	"allmyram.org/job"
 )
 
 // waitReserved waits for ReservedMemory to read want.
@@ -24,6 +26,38 @@ func (g *testRig) waitReserved(want int64) {
 	}
 }
 
+// submitBlocked submits jobs at once with Create held, and returns once
+// every Create has begun; closing g.backend.blockCreate lets them finish,
+// and their run IDs come on the channel.
+func (g *testRig) submitBlocked(repo, snap string, jobs ...job.Job) <-chan string {
+	g.t.Helper()
+	g.backend.blockCreate = make(chan struct{})
+	g.backend.createEntered = make(chan struct{}, len(jobs))
+	ids := make(chan string, len(jobs))
+	failed := make(chan error, len(jobs))
+	for _, j := range jobs {
+		go func() {
+			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap})
+			if err != nil {
+				failed <- err
+			}
+			ids <- id
+		}()
+	}
+	for range jobs {
+		select {
+		case <-g.backend.createEntered:
+		case err := <-failed:
+			close(g.backend.blockCreate)
+			g.t.Fatalf("Submit before Create: %v", err)
+		case <-time.After(10 * time.Second):
+			close(g.backend.blockCreate)
+			g.t.Fatal("Create did not begin")
+		}
+	}
+	return ids
+}
+
 // Two submits in quick succession each reserve their memory limit as soon
 // as they are recorded, before either sandbox exists, so neither is counted
 // against headroom the other has taken. A run gives its reservation up when
@@ -31,20 +65,7 @@ func (g *testRig) waitReserved(want int64) {
 func TestQuickSubmitsReserveTheirLimitsUntilTheyEnd(t *testing.T) {
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	g.backend.blockCreate = make(chan struct{})
-	g.backend.createEntered = make(chan struct{}, 2)
-	ids := make(chan string, 2)
-	for range 2 {
-		go func() {
-			id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
-			if err != nil {
-				t.Error(err)
-			}
-			ids <- id
-		}()
-	}
-	<-g.backend.createEntered
-	<-g.backend.createEntered
+	ids := g.submitBlocked(repo, snap, testJob(), testJob())
 	if got := g.r.ReservedMemory(); got != 2*gibibyte {
 		t.Fatalf("reserved memory with both sandboxes being created %d, want 2 GiB", got)
 	}
@@ -62,6 +83,20 @@ func TestQuickSubmitsReserveTheirLimitsUntilTheyEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.waitReserved(0)
+}
+
+// Limits large enough to overflow when added together still add up to more
+// than any host has, never to a negative sum.
+func TestHugeLimitsDoNotOverflowTheReservation(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	huge := testJob()
+	huge.Limits.MemoryBytes = 6 << 60
+	g.submitBlocked(repo, snap, huge, huge)
+	if got := g.r.ReservedMemory(); got != math.MaxInt64 {
+		t.Errorf("reserved memory %d, want %d", got, int64(math.MaxInt64))
+	}
+	close(g.backend.blockCreate)
 }
 
 func TestFailedStartGivesUpItsReservation(t *testing.T) {

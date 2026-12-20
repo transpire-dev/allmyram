@@ -60,8 +60,9 @@ func Hoardable(s Sample, reserve int64, arcShare float64) int64 {
 // never negative.
 func AvailableForJobs(s Sample, reserve int64, arcShare float64, reservedLimits int64) int64 {
 	mayTake := max(0, reservedLimits-s.JobsUnreclaimable)
-	a := min(s.MemAvailable+arcCounted(s, arcShare)-reserve, s.MemTotal-reserve) - mayTake
-	return max(0, a)
+	// Clamped before the reservations come off, so a huge one can't wrap.
+	free := max(0, min(s.MemAvailable+arcCounted(s, arcShare)-reserve, s.MemTotal-reserve))
+	return max(0, free-mayTake)
 }
 
 // arcCounted is the share of the ZFS cache above its floor counted as free.

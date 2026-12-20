@@ -95,6 +95,11 @@ func TestAvailableForJobsNeverNegative(t *testing.T) {
 	if got := AvailableForJobs(s, 4*gib, 0.5, 16*gib); got != 0 {
 		t.Fatalf("AvailableForJobs = %d, want 0", got)
 	}
+	// A reservation as large as an int64 holds, on a host already under its
+	// reserve, comes to 0, not to a sum that wrapped.
+	if got := AvailableForJobs(Sample{MemTotal: 64 * gib, MemAvailable: 2 * gib}, 4*gib, 0.5, math.MaxInt64); got != 0 {
+		t.Fatalf("AvailableForJobs = %d, want 0", got)
+	}
 	// Jobs holding more than the runner's limits say, as jobs from before
 	// a restart may, reserve nothing rather than add memory.
 	s.JobsUnreclaimable = 20 * gib

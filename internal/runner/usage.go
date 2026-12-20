@@ -4,6 +4,7 @@
 package runner
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -136,7 +137,9 @@ func (r *Runner) ReservedMemory() int64 {
 	defer r.ctlMu.Unlock()
 	var sum int64
 	for _, c := range r.ctls {
-		sum += c.reserved.Load()
+		// Limits are any positive int64: a sum past the largest stays
+		// there rather than wrap to a negative.
+		sum += min(c.reserved.Load(), math.MaxInt64-sum)
 	}
 	return sum
 }
