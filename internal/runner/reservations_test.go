@@ -86,20 +86,20 @@ func TestQuickSubmitsReserveTheirLimitsUntilTheyEnd(t *testing.T) {
 	g.waitReserved(0)
 }
 
-// Limits large enough to overflow when added together still add up to more
-// than any host has, never to a negative sum.
-func TestHugeLimitsDoNotOverflowTheReservation(t *testing.T) {
+// A job's limit is at most job.MaxMemoryBytes, so Submit can't reserve
+// enough to overflow with fewer than thousands of runs at once. Should the
+// sum ever pass the largest int64 it stays there, never wrapping to a
+// negative; the reservations are made directly, as Submit refuses limits
+// this large.
+func TestHugeReservationsDoNotOverflow(t *testing.T) {
 	g := newTestRig(t)
-	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	huge := testJob()
-	huge.Limits.MemoryBytes = 6 << 60
-	ids := g.submitBlocked(repo, snap, huge, huge)
+	for _, id := range []string{"r-00000000000000a1", "r-00000000000000a2"} {
+		c := g.r.newCtl(id, false, 6<<60)
+		defer g.r.releaseCtl(c, id)
+	}
 	if got := g.r.ReservedMemory(); got != math.MaxInt64 {
 		t.Errorf("reserved memory %d, want %d", got, int64(math.MaxInt64))
 	}
-	close(g.backend.blockCreate)
-	<-ids // both Submits answer before the rig closes
-	<-ids
 }
 
 func TestFailedStartGivesUpItsReservation(t *testing.T) {

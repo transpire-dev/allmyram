@@ -137,8 +137,8 @@ func (r *Runner) ReservedMemory() int64 {
 	defer r.ctlMu.Unlock()
 	var sum int64
 	for _, c := range r.ctls {
-		// Limits are any positive int64: a sum past the largest stays
-		// there rather than wrap to a negative.
+		// A sum past the largest int64 stays there rather than wrap to a
+		// negative.
 		sum += min(c.reserved.Load(), math.MaxInt64-sum)
 	}
 	return sum
