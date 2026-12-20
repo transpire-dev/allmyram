@@ -813,7 +813,12 @@ import Testing
         let api = FixedActions(pages: [secondPage])
         let m = RunDetailModel(runID: "k-check", actions: { api })
         let r = running
-        let follow = Task { await m.follow(r, pause: { _ in withUnsafeCurrentTask { $0?.cancel() } }) }
+        // The first pause cancels and returns; a second throws, so a follow
+        // that went on would end rather than hang the test.
+        let follow = Task { await m.follow(r, pause: { _ in
+            try Task.checkCancellation()
+            withUnsafeCurrentTask { $0?.cancel() }
+        }) }
         await follow.value
         #expect(api.asked.isEmpty)
     }

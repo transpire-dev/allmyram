@@ -231,10 +231,11 @@ public final class RunDetailModel {
     /// Reads page after page until the sink says there is no more, a read
     /// fails, or a page moves the cursor nowhere.
     private func readRest(_ run: Run) async {
-        // A read under way, as Load newer output's, may have begun before
-        // the last frames came; read on from where it ends.
-        if loading { await withCheckedContinuation { readEnded.append($0) } }
         while outputError == nil, !Task.isCancelled {
+            // A read under way, as Load newer output's, may have begun
+            // before the last frames came; read on from where it ends.
+            while loading { await withCheckedContinuation { readEnded.append($0) } }
+            if outputError != nil || Task.isCancelled { return }
             let before = (cursor, pagesRead)
             await readWhole(run)
             if !more || pagesRead == before.1 || cursor == before.0 { return }
