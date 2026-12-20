@@ -72,7 +72,9 @@ gives now.
   "root:self"` included, experiment 30), the CNI network in
   `/etc/allmyram/cni/`, the egress rules, the polkit rule
   `50-allmyram.rules`, and in `/usr/lib/systemd/system/` `allmyram.slice`,
-  `allmyram-jobs.slice` and the containerd, egress, warden and proxy units.
+  `allmyram-jobs.slice`, the containerd, egress, warden and proxy units, and
+  containerd's drop-in `allmyram-containerd.service.d/50-egress-proxy.conf`,
+  which makes it pull through the proxy.
 - The components in `/usr/libexec/allmyram/components`, where the rendered
   config and unit name them: `containerd`, `containerd-shim-runc-v2`,
   `runc`, the CNI plugins in `cni/`, and gVisor's `runsc`,
@@ -165,3 +167,4 @@ page the guest has touched since boot, including pages it has freed.
 | Revision 2: the job data disk, XFS, mounted | 792 |
 | Revision 3: allmyram's containerd, runc, CNI plugins and gVisor from the components file, rendered config and units (accepted 2026-12-02), rebuilt on Tasks 10-13 | 797, 798 |
 | Revision 4: job slices (the systemd cgroup driver, `allmyram-jobs.slice`, the polkit rule; accepted 2026-12-04) | 807, 817, 806, 822 |
+| Revision 5: containerd's proxy drop-in and the proxy's `--host-networks` (one boot, with the Mac busy building and testing; not yet accepted) | 818 |

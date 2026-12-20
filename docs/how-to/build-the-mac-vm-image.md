@@ -4,8 +4,9 @@ Rebuild the image after changing `deploy/vmimage/feature/`,
 `deploy/components.toml` (a component, or one of image `mac`'s pins), or a
 `deploy/linux` template the image's files are rendered from: allmyram's
 containerd config and unit, the runsc settings, the CNI network, the egress
-rules, the polkit rule `50-allmyram.rules`, and the `allmyram.slice`,
-`allmyram-jobs.slice`, egress, warden and proxy units. Every step runs on an Apple-silicon Mac as you, never
+rules, the polkit rule `50-allmyram.rules`, the `allmyram.slice`,
+`allmyram-jobs.slice`, egress, warden and proxy units, and containerd's
+proxy drop-in. Every step runs on an Apple-silicon Mac as you, never
 as root. [Mac VM image](../reference/mac-vm-image.md) describes what the
 image holds; `deploy/vmimage/build.sh --help` and `check.sh --help` describe
 the scripts.

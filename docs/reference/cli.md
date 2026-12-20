@@ -58,7 +58,7 @@ holds it.
 | `join` | joins a Linux runner from an invite (`allmyram-warden install --join` runs it), or with `--sink` a Linux sink (`allmyram-warden install --role sink --join` runs it) |
 | `sink` | the sink service |
 | `install` | installs, joins or upgrades a Mac runner, or with `--role sink` a Mac sink, as the Mac's owner; macOS only (see [Mac runner](mac-runner.md#allmyram-install) and [Add the sink on a Mac](../how-to/collect-telemetry-with-a-sink.md#add-the-sink-on-a-mac)) |
-| `proxy` | the egress proxy alone, inside the Mac runner's VM: `--listen ADDR` (no wildcard) and `--pods DIR`, a file per pod IP naming its run |
+| `proxy` | the egress proxy alone, inside the Mac runner's VM: `--listen ADDR` (no wildcard); `--pods DIR`, a file per pod IP naming its run; and `--host-networks FILE`, the Mac's networks, one prefix per line, refused as the proxy's own and read for every request, which is refused while the file can't be read |
 | `fetch` | downloads one file over HTTPS as an unprivileged user; the installer runs it for gVisor, so no network-facing code runs as root |
 | `git-ssh` | git's ssh during `run`; not for direct use |
 

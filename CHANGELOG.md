@@ -22,8 +22,14 @@ number means anything else.
   refuses the request and logs `local-networks-unknown`. An interface
   prefix shorter than /8 (IPv4) or /32 (IPv6) counts as the address alone,
   and a route that short is ignored, as is a route into the NAT64
-  prefix, whose IPv4 is judged instead. On a Mac runner the
-  proxy runs in the VM and sees the VM's networks, not the Mac's: see
+  prefix, whose IPv4 is judged instead. On a Mac runner the proxy runs in
+  the VM and refuses the Mac's networks too: the runner lists the Mac's
+  interface prefixes in the share's `host-networks`, checks them every 2
+  seconds, and removes the file when it can't read them; the proxy reads it
+  for each request and refuses every request while it can't. `allmyram
+  proxy` takes the new required flag `--host-networks`. The VM has no IPv6
+  route out, but over IPv4 it reaches the Mac's LAN, so a Mac on a public
+  IPv4 subnet needed this: see
   [Inside the VM](docs/reference/mac-runner.md#inside-the-vm).
 - **The egress self-check asks the proxy for each of the host's
   addresses** (all but loopback and link-local) on its canary port, and
@@ -42,8 +48,9 @@ number means anything else.
   `HTTP_PROXY` and `HTTPS_PROXY` and unsets `NO_PROXY`, so registry
   redirects and layer URLs go through the same address checks as a job's
   requests (loopback aside, which Go never sends to a proxy). A registry
-  on a private address is now refused on Linux. The Mac runner's VM image
-  does not carry the drop-in yet: see
+  on a private address is now refused. The Mac runner's VM image, now
+  revision 5, carries the same drop-in, so the VM's containerd pulls through
+  the proxy in the VM: see
   [Services](docs/reference/linux-runner.md#services) and
   [Inside the VM](docs/reference/mac-runner.md#inside-the-vm).
 - **Mac and Linux runners read the registry allowlist (`--registries`)

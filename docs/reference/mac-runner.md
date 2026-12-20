@@ -87,28 +87,53 @@ differs from a Linux runner:
 
 - **The share.** The Mac's `vm-share/`, mounted by virtiofs at
   `/var/lib/allmyram/share`. The warden's staging and logs are `staging/`
-  and `logs/` under it, and the runner writes `pods/<pod ip>` files naming
-  each pod's run. The share enforces no permissions in the VM (every entry
+  and `logs/` under it, the runner writes `pods/<pod ip>` files naming
+  each pod's run, and `host-networks` lists the Mac's networks for the
+  proxy. The share enforces no permissions in the VM (every entry
   reads `0:0`; [experiment 18](../experiments/18-crossing-into-lima-vm.md)),
   so there is no `allmyram-stage` group and no setgid staging.
   `/var/lib/allmyram`, above the mount point, is `0750 root:allmyram-share`,
   a group of just the warden and the proxy, which keeps other VM processes
   off the share.
 - **The proxy.** `allmyram-proxy.service` runs
-  `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods` as
+  `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods
+  --host-networks <share>/host-networks` as
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
   isn't in `allmyram-warden`, containerd's socket group, and its unit hides
-  `/run/allmyram/containerd`. The networks it refuses as the host's own are
-  the VM's, not the Mac's: it cannot see the Mac's interfaces. The Mac's
-  own addresses (all but loopback and link-local) are covered by the egress
-  self-check instead, which fails if the proxy opens a tunnel to any of
-  them on its canary port. The proxy does not refuse the
-  Mac's LAN neighbours on a globally routable IPv6 prefix by rule; whether
-  the VM can route to them at all has not been checked.
-  The VM's containerd does not pull through
-  it: it fetches images, and the redirects registries answer with,
-  directly. The image has no copy of the Linux runner's proxy drop-in for
-  containerd.
+  `/run/allmyram/containerd`.
+- **The Mac's networks.** The proxy refuses the networks of the VM and of
+  the Mac as the host's own. It cannot see the Mac's interfaces, so the
+  runner lists them in the share's `host-networks`, one prefix per line,
+  before the VM starts, and every 2 seconds reads them again and rewrites
+  the file when they changed or when the file was removed or altered. The
+  list is each Mac interface address's on-link prefix; as on Linux, a
+  prefix shorter than /8 (IPv4) or /32 (IPv6) counts as the address alone.
+  A Mac has no `/proc` route tables, so the list leaves out what only the
+  Mac's routing table shows: an on-link prefix that none of the Mac's
+  addresses is in, and a router whose global address is outside the Mac's
+  prefixes. A network the Mac joins is refused up to 2 seconds after the
+  Mac has an address on it. The proxy reads the file for every request and,
+  while it can't, refuses every request (`local-networks-unknown`); the
+  runner removes the file when it can't read the Mac's interfaces or
+  write the list. The egress self-check also fails if the proxy opens a
+  tunnel to any of the Mac's own addresses (all but loopback and
+  link-local) on its canary port.
+- **The VM's network.** The runner's Lima template sets no `networks`, so
+  the VM is on Lima's built-in user-mode network: `192.168.5.0/24`, with
+  the Mac at `192.168.5.2`. Measured on 2026-12-19 (Lima 2.3.1, image
+  revision 5, a Mac with a global IPv6 /64 on two interfaces): the
+  VM has IPv4 only, an IPv6 link-local address and no IPv6 route out, and a
+  TCP connection to a LAN neighbour's or the Mac's global IPv6 address fails
+  with `Network is unreachable`, while one to a LAN neighbour's IPv4
+  address succeeds. So over IPv4 the VM reaches whatever the Mac reaches,
+  its LAN included, and the proxy's rules are what keep a job off it.
+- **Image pulls.** The VM's containerd pulls through the proxy with the
+  Linux runner's drop-in, built into the image as
+  `/usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf`:
+  it sets `HTTP_PROXY` and `HTTPS_PROXY` to `http://10.78.0.1:3128` and
+  unsets `NO_PROXY`, so a registry's redirect or a layer's URL is held to
+  the same checks as a job's request. The proxy logs those requests with
+  client `10.78.0.1`. A pull while the proxy is down fails.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
