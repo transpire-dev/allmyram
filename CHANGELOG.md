@@ -189,7 +189,9 @@ number means anything else.
   agents, which the binary now carries, so a release user no longer needs
   a checkout to get it. It writes it to `~/.claude/skills` and
   `~/.agents/skills`, each when the directory `~/.claude` or `~/.agents`
-  exists, or to `~/.agents/skills` alone when neither does. It replaces only a copy it
+  exists, or to `~/.agents/skills` alone when neither is there. A path
+  it cannot inspect, such as a link to something gone, is reported and
+  nothing is installed in its place. It replaces only a copy it
   wrote itself and nobody changed since; a link is left alone, and
   anything else is refused with an `mv` command to move it aside. See
   [`allmyram link-skill`](docs/reference/link-skill.md).
