@@ -26,15 +26,12 @@ const hostNetworksInterval = 2 * time.Second
 // networks file at path, where the VM's proxy reads them for every request.
 // It writes the file before it returns, so a VM started after it finds the
 // list, and fails if it can't. It then checks every interval, until ctx is
-// done, and closes the channel it returned when it stops. When read fails it
-// removes the file: the proxy then refuses every request, rather than let a
-// job reach a network the Mac has just joined.
+// done, and closes the channel it returned when it stops. When it can't read
+// the networks or write the file it removes the file: the proxy then refuses
+// every request, rather than let a job reach a network the Mac has just
+// joined.
 func keepHostNetworks(ctx context.Context, path string, interval time.Duration, read func() ([]netip.Prefix, error), log *slog.Logger) (<-chan struct{}, error) {
-	nets, err := read()
-	if err != nil {
-		return nil, fmt.Errorf("read the Mac's networks for the VM's proxy: %w", err)
-	}
-	if _, err := egress.SyncNetworksFile(path, nets); err != nil {
+	if _, err := syncHostNetworks(path, read); err != nil {
 		return nil, fmt.Errorf("list the Mac's networks for the VM's proxy: %w", err)
 	}
 	stopped := make(chan struct{})
@@ -49,30 +46,37 @@ func keepHostNetworks(ctx context.Context, path string, interval time.Duration, 
 				return
 			case <-t.C:
 			}
-			nets, err := read()
+			changed, err := syncHostNetworks(path, read)
 			if err != nil {
+				// A list that may be out of date must not stay where the proxy
+				// reads it.
 				if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 					err = errors.Join(err, rerr)
 				}
 				if !failing {
-					log.Error("read the Mac's networks; the VM's proxy refuses every request until they can be read", "err", err)
+					log.Error("list the Mac's networks for the VM's proxy; it refuses every request until they are listed", "file", path, "err", err)
 				}
 				failing = true
 				continue
 			}
 			if failing {
-				log.Info("read the Mac's networks again")
+				log.Info("listed the Mac's networks for the VM's proxy again")
 				failing = false
 			}
-			changed, err := egress.SyncNetworksFile(path, nets)
-			if err != nil {
-				log.Error("list the Mac's networks for the VM's proxy", "file", path, "err", err)
-				continue
-			}
 			if changed {
-				log.Info("listed the Mac's networks for the VM's proxy", "networks", len(nets))
+				log.Info("listed the Mac's networks for the VM's proxy", "file", path)
 			}
 		}
 	}()
 	return stopped, nil
+}
+
+// syncHostNetworks reads the Mac's networks and makes the file at path list
+// them, reporting whether it wrote.
+func syncHostNetworks(path string, read func() ([]netip.Prefix, error)) (bool, error) {
+	nets, err := read()
+	if err != nil {
+		return false, fmt.Errorf("read the Mac's networks: %w", err)
+	}
+	return egress.SyncNetworksFile(path, nets)
 }

@@ -479,7 +479,7 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	}
 	// The VM's proxy cannot see the Mac's interfaces; it reads them here.
 	netsCtx, stopNets := context.WithCancel(ctx)
-	netsStopped, err := keepHostNetworks(netsCtx, filepath.Join(cfg.ShareDir(), hostNetworksFile), hostNetworksInterval, egress.HostNetworks, slog.Default())
+	netsStopped, err := keepHostNetworks(netsCtx, filepath.Join(cfg.ShareDir(), limavm.HostNetworksFile), hostNetworksInterval, egress.HostNetworks, slog.Default())
 	if err != nil {
 		stopNets()
 		return err

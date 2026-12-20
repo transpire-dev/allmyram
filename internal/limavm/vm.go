@@ -40,6 +40,10 @@ const (
 	// GuestShare is where the VM sees the share, and where the image and the
 	// warden expect it.
 	GuestShare = "/var/lib/allmyram/share"
+	// HostNetworksFile, in the share, lists the Mac's networks, which the
+	// VM's proxy refuses as its own (internal/egress's networks file). The
+	// image's proxy unit names it; the runner keeps it current.
+	HostNetworksFile = "host-networks"
 	// hashFile, in Home, holds the sha256 of the template the VM was created from.
 	hashFile = "allmyram.template-sha256"
 	// cleanStopFile, in Home, exists only while the VM is stopped and its

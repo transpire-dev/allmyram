@@ -52,7 +52,7 @@ func TestPodRunID(t *testing.T) {
 
 func TestProxyRefusesWildcard(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir(), "--host-networks", filepath.Join(t.TempDir(), hostNetworksFile)}, strings.NewReader(""), &stdout, &stderr)
+	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir(), "--host-networks", filepath.Join(t.TempDir(), limavm.HostNetworksFile)}, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
 	}
@@ -85,7 +85,7 @@ func TestProxyRequiresHostNetworks(t *testing.T) {
 // The VM's proxy refuses the networks the runner lists in the share as well
 // as the VM's own, and refuses everything while that file can't be read.
 func TestVMProxyRefusesHostNetworksFile(t *testing.T) {
-	file := filepath.Join(t.TempDir(), hostNetworksFile)
+	file := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	p := newVMProxy(netip.MustParseAddrPort("10.78.0.1:3128"), t.TempDir(), file, io.Discard)
 	if _, err := p.LocalNetworks(); err == nil {
 		t.Error("no file: LocalNetworks gave no error")
@@ -112,7 +112,7 @@ func TestHostNetworksFileIsWhereTheVMProxyReadsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "--host-networks " + path.Join(limavm.GuestShare, hostNetworksFile) + "\n"
+	want := "--host-networks " + path.Join(limavm.GuestShare, limavm.HostNetworksFile) + "\n"
 	for _, f := range files {
 		if path.Base(f.Path) == "allmyram-proxy.service" {
 			if !strings.Contains(string(f.Content), want) {

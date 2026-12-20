@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/egress"
 	"allmyram.org/internal/vmimage"
 	"allmyram.org/internal/vmpayload"
 	"allmyram.org/internal/warden"
@@ -170,6 +171,8 @@ func integrationConfig(t *testing.T) Config {
 	if err := os.MkdirAll(cfg.ShareDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The VM's proxy refuses every request without the Mac's networks.
+	writeHostNetworks(t, cfg.ShareDir)
 	t.Cleanup(func() {
 		if os.Getenv("KEEPVM") != "" {
 			t.Logf("KEEP home %s", cfg.Home)
@@ -361,5 +364,17 @@ func TestOtherLimaUntouched(t *testing.T) {
 		if after[home] != before {
 			t.Errorf("limactl list for LIMA_HOME=%q changed:\nbefore: %s\nafter:  %s", home, before, after[home])
 		}
+	}
+}
+
+// writeHostNetworks lists the Mac's networks in share, as the runner does.
+func writeHostNetworks(t *testing.T, share string) {
+	t.Helper()
+	nets, err := egress.HostNetworks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := egress.WriteNetworksFile(filepath.Join(share, HostNetworksFile), nets); err != nil {
+		t.Fatal(err)
 	}
 }

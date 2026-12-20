@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/egress"
+	"allmyram.org/internal/limavm"
 )
 
 // waitUntil polls cond every few milliseconds for up to 5 seconds.
@@ -62,7 +63,7 @@ func fileHolds(path string, want []netip.Prefix) bool {
 // them, so that the VM's proxy refuses every request rather than miss a new
 // neighbour.
 func TestKeepHostNetworks(t *testing.T) {
-	path := filepath.Join(t.TempDir(), hostNetworksFile)
+	path := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	home := []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("2601:645:500:a660::/64")}
 	src := &networksSource{nets: home}
 	var logBuf bytes.Buffer
@@ -104,7 +105,7 @@ func TestKeepHostNetworks(t *testing.T) {
 	}
 	logMu.Lock()
 	defer logMu.Unlock()
-	for _, want := range []string{"level=ERROR msg=\"read the Mac's networks", "no buffer space"} {
+	for _, want := range []string{"level=ERROR msg=\"list the Mac's networks for the VM's proxy", "no buffer space"} {
 		if !strings.Contains(logBuf.String(), want) {
 			t.Errorf("log lacks %q:\n%s", want, logBuf.String())
 		}
@@ -114,7 +115,7 @@ func TestKeepHostNetworks(t *testing.T) {
 // A runner that can't list the Mac's networks at start-up doesn't start the
 // VM: the proxy in it would refuse every request.
 func TestKeepHostNetworksFailsWhenFirstReadFails(t *testing.T) {
-	path := filepath.Join(t.TempDir(), hostNetworksFile)
+	path := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	read := func() ([]netip.Prefix, error) { return nil, errors.New("getifaddrs failed") }
 	if _, err := keepHostNetworks(context.Background(), path, time.Hour, read, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "getifaddrs failed") {
 		t.Errorf("err %v, want the read's", err)

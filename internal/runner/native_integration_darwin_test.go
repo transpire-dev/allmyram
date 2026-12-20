@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/egress"
 	"allmyram.org/internal/limavm"
 	"allmyram.org/internal/tartvm"
 	"allmyram.org/internal/vmimage"
@@ -73,6 +74,14 @@ func testNativeSubmission(t *testing.T, backend, archive string, argv []string, 
 		share := filepath.Join(home, "share")
 		cfg.StagingRoot = filepath.Join(share, "staging")
 		if err := os.MkdirAll(cfg.StagingRoot, 0700); err != nil {
+			t.Fatal(err)
+		}
+		// The VM's proxy refuses every request without the Mac's networks.
+		nets, err := egress.HostNetworks()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := egress.WriteNetworksFile(filepath.Join(share, limavm.HostNetworksFile), nets); err != nil {
 			t.Fatal(err)
 		}
 		vm, err := limavm.New(limavm.Config{Limactl: limactl, Home: filepath.Join(home, "lima"), ShareDir: share, BinDir: filepath.Join(home, "bin"), Image: vmimage.Raw(home), ImageSHA512: vmimage.SHA512, CPUs: 4, Memory: "8GiB"})

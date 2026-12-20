@@ -50,10 +50,6 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// hostNetworksFile is where in the share the Mac runner lists the Mac's
-// networks for the VM's proxy (internal/egress's networks file).
-const hostNetworksFile = "host-networks"
-
 // newVMProxy is the Mac VM's egress proxy: it names runs by the files in
 // pods, and refuses the networks listed in hostNets, the Mac's, as well as
 // the VM's own. It runs in the VM and cannot see the Mac's interfaces.

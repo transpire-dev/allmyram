@@ -116,7 +116,7 @@ func TestSyncNetworksFile(t *testing.T) {
 func TestProxyRefusesNetworksInFile(t *testing.T) {
 	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
 	path := filepath.Join(t.TempDir(), "host-networks")
-	own := func() ([]netip.Prefix, error) { return prefixes("192.168.5.0/24"), nil }
+	own := func() ([]netip.Prefix, error) { return prefixes("2a01:4f8:1:2::/64"), nil }
 	h := startProxy(t, &Proxy{Resolver: resolverOf(), LocalNetworks: WithNetworksFile(own, path)}, up)
 	const neighbour = "[2601:645:500:a660::99]:22"
 
@@ -139,8 +139,10 @@ func TestProxyRefusesNetworksInFile(t *testing.T) {
 		t.Errorf("listed network: status %d body %q, want 403 naming the rule", code, body)
 	}
 	// The proxy's own networks still count.
-	if _, resp := connect(t, h.addr, "192.168.5.2:22"); resp.StatusCode != 403 {
+	if _, resp := connect(t, h.addr, "[2a01:4f8:1:2::99]:22"); resp.StatusCode != 403 {
 		t.Errorf("own network: status %d, want 403", resp.StatusCode)
+	} else if body, _ := io.ReadAll(resp.Body); !strings.Contains(string(body), "local-network:2a01:4f8:1:2::99") {
+		t.Errorf("own network: body %q names no local-network rule", body)
 	}
 	if err := WriteNetworksFile(path, prefixes("192.168.1.0/24")); err != nil {
 		t.Fatal(err)
