@@ -167,4 +167,4 @@ page the guest has touched since boot, including pages it has freed.
 | Revision 2: the job data disk, XFS, mounted | 792 |
 | Revision 3: allmyram's containerd, runc, CNI plugins and gVisor from the components file, rendered config and units (accepted 2026-12-02), rebuilt on Tasks 10-13 | 797, 798 |
 | Revision 4: job slices (the systemd cgroup driver, `allmyram-jobs.slice`, the polkit rule; accepted 2026-12-04) | 807, 817, 806, 822 |
-| Revision 5: containerd's proxy drop-in and the proxy's `--host-networks` (one boot, with the Mac busy building and testing; not yet accepted) | 818 |
+| Revision 5: containerd's proxy drop-in and the proxy's `--host-networks` (two warm boots, with the Mac busy; not yet accepted) | 818, 812 |

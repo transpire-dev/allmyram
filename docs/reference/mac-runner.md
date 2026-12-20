@@ -133,7 +133,9 @@ differs from a Linux runner:
   it sets `HTTP_PROXY` and `HTTPS_PROXY` to `http://10.78.0.1:3128` and
   unsets `NO_PROXY`, so a registry's redirect or a layer's URL is held to
   the same checks as a job's request. The proxy logs those requests with
-  client `10.78.0.1`. A pull while the proxy is down fails.
+  client `10.78.0.1`. While the proxy is down a pull fails. Go never sends
+  `localhost` or a loopback address to a proxy, so containerd fetches
+  those directly, from the VM's own loopback.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
