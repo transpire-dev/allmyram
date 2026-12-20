@@ -71,7 +71,9 @@ func (l *holderLog) rotate() {
 	}
 	f, err := os.OpenFile(l.path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
-		// The old file, now log.1, takes the lines.
+		// Put the log back where the errors that name it point, and let
+		// the next line try again.
+		os.Rename(l.path+".1", l.path)
 		return
 	}
 	l.f.Close()
