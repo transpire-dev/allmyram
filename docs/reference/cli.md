@@ -556,11 +556,13 @@ laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 
 `HOARDABLE` is the memory left on the runner for new jobs at its latest
 heartbeat: what the host could free, less the owner's reserve and the part
 of running jobs' memory limits they have not used yet. `TOTAL` is all the
-memory the runner lends, counting what its running jobs hold; it stays
-level as jobs take memory, so it measures use, not room. Each is `-` with
+memory the runner offers, counting what its running jobs hold; it does
+not fall as jobs take memory, so it says how much the runner offers, not
+how much room is left. Each is `-` with
 no reading. An older runner, or one whose heartbeats go through an older
 sink, does not report what is left: its `HOARDABLE` is `-`, and while it
-is up the verdict needs attention until both are upgraded. `HOST CERT` is when the runner's host certificate ends,
+is up and reports its total the verdict needs attention until both are
+upgraded. `HOST CERT` is when the runner's host certificate ends,
 as the laptop last saw it, or `not seen yet`. A sink that did not answer
 prints `sink collector: did not answer:` and the reason (the same reasons
 as [`runs`](#when-the-sink-cannot-answer)), or `sink collector: could not

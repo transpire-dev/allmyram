@@ -95,14 +95,14 @@ number means anything else.
   memory limits less the memory they hold that can't be reclaimed). A job
   reserves its limit as soon as the runner records it, so jobs submitted
   together don't count the same memory twice, and gives it up once its
-  sandbox is stopped. `allmyram hoard`'s `HOARDABLE` column and Hoard.app show
-  it, and a new `TOTAL` column shows the total, which keeps its meaning
+  sandbox is stopped. `allmyram hoard`'s `HOARDABLE` column and Hoard.app
+  show it, and a new `TOTAL` column shows the total, which keeps its meaning
   in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
   query. The sink's `runners` query, `follow` heartbeats, `hoard --json`
   and `serve` gain `available_for_jobs_bytes`. It is null from an older
   runner or through an older sink: `HOARDABLE` shows `-`, and while that
-  runner is up the verdict needs attention, saying so. The runner still
-  does not refuse a job for memory.
+  runner is up and reports its total the verdict needs attention, saying
+  so. The runner still does not refuse a job for memory.
 
 ## v0.1.4 (2026-12-19)
 
