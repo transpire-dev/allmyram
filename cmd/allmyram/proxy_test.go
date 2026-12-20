@@ -5,11 +5,18 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/netip"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"allmyram.org/internal/egress"
+	"allmyram.org/internal/hostrender"
+	"allmyram.org/internal/limavm"
 )
 
 func TestPodRunID(t *testing.T) {
@@ -45,7 +52,7 @@ func TestPodRunID(t *testing.T) {
 
 func TestProxyRefusesWildcard(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir()}, strings.NewReader(""), &stdout, &stderr)
+	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir(), "--host-networks", filepath.Join(t.TempDir(), hostNetworksFile)}, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
 	}
@@ -62,4 +69,57 @@ func TestProxyRequiresPodsDir(t *testing.T) {
 	if !strings.Contains(stderr.String(), "--pods is required") {
 		t.Errorf("stderr: %q", stderr.String())
 	}
+}
+
+func TestProxyRequiresHostNetworks(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"proxy", "--listen", "10.78.0.1:3128", "--pods", t.TempDir()}, strings.NewReader(""), &stdout, &stderr)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "--host-networks is required") {
+		t.Errorf("stderr: %q", stderr.String())
+	}
+}
+
+// The VM's proxy refuses the networks the runner lists in the share as well
+// as the VM's own, and refuses everything while that file can't be read.
+func TestVMProxyRefusesHostNetworksFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), hostNetworksFile)
+	p := newVMProxy(netip.MustParseAddrPort("10.78.0.1:3128"), t.TempDir(), file, io.Discard)
+	if _, err := p.LocalNetworks(); err == nil {
+		t.Error("no file: LocalNetworks gave no error")
+	}
+	neighbours := netip.MustParsePrefix("2601:645:500:a660::/64")
+	if err := egress.WriteNetworksFile(file, []netip.Prefix{neighbours}); err != nil {
+		t.Fatal(err)
+	}
+	nets, err := p.LocalNetworks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(nets, neighbours) {
+		t.Errorf("LocalNetworks %v lacks the file's %v", nets, neighbours)
+	}
+	if !slices.ContainsFunc(nets, func(p netip.Prefix) bool { return p.Contains(netip.MustParseAddr("127.0.0.1")) }) {
+		t.Errorf("LocalNetworks %v lacks this machine's own", nets)
+	}
+}
+
+// The runner writes the file where the image's proxy unit reads it.
+func TestHostNetworksFileIsWhereTheVMProxyReadsIt(t *testing.T) {
+	files, err := hostrender.MacImage(hostrender.Images["mac"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "--host-networks " + path.Join(limavm.GuestShare, hostNetworksFile) + "\n"
+	for _, f := range files {
+		if path.Base(f.Path) == "allmyram-proxy.service" {
+			if !strings.Contains(string(f.Content), want) {
+				t.Errorf("the VM's proxy unit lacks %q:\n%s", want, f.Content)
+			}
+			return
+		}
+	}
+	t.Fatal("the VM image has no proxy unit")
 }

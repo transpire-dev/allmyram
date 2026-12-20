@@ -25,10 +25,11 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("proxy", "to serve the egress proxy by itself, as the Mac runner's VM does (systemd starts it as allmyram-proxy). It logs each decision to stdout, naming the run whose pod made the request, until SIGINT or SIGTERM.", stderr)
 	listen := fs.String("listen", "", "address to listen on, such as 10.78.0.1:3128 (a wildcard address is refused)")
 	pods := fs.String("pods", "", "directory holding one file per pod IP, whose content is the run's ID")
+	hostNets := fs.String("host-networks", "", "file listing the networks of the machine the VM runs on, one prefix per line, refused as the proxy's own; read for every request, which is refused while it can't be")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	if !requireFlags(fs, stderr, requiredFlag{"listen", *listen}, requiredFlag{"pods", *pods}) {
+	if !requireFlags(fs, stderr, requiredFlag{"listen", *listen}, requiredFlag{"pods", *pods}, requiredFlag{"host-networks", *hostNets}) {
 		return 2
 	}
 	addr, err := netip.ParseAddrPort(*listen)
@@ -42,18 +43,29 @@ func runProxy(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	proxy := &egress.Proxy{
-		Listen:   addr,
-		Resolver: net.DefaultResolver,
-		Dial:     (&net.Dialer{}).DialContext,
-		Log:      stdout,
-		RunIDFor: func(ip netip.Addr) string { return podRunID(*pods, ip) },
-	}
-	if err := proxy.Serve(ctx); err != nil {
+	if err := newVMProxy(addr, *pods, *hostNets, stdout).Serve(ctx); err != nil {
 		fmt.Fprintf(stderr, "allmyram proxy: %v\n", err)
 		return 1
 	}
 	return 0
+}
+
+// hostNetworksFile is where in the share the Mac runner lists the Mac's
+// networks for the VM's proxy (internal/egress's networks file).
+const hostNetworksFile = "host-networks"
+
+// newVMProxy is the Mac VM's egress proxy: it names runs by the files in
+// pods, and refuses the networks listed in hostNets, the Mac's, as well as
+// the VM's own. It runs in the VM and cannot see the Mac's interfaces.
+func newVMProxy(addr netip.AddrPort, pods, hostNets string, log io.Writer) *egress.Proxy {
+	return &egress.Proxy{
+		Listen:        addr,
+		Resolver:      net.DefaultResolver,
+		Dial:          (&net.Dialer{}).DialContext,
+		Log:           log,
+		RunIDFor:      func(ip netip.Addr) string { return podRunID(pods, ip) },
+		LocalNetworks: egress.WithNetworksFile(egress.HostNetworks, hostNets),
+	}
 }
 
 // podRunID is the run whose pod has address ip: the content of dir/<ip>,

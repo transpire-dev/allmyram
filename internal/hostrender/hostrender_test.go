@@ -358,7 +358,7 @@ func TestUnitsNameOwnContainerd(t *testing.T) {
 				}
 			}
 		case "allmyram-proxy.service":
-			for _, want := range []string{"After=allmyram-egress.service allmyram-containerd.service\n", "InaccessiblePaths=/run/allmyram/containerd\n", "--pods /var/lib/allmyram/share/pods\n"} {
+			for _, want := range []string{"After=allmyram-egress.service allmyram-containerd.service\n", "InaccessiblePaths=/run/allmyram/containerd\n", "--pods /var/lib/allmyram/share/pods --host-networks /var/lib/allmyram/share/host-networks\n"} {
 				if !strings.Contains(string(f.Content), want) {
 					t.Errorf("%s lacks %q", f.Path, want)
 				}

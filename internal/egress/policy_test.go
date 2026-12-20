@@ -123,7 +123,7 @@ func TestLocalNetworks(t *testing.T) {
 // The default source is this machine's own interfaces: every address on
 // them falls in a network it returns.
 func TestHostNetworksCoverEveryInterfaceAddress(t *testing.T) {
-	nets, err := hostNetworks()
+	nets, err := HostNetworks()
 	if err != nil {
 		t.Fatal(err)
 	}

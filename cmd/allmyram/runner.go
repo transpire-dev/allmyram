@@ -477,6 +477,15 @@ func serveLimaRunner(ctx context.Context, configPath string, cfg runner.Config, 
 	if err := prepareShareDirs(cfg); err != nil {
 		return err
 	}
+	// The VM's proxy cannot see the Mac's interfaces; it reads them here.
+	netsCtx, stopNets := context.WithCancel(ctx)
+	netsStopped, err := keepHostNetworks(netsCtx, filepath.Join(cfg.ShareDir(), hostNetworksFile), hostNetworksInterval, egress.HostNetworks, slog.Default())
+	if err != nil {
+		stopNets()
+		return err
+	}
+	// Runs before the VM's stop above, once the runs have stopped.
+	defer func() { stopNets(); <-netsStopped }()
 
 	r = runner.New(cfg, backend)
 	return serveMacRunner(ctx, cfg, id, r, native, backend)

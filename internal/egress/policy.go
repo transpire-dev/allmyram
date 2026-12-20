@@ -161,9 +161,12 @@ func localNetworks(addrs []net.Addr) []netip.Prefix {
 	return out
 }
 
-// hostNetworks is the networks on this machine's interfaces and its on-link
-// routes, read afresh.
-func hostNetworks() ([]netip.Prefix, error) {
+// HostNetworks is the networks on this machine's interfaces and, on Linux,
+// its on-link routes, read afresh: what a Proxy with no LocalNetworks
+// refuses, and what a Mac runner hands the proxy in its VM. A Mac has no
+// /proc route tables, so there it is the interface addresses' networks
+// alone.
+func HostNetworks() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err

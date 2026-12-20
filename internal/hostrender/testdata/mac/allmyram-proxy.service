@@ -1,7 +1,10 @@
 # The egress proxy on its own, for the Mac runner's VM, where the runner
 # itself stays on the Mac. internal/hostrender renders it into the VM image
 # (usr/lib/systemd/system/allmyram-proxy.service). It maps a pod's address to
-# its run through /var/lib/allmyram/share/pods/<ip>, files the Mac runner writes.
+# its run through /var/lib/allmyram/share/pods/<ip>, files the Mac runner writes. It
+# refuses the Mac's networks as well as the VM's: the runner keeps
+# /var/lib/allmyram/share/host-networks up to date, and while that file can't be read the
+# proxy refuses every request.
 [Unit]
 Description=allmyram egress proxy: the jobs' only way out of the VM
 # The bridge holds 10.78.0.1, so the proxy cannot listen before it exists.
@@ -22,7 +25,7 @@ Group=allmyram-proxy
 # it cannot see containerd's directory either.
 SupplementaryGroups=allmyram-share
 InaccessiblePaths=/run/allmyram/containerd
-ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods /var/lib/allmyram/share/pods
+ExecStart=/usr/local/bin/allmyram proxy --listen 10.78.0.1:3128 --pods /var/lib/allmyram/share/pods --host-networks /var/lib/allmyram/share/host-networks
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

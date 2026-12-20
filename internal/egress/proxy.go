@@ -375,7 +375,7 @@ func forward(req *http.Request, up io.Writer) error {
 
 func (p *Proxy) localNetworks() ([]netip.Prefix, error) {
 	if p.LocalNetworks == nil {
-		return hostNetworks()
+		return HostNetworks()
 	}
 	return p.LocalNetworks()
 }
