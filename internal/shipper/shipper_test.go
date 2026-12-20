@@ -342,7 +342,9 @@ func TestShipsBufferedRecordsToSink(t *testing.T) {
 }
 
 func TestRejectedBatchDiscarded(t *testing.T) {
-	env := newSink(t, 1<<10)
+	// Room for a heartbeat, which is over 1 KiB, and not for the 2 KiB
+	// records meant to be rejected.
+	env := newSink(t, 3<<9)
 	env.connect()
 	log, logs := testLogger(t, "shipper")
 	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
@@ -1058,7 +1060,9 @@ func TestNotConnectedWaitsForSink(t *testing.T) {
 // A sink rejecting batch after batch gets one warning, and another only
 // after a batch went through.
 func TestRejectedBatchesLoggedOnceUntilSuccess(t *testing.T) {
-	env := newSink(t, 1<<10)
+	// Room for a heartbeat, which is over 1 KiB, and not for the 2 KiB
+	// records meant to be rejected.
+	env := newSink(t, 3<<9)
 	env.connect()
 	log, logs := testLogger(t, "shipper")
 	s := newShipper(t, filepath.Join(t.TempDir(), "telemetry"), env.exp, log)
