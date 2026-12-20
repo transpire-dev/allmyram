@@ -172,6 +172,16 @@ number means anything else.
   After a failed read, as on a laptop with no sink, nothing more is read
   until Try again succeeds.
 
+- **A page of a run's output costs less.** `allmyram serve` keeps what it
+  read of the ledger for a run's output, or a cancel, and reads it again
+  when a ledger file has changed, or after a read that missed a file: with
+  a year of ledger weeks, the laptop's part of a page went from 37 ms to
+  under 1 ms. The sink is asked to read only the hourly files from an hour
+  before the run's submit to now, in place of every file it keeps; a run
+  with no submit in the ledger, such as one this laptop only attached to,
+  is still read from every file. Every sink with the `output` query takes
+  this window.
+
 ### The agent skill
 
 - **`allmyram link-skill` installs the `using-allmyram` skill** for coding
@@ -187,17 +197,6 @@ number means anything else.
   Hoard and shows what is installed where. The skill is a copy: after an
   upgrade whose skill differs, Settings offers to replace a copy you have
   not changed.
-### Hoard, the Mac app
-
-- **A page of a run's output costs less.** `allmyram serve` keeps what it
-  read of the ledger for a run's output, or a cancel, and reads it again
-  when a ledger file has changed, or after a read that missed a file: with
-  a year of ledger weeks, the laptop's part of a page went from 37 ms to
-  under 1 ms. The sink is asked to read only the hourly files from an hour
-  before the run's submit to now, in place of every file it keeps; a run
-  with no submit in the ledger, such as one this laptop only attached to,
-  is still read from every file. Every sink with the `output` query takes
-  this window.
 
 ## v0.1.4 (2026-12-19)
 
