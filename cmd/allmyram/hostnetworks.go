@@ -51,9 +51,8 @@ func keepHostNetworks(ctx context.Context, path string, interval time.Duration, 
 				// A list that may be out of date must not stay where the proxy
 				// reads it.
 				if rerr := os.Remove(path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-					err = errors.Join(err, rerr)
-				}
-				if !failing {
+					log.Error("list the Mac's networks for the VM's proxy, or remove the old list; the proxy may still use it", "file", path, "err", errors.Join(err, rerr))
+				} else if !failing {
 					log.Error("list the Mac's networks for the VM's proxy; it refuses every request until they are listed", "file", path, "err", err)
 				}
 				failing = true
