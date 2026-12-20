@@ -55,7 +55,7 @@ func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
 		Read:     samples(first, second),
 		Runs:     func() []RunGauge { return runs },
 		Shipper:  func() ShipperStats { return shipper },
-		Reserved: func() int64 { return 512 << 20 },
+		Reserved: func() int64 { return 3 * gib / 2 },
 		Reserve:  4 * gib,
 		ARCShare: 0.5,
 		Started:  started,
@@ -82,8 +82,8 @@ func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
 		t.Errorf("at %v, prev %v, uptime %v", hb.At, hb.PrevAt, hb.Uptime)
 	}
 	// 2 GiB is free beyond the reserve; the job's 1 GiB of anon memory
-	// counts toward the total lent, and 512 MiB of its limit it may still
-	// use comes off what is left.
+	// counts toward the total lent, and the 512 MiB more its 1.5 GiB limit
+	// lets it take comes off what is left.
 	if hb.Hoardable != 3*gib || hb.AvailableForJobs != 2*gib-512<<20 {
 		t.Errorf("hoardable %d, available for jobs %d, want 3 GiB and 1.5 GiB", hb.Hoardable, hb.AvailableForJobs)
 	}

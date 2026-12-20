@@ -91,10 +91,11 @@ number means anything else.
   level as they filled the host: three 16 GiB jobs on a 64 GiB host left
   it near 56 GiB. Heartbeats now also carry
   `allmyram.host.memory.available_for_jobs`: what the host could free,
-  less `owner_reserve`, less the part of each running job's memory limit
-  it has not used yet. A job reserves its whole limit as soon as the
-  runner records it, so jobs submitted together don't count the same
-  memory twice. `allmyram hoard`'s `HOARDABLE` column and Hoard.app show
+  less `owner_reserve`, less what running jobs may still take (their
+  memory limits less the memory they hold that can't be reclaimed). A job
+  reserves its limit as soon as the runner records it, so jobs submitted
+  together don't count the same memory twice, and gives it up once its
+  sandbox is stopped. `allmyram hoard`'s `HOARDABLE` column and Hoard.app show
   it, and a new `TOTAL` column shows the total, which keeps its meaning
   in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
   query. The sink's `runners` query, `follow` heartbeats, `hoard --json`

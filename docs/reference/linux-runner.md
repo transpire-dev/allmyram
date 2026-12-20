@@ -519,15 +519,16 @@ which the sink's `usage` query compares use against, not of what is left.
 
 Memory available for jobs is what is left: `MemAvailable`, plus
 `zfs_cache_share` of the ZFS cache above `c_min`, less `owner_reserve`
-(again never more than the host's memory less `owner_reserve`), less each
-running job's memory limit minus its memory at the runner's latest status
-poll of it. A job reserves its whole limit from the moment the runner
-records it, before its sandbox exists, so jobs submitted together don't
-count the same memory twice; it gives the reservation up when it ends,
-however it ends. The figure is never negative. The runner reports it; it
-does not refuse jobs by it. A job's page cache counts as in use here,
-though the kernel could reclaim it, so a job with much cache reserves a
-little less than it could still take.
+(again never more than the host's memory less `owner_reserve`), less what
+running jobs may still take: the sum of their memory limits less the
+memory they hold that can't be reclaimed, read from `jobs_cgroup`. Their
+page cache is not credited, since `MemAvailable` already counts it as free
+and a job can trade it for memory of its own as it grows. Without
+`jobs_cgroup` the whole of every limit is reserved. A job reserves its
+limit from the moment the runner records it, before its sandbox exists,
+so jobs submitted together don't count the same memory twice; it gives the
+reservation up once its sandbox is stopped, however it ends. The figure is
+never negative. The runner reports it; it does not refuse jobs by it.
 
 ## Telemetry buffering
 

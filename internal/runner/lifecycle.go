@@ -175,9 +175,10 @@ type Runner struct {
 // is stopped and recorded (or the runner shuts down).
 type runCtl struct {
 	native bool
-	// memoryLimit is the run's memory limit, reserved from Submit until
-	// this process lets go of the run (see UnusedReservations).
-	memoryLimit  int64
+	// reserved is the run's memory limit while it is reserved: from Submit
+	// until its sandbox is stopped or this process lets go of the run, then
+	// 0 (see ReservedMemory).
+	reserved     atomic.Int64
 	createCtx    context.Context
 	cancelCreate context.CancelFunc
 	cancelOnce   sync.Once
@@ -425,7 +426,8 @@ func (r *Runner) clearPodMap() {
 
 func (r *Runner) newCtl(runID string, native bool, memoryLimit int64) *runCtl {
 	ctx, cancel := context.WithCancel(r.ctx)
-	c := &runCtl{native: native, memoryLimit: memoryLimit, createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
+	c := &runCtl{native: native, createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
+	c.reserved.Store(memoryLimit)
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	r.ctls[runID] = c
@@ -1271,6 +1273,10 @@ func (r *Runner) endStep(e *ending) error {
 		}
 		r.stopFailed.Delete(e.runID)
 		e.stopped = true
+		// The sandbox is gone, and the memory it could take with it.
+		if c := r.ctl(e.runID); c != nil {
+			c.reserved.Store(0)
+		}
 	}
 	// Retried on every attempt until done: the staged directory it needs
 	// is removed only below.

@@ -17,8 +17,8 @@ type HeartbeatSource struct {
 	Read    func() (hostmetrics.Sample, error)
 	Runs    func() []RunGauge   // nil for none
 	Shipper func() ShipperStats // nil for an empty shipper
-	// Reserved is the part of running jobs' memory limits they do not use
-	// yet, taken off what is left for new jobs; nil for none.
+	// Reserved is the sum of the memory limits of the runs in flight (see
+	// hostmetrics.AvailableForJobs); nil for none.
 	Reserved func() int64
 	Reserve  int64     // the owner's memory reserve, in bytes
 	ARCShare float64   // the share of the ZFS cache counted as hoardable

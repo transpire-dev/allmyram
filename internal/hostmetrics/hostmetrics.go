@@ -50,11 +50,17 @@ func Hoardable(s Sample, reserve int64, arcShare float64) int64 {
 
 // AvailableForJobs is the memory left for new jobs: what the kernel can free
 // plus arcShare of the ZFS cache above its floor, less the owner's reserve,
-// capped at MemTotal-reserve, less unusedReservations, the part of running
-// jobs' memory limits they do not use yet (those jobs may still grow into
-// it). It is never negative.
-func AvailableForJobs(s Sample, reserve int64, arcShare float64, unusedReservations int64) int64 {
-	a := min(s.MemAvailable+arcCounted(s, arcShare)-reserve, s.MemTotal-reserve) - unusedReservations
+// capped at MemTotal-reserve, less what running jobs may still take.
+// reservedLimits is the sum of those jobs' memory limits; they may still
+// take all of it but the memory they hold that cannot be reclaimed
+// (JobsUnreclaimable), which MemAvailable already leaves out. Their page
+// cache counts as free in MemAvailable, so it is not credited: a job can
+// trade it for anonymous memory as it grows. With no jobs cgroup to read,
+// JobsUnreclaimable is 0 and the whole of every limit is reserved. It is
+// never negative.
+func AvailableForJobs(s Sample, reserve int64, arcShare float64, reservedLimits int64) int64 {
+	mayTake := max(0, reservedLimits-s.JobsUnreclaimable)
+	a := min(s.MemAvailable+arcCounted(s, arcShare)-reserve, s.MemTotal-reserve) - mayTake
 	return max(0, a)
 }
 
