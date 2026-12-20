@@ -80,6 +80,16 @@ func (b *usageBook) take(runID string) runUsage {
 	return u
 }
 
+// memory returns the run's memory.current at its latest poll, 0 before one.
+func (b *usageBook) memory(runID string) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if u := b.runs[runID]; u != nil {
+		return u.memory
+	}
+	return 0
+}
+
 // gauges returns each polled run's latest memory and CPU time, by run ID.
 func (b *usageBook) gauges() []telemetry.RunGauge {
 	b.mu.Lock()
@@ -121,6 +131,28 @@ func runEnd(rec Record, u runUsage) telemetry.RunEnd {
 // RunGauges returns the memory and CPU time of each run in progress, as of
 // its latest status poll.
 func (r *Runner) RunGauges() []telemetry.RunGauge { return r.usage.gauges() }
+
+// UnusedReservations is the part of the memory limits of the runs this
+// process owns that they do not use yet, as of each run's latest status
+// poll: memory they may still take, so not left for new jobs. A run
+// reserves its whole limit from the moment Submit records it, before its
+// sandbox exists or the host's free memory has moved, so two Submits in
+// quick succession never count the same headroom twice; it gives the
+// reservation up when the runner lets go of it, on every way a run ends.
+// A native macOS job has no memory limit and reserves nothing.
+func (r *Runner) UnusedReservations() int64 {
+	r.ctlMu.Lock()
+	limits := make(map[string]int64, len(r.ctls))
+	for id, c := range r.ctls {
+		limits[id] = c.memoryLimit
+	}
+	r.ctlMu.Unlock()
+	var unused int64
+	for id, limit := range limits {
+		unused += max(0, limit-r.usage.memory(id))
+	}
+	return unused
+}
 
 // OnRunEnd sets f to be called once for each run that ends, after its end
 // and teardown are recorded; never for egress probes or for runs whose

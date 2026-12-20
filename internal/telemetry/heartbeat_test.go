@@ -47,6 +47,7 @@ func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
 	second.SelfRSS, second.WardenMemory = 50<<20, 20<<20
 	second.MemPressure = hostmetrics.Pressure{SomeAvg10: 1.5, FullAvg10: 0.5}
 	second.CPUPressure = hostmetrics.Pressure{SomeAvg10: 2.5}
+	second.JobsUnreclaimable = gib // counted in Hoardable, not in what is left for jobs
 	runs := []RunGauge{{RunID: "r-0000000000000001", Memory: gib, CPU: time.Second}}
 	shipper := ShipperStats{RAMBytes: 100, Dropped: 2}
 	started := time.Now()
@@ -54,6 +55,7 @@ func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
 		Read:     samples(first, second),
 		Runs:     func() []RunGauge { return runs },
 		Shipper:  func() ShipperStats { return shipper },
+		Reserved: func() int64 { return 512 << 20 },
 		Reserve:  4 * gib,
 		ARCShare: 0.5,
 		Started:  started,
@@ -79,7 +81,13 @@ func TestHeartbeatIntegratesPreviousSample(t *testing.T) {
 	if !hb.At.Equal(t2) || !hb.PrevAt.Equal(t1) || hb.Uptime != 90*time.Second {
 		t.Errorf("at %v, prev %v, uptime %v", hb.At, hb.PrevAt, hb.Uptime)
 	}
-	if hb.Hoardable != 2*gib || hb.RunnerMemory != 50<<20 || hb.WardenMemory != 20<<20 {
+	// 2 GiB is free beyond the reserve; the job's 1 GiB of anon memory
+	// counts toward the total lent, and 512 MiB of its limit it may still
+	// use comes off what is left.
+	if hb.Hoardable != 3*gib || hb.AvailableForJobs != 2*gib-512<<20 {
+		t.Errorf("hoardable %d, available for jobs %d, want 3 GiB and 1.5 GiB", hb.Hoardable, hb.AvailableForJobs)
+	}
+	if hb.RunnerMemory != 50<<20 || hb.WardenMemory != 20<<20 {
 		t.Errorf("heartbeat %+v", hb)
 	}
 	if hb.MemPressureSome != 1.5 || hb.MemPressureFull != 0.5 || hb.CPUPressureSome != 2.5 {
@@ -102,8 +110,9 @@ func TestFirstHeartbeatHasNoMinutes(t *testing.T) {
 	if hb.HoardableGiBMinutes != 0 || hb.IdleCoreMinutes != 0 || !hb.PrevAt.IsZero() {
 		t.Errorf("first heartbeat %+v, want no minutes and no previous heartbeat", hb)
 	}
-	if hb.Hoardable != 10*gib {
-		t.Errorf("hoardable %d, want 10 GiB", hb.Hoardable)
+	// No Reserved: nothing is reserved, so all of it is left for jobs.
+	if hb.Hoardable != 10*gib || hb.AvailableForJobs != 10*gib {
+		t.Errorf("hoardable %d, available for jobs %d, want 10 GiB each", hb.Hoardable, hb.AvailableForJobs)
 	}
 }
 

@@ -99,7 +99,9 @@ type Runner struct {
 	egressReady atomic.Bool
 
 	// submitMu makes an idempotency-key lookup and the new record it may
-	// lead to one step, so concurrent duplicates find each other.
+	// lead to one step, so concurrent duplicates find each other. The new
+	// run's owner, and with it its memory reservation, is made in the same
+	// step.
 	submitMu sync.Mutex
 	// runLocks holds a *sync.Mutex per run ID that serialises that run's
 	// record updates: the store's temp file is named by run ID.
@@ -172,7 +174,10 @@ type Runner struct {
 // runCtl is this process's handle on a run it owns, from Submit until the run
 // is stopped and recorded (or the runner shuts down).
 type runCtl struct {
-	native       bool
+	native bool
+	// memoryLimit is the run's memory limit, reserved from Submit until
+	// this process lets go of the run (see UnusedReservations).
+	memoryLimit  int64
 	createCtx    context.Context
 	cancelCreate context.CancelFunc
 	cancelOnce   sync.Once
@@ -418,9 +423,9 @@ func (r *Runner) clearPodMap() {
 	}
 }
 
-func (r *Runner) newCtl(runID string, native bool) *runCtl {
+func (r *Runner) newCtl(runID string, native bool, memoryLimit int64) *runCtl {
 	ctx, cancel := context.WithCancel(r.ctx)
-	c := &runCtl{native: native, createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
+	c := &runCtl{native: native, memoryLimit: memoryLimit, createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	r.ctls[runID] = c
@@ -669,7 +674,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		// Owned and recorded before anything is started, so a cancel always
 		// finds an owner and a crash from here on leaves a record for
 		// Reconcile.
-		ctl = r.newCtl(rec.RunID, native)
+		ctl = r.newCtl(rec.RunID, native, j.Limits.MemoryBytes)
 		if err = r.store.Create(rec); err != nil {
 			r.releaseCtl(ctl, rec.RunID)
 		}

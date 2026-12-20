@@ -74,7 +74,7 @@ func TestNativeWorkspaceOutsideLima(t *testing.T) {
 	}
 	repo, sha := g.seed(map[string]string{"source": "private"})
 	id := job.NewRunID()
-	ctl := g.r.newCtl(id, true)
+	ctl := g.r.newCtl(id, true, 0)
 	defer g.r.releaseCtl(ctl, id)
 	dir, err := g.r.prepareWorkspace(t.Context(), g.r.repoPath(repo), sha, "main", id)
 	if err != nil {

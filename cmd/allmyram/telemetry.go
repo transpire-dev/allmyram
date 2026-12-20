@@ -420,6 +420,7 @@ func (t *runnerTelemetry) heartbeats() {
 		Read:     t.readHost,
 		Runs:     t.r.RunGauges,
 		Shipper:  t.shipperStats,
+		Reserved: t.r.UnusedReservations,
 		Reserve:  t.cfg.OwnerReserve,
 		ARCShare: t.cfg.ZFSCacheShare,
 		Started:  t.started,

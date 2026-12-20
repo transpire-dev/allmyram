@@ -55,7 +55,7 @@ func testHeartbeat() Heartbeat {
 	return Heartbeat{
 		At: now, PrevAt: now.Add(-30 * time.Second), Uptime: 90 * time.Second,
 		MemPressureSome: 1.5, MemPressureFull: 0.25, CPUPressureSome: 3.5,
-		Hoardable: 8 << 30, IdleCores: 2.5,
+		Hoardable: 8 << 30, AvailableForJobs: 3 << 30, IdleCores: 2.5,
 		HoardableGiBMinutes: 4, IdleCoreMinutes: 1.25,
 		RunnerMemory: 100, WardenMemory: 200,
 		Shipper: ShipperStats{RAMBytes: 300, SpillBytes: 400, OldestAge: 5 * time.Second, Dropped: 7},
@@ -119,6 +119,7 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 		"allmyram.host.memory.pressure":              "%",
 		"allmyram.host.cpu.pressure":                 "%",
 		"allmyram.host.memory.hoardable":             "By",
+		"allmyram.host.memory.available_for_jobs":    "By",
 		"allmyram.host.cpu.idle_cores":               "{core}",
 		"allmyram.host.memory.hoardable_gib_minutes": "GiBy.min",
 		"allmyram.host.cpu.idle_core_minutes":        "{core}.min",
@@ -147,6 +148,9 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 
 	if got := ms["allmyram.host.memory.hoardable"].GetGauge().DataPoints[0].GetAsInt(); got != 8<<30 {
 		t.Errorf("hoardable = %d", got)
+	}
+	if got := ms["allmyram.host.memory.available_for_jobs"].GetGauge().DataPoints[0].GetAsInt(); got != 3<<30 {
+		t.Errorf("available_for_jobs = %d", got)
 	}
 	if got := ms["allmyram.runner.uptime"].GetGauge().DataPoints[0].GetAsDouble(); got != 90 {
 		t.Errorf("uptime = %v", got)
@@ -266,7 +270,7 @@ func TestHeartbeatWithoutHostOmitsHostMetrics(t *testing.T) {
 	}
 	for _, name := range []string{
 		"allmyram.host.memory.pressure", "allmyram.host.cpu.pressure", "allmyram.host.memory.hoardable",
-		"allmyram.host.cpu.idle_cores", "allmyram.host.memory.hoardable_gib_minutes", "allmyram.host.cpu.idle_core_minutes",
+		"allmyram.host.memory.available_for_jobs", "allmyram.host.cpu.idle_cores", "allmyram.host.memory.hoardable_gib_minutes", "allmyram.host.cpu.idle_core_minutes",
 		"allmyram.runner.memory", "allmyram.warden.memory",
 	} {
 		if ms[name] != nil {

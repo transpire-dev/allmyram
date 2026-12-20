@@ -36,15 +36,31 @@ type Sample struct {
 	Cores             int
 }
 
-// Hoardable is the memory the runner can lend to jobs: what the kernel can
-// free (MemAvailable, which already counts clean page cache), plus arcShare of
-// the ZFS cache above its floor, plus memory jobs hold that cannot be
-// reclaimed, less the owner's reserve. It never exceeds MemTotal-reserve and
-// is never negative.
+// Hoardable is the memory the runner lends to jobs in all, counting what
+// they hold now: what the kernel can free (MemAvailable, which already counts
+// clean page cache), plus arcShare of the ZFS cache above its floor, plus
+// memory jobs hold that cannot be reclaimed, less the owner's reserve. It
+// stays level as jobs take memory, so it is the measure of utilisation, not
+// of what is left: see AvailableForJobs. It never exceeds MemTotal-reserve
+// and is never negative.
 func Hoardable(s Sample, reserve int64, arcShare float64) int64 {
-	arc := int64(arcShare * float64(max(0, s.ARCSize-s.ARCMin)))
-	h := min(s.MemAvailable+arc+s.JobsUnreclaimable-reserve, s.MemTotal-reserve)
+	h := min(s.MemAvailable+arcCounted(s, arcShare)+s.JobsUnreclaimable-reserve, s.MemTotal-reserve)
 	return max(0, h)
+}
+
+// AvailableForJobs is the memory left for new jobs: what the kernel can free
+// plus arcShare of the ZFS cache above its floor, less the owner's reserve,
+// capped at MemTotal-reserve, less unusedReservations, the part of running
+// jobs' memory limits they do not use yet (those jobs may still grow into
+// it). It is never negative.
+func AvailableForJobs(s Sample, reserve int64, arcShare float64, unusedReservations int64) int64 {
+	a := min(s.MemAvailable+arcCounted(s, arcShare)-reserve, s.MemTotal-reserve) - unusedReservations
+	return max(0, a)
+}
+
+// arcCounted is the share of the ZFS cache above its floor counted as free.
+func arcCounted(s Sample, arcShare float64) int64 {
+	return int64(arcShare * float64(max(0, s.ARCSize-s.ARCMin)))
 }
 
 // IdleCores is the average number of idle cores between two samples, counting
