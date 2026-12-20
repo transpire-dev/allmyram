@@ -108,6 +108,15 @@ import Testing
         #expect(AgentSkillModel.shellWord("~/it's") == #"~/'it'\''s'"#)
     }
 
+    @Test func installedWithALeftoverShowsBoth() async {
+        let m = await Self.model(Self.state(.init(path: Self.claude, kind: "installed", changed: true,
+                                                  error: "install …: installed, but the old copy is left in …/.using-allmyram.old-1")))
+        #expect(m.lines == [
+            NoticeLine(Mark(Symbols.wrong, .wrong), "install …: installed, but the old copy is left in …/.using-allmyram.old-1"),
+            NoticeLine(Mark(Symbols.allWell, .ok), "The skill is installed at ~/.claude/skills/using-allmyram", detail: "from allmyram v0.1.3"),
+        ])
+    }
+
     @Test func aFailedWriteShowsItsError() async {
         let m = await Self.model(Self.state(.init(path: Self.agents, kind: "none", error: "install …: permission denied")))
         #expect(m.lines == [

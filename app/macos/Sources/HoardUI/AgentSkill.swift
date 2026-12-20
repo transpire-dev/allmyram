@@ -87,7 +87,10 @@ public final class AgentSkillModel {
         let at = CommandLineToolModel.tilde(t.path, home: home)
         switch t.kind {
         case "installed":
-            return [NoticeLine(Mark(Symbols.allWell, .ok), "The skill is installed at \(at)", detail: "from allmyram \(version)")]
+            // An error here is an old copy left behind after the new one
+            // went in.
+            let installed = NoticeLine(Mark(Symbols.allWell, .ok), "The skill is installed at \(at)", detail: "from allmyram \(version)")
+            return t.error.isEmpty ? [installed] : [NoticeLine(Mark(Symbols.wrong, .wrong), t.error), installed]
         case "link":
             return [NoticeLine(Mark(Symbols.allWell, .ok), "\(at) is a link, which Hoard leaves alone",
                                detail: t.pointsTo.map { "It links to \(CommandLineToolModel.tilde($0, home: home))" })]

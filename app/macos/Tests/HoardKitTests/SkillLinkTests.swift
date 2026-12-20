@@ -109,6 +109,19 @@ import Testing
         #expect(ContinuousClock.now - began < .seconds(5))
     }
 
+    /// A cancelled call whose command then exits returns when it exits, not
+    /// at the deadline.
+    @Test func aCancelledCallReturnsWhenTheCommandExits() async throws {
+        let dir = CLILinkTests.Dir()
+        let cli = try CLILinkTests.script(dir, "sleep 0.3; echo '{\"skill\":\"s\",\"version\":\"v\",\"targets\":[]}'")
+        let began = ContinuousClock.now
+        let call = Task { try await SkillLink.run(cli, check: true, environment: nil, timeout: .seconds(20)) }
+        try await Task.sleep(for: .milliseconds(100))
+        call.cancel()
+        _ = try? await call.value
+        #expect(ContinuousClock.now - began < .seconds(5))
+    }
+
     @Test func aHungCommandIsStopped() async throws {
         let dir = CLILinkTests.Dir()
         let cli = try CLILinkTests.script(dir, "exec sleep 30")

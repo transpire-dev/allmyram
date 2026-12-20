@@ -100,7 +100,8 @@ number means anything else.
 - **Hoard's Settings has an Install Agent Skill button**, under the
   command-line tool, which runs `link-skill` with the `allmyram` inside
   Hoard and shows what is installed where. The skill is a copy: after an
-  upgrade whose skill differs, Settings offers to replace it.
+  upgrade whose skill differs, Settings offers to replace a copy you have
+  not changed.
 
 ## v0.1.4 (2026-12-19)
 

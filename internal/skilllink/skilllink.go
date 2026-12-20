@@ -48,6 +48,10 @@ type Options struct {
 	Name    string // the skill's directory name
 	Skill   fs.FS  // its files, rooted at its directory
 	Version string // the version of allmyram that carries it
+
+	// beforeReplace, when set, runs after the new copy is built and before
+	// anything at the target moves, so a test can change it meanwhile.
+	beforeReplace func()
 }
 
 // State is what link-skill found, and did, at each target.
@@ -92,8 +96,15 @@ func Install(o Options) State {
 			return
 		}
 		published, err := o.write(t.Path, want, inspected)
-		if published {
+		switch {
+		case published:
 			t.Kind, t.Changed = KindInstalled, true
+		case err != nil:
+			// Something changed while the new copy was built: say what
+			// is there now, so nobody is told Install would replace it.
+			now := Target{Path: t.Path}
+			inspect(&now, want)
+			*t = now
 		}
 		if err != nil {
 			t.Error = fmt.Sprintf("install %s: %v", t.Path, err)
@@ -136,6 +147,12 @@ func (o Options) targets() []Target {
 			out = append(out, Target{Path: path})
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
 			out = append(out, Target{Path: path, Kind: KindOther, Error: err.Error()})
+		case err != nil:
+			// A link to something gone is the owner's set-up, broken.
+			if _, lerr := os.Lstat(filepath.Join(o.Home, agent)); lerr == nil {
+				out = append(out, Target{Path: path, Kind: KindOther,
+					Error: fmt.Sprintf("%s is a link to something that is gone", filepath.Join(o.Home, agent))})
+			}
 		}
 	}
 	if len(out) == 0 {
@@ -165,8 +182,12 @@ func inspect(t *Target, want map[string]string) map[string]string {
 	case why != "":
 		t.Kind = KindOther
 		t.MoveTo = freePath(t.Path + ".old")
-		t.Error = fmt.Sprintf("%s %s, so link-skill leaves it alone; move it aside (mv %s %s) and run link-skill again",
-			t.Path, why, shellQuote(t.Path), shellQuote(t.MoveTo))
+		if t.MoveTo == "" {
+			t.Error = fmt.Sprintf("%s %s, so link-skill leaves it alone; move it aside and run link-skill again", t.Path, why)
+		} else {
+			t.Error = fmt.Sprintf("%s %s, so link-skill leaves it alone; move it aside (mv %s %s) and run link-skill again",
+				t.Path, why, shellQuote(t.Path), shellQuote(t.MoveTo))
+		}
 	case maps.Equal(written, want):
 		t.Kind = KindInstalled
 	default:
@@ -339,6 +360,9 @@ func (o Options) write(path string, files, inspected map[string]string) (publish
 	// the name it moves to is free (APFS will not rename over even an
 	// empty directory). There it is checked again, since it was inspected
 	// before the new copy was built: one changed meanwhile goes back.
+	if o.beforeReplace != nil {
+		o.beforeReplace()
+	}
 	holder := ""
 	if inspected != nil {
 		if holder, err = os.MkdirTemp(parent, "."+o.Name+".old-"); err != nil {
@@ -361,7 +385,10 @@ func (o Options) write(path string, files, inspected map[string]string) (publish
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		if holder != "" {
-			os.Rename(filepath.Join(holder, o.Name), path)
+			old := filepath.Join(holder, o.Name)
+			if rerr := os.Rename(old, path); rerr != nil {
+				return false, fmt.Errorf("%w; the old copy could not be moved back from %s: %v", err, old, rerr)
+			}
 			os.Remove(holder)
 		}
 		return false, err

@@ -4,6 +4,7 @@
 package skilllink
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -396,7 +397,10 @@ func TestUnreadableAgentDirectoryIsReported(t *testing.T) {
 	if err := os.Symlink(filepath.Join(locked, "claude"), filepath.Join(home, ".claude")); err != nil {
 		t.Fatal(err)
 	}
-	os.Chmod(locked, 0o000)
+	skipAsRoot(t)
+	if err := os.Chmod(locked, 0o000); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { os.Chmod(locked, 0o755) })
 	s := Install(opts(home, v1, "v1"))
 	tg := one(t, s)
@@ -475,7 +479,10 @@ func TestOldCopyThatCannotBeRemoved(t *testing.T) {
 	home := t.TempDir()
 	Install(opts(home, v1, "v1"))
 	dir := filepath.Join(home, ".agents", "skills", "demo")
-	os.Chmod(filepath.Join(dir, "sub"), 0o555)
+	skipAsRoot(t)
+	if err := os.Chmod(filepath.Join(dir, "sub"), 0o555); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
 		filepath.WalkDir(filepath.Dir(dir), func(p string, d fs.DirEntry, err error) error {
 			if err == nil && d.IsDir() {
@@ -489,4 +496,59 @@ func TestOldCopyThatCannotBeRemoved(t *testing.T) {
 		t.Fatalf("install = %+v", tg)
 	}
 	sameFiles(t, dir, v2)
+}
+
+// skipAsRoot skips a test that needs permissions to deny root, who
+// bypasses them.
+func skipAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("runs as root, which file modes do not stop")
+	}
+}
+
+// A ~/.claude that is a link to something gone is reported, and ~/.agents
+// is not used in its place.
+func TestDanglingAgentLinkIsReported(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Symlink(filepath.Join(home, "gone"), filepath.Join(home, ".claude")); err != nil {
+		t.Fatal(err)
+	}
+	s := Install(opts(home, v1, "v1"))
+	tg := one(t, s)
+	if tg.Path != filepath.Join(home, ".claude", "skills", "demo") || tg.Kind != KindOther || tg.Error == "" || !s.Failed() {
+		t.Fatalf("install = %+v", tg)
+	}
+	if _, err := os.Lstat(filepath.Join(home, ".agents")); !os.IsNotExist(err) {
+		t.Fatalf("made ~/.agents: %v", err)
+	}
+}
+
+// With no free path to suggest, the error suggests no mv.
+func TestNoFreeMoveTo(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	write(t, dir, "a file\n")
+	write(t, dir+".old", "x")
+	for n := 2; n < 1000; n++ {
+		write(t, fmt.Sprintf("%s.old-%d", dir, n), "x")
+	}
+	tg := one(t, Inspect(opts(home, v1, "v1")))
+	if tg.Kind != KindOther || tg.MoveTo != "" || strings.Contains(tg.Error, "mv ") || tg.Error == "" {
+		t.Fatalf("inspect = %+v", tg)
+	}
+}
+
+// An outdated copy edited while the new one was built is reported as it
+// now is, so nobody is told Install would replace it.
+func TestInstallReinspectsAfterAConcurrentChange(t *testing.T) {
+	home := t.TempDir()
+	Install(opts(home, v1, "v1"))
+	dir := filepath.Join(home, ".agents", "skills", "demo")
+	o := opts(home, v2, "v2")
+	o.beforeReplace = func() { write(t, filepath.Join(dir, "SKILL.md"), "edited meanwhile\n") }
+	tg := one(t, Install(o))
+	if tg.Kind != KindOther || tg.Changed || !strings.Contains(tg.Error, "changed while") || tg.MoveTo == "" {
+		t.Fatalf("install = %+v", tg)
+	}
 }

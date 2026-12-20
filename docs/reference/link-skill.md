@@ -18,7 +18,7 @@ allmyram link-skill [--check] [--json]
 | Exit | Meaning |
 |---|---|
 | 0 | installed, already installed, left a link alone, or checked |
-| 1 | refused or failed at one target or more; with `--json` each target's `error` says why. Also when the command cannot start, as when it finds no home directory: then only stderr says why, and there is no JSON |
+| 1 | refused or failed at one target or more; with `--json` each target's `error` says why. Also when the command cannot start, as when it finds no home directory, or cannot write its JSON: then only stderr says why, and there may be no complete JSON |
 | 2 | usage error |
 
 ## Where it goes
@@ -55,7 +55,10 @@ one line for each file, its SHA-256 in hex, two spaces and its path, as
 There is no flag to overwrite: move the target aside and run the command
 again. `move_to` is the target's path with `.old` added, or `.old-2`,
 `.old-3` and so on when that is taken, so the `mv` neither replaces nor
-moves into an earlier one.
+moves into an earlier one. It is free when the command looks; with none
+free among the first thousand, `move_to` is left out and the error
+suggests no command. An outdated copy that changed while the command ran
+is reported as it now is, usually `other`.
 
 An outdated copy is moved aside before the new one goes in, checked again
 there, and put back untouched if it changed since the command looked at it.
@@ -63,8 +66,8 @@ If the new copy is in place but the old one cannot be removed, the target
 is `installed` and its `error` names the hidden directory left beside it.
 
 When `~/.claude` or `~/.agents` exists but cannot be looked at, for
-instance a link into a directory the owner cannot read, its target is
-reported with `kind` `other` and the error, and nothing is written there.
+instance a link into a directory the owner cannot read or a link to
+something gone, its target is reported with `kind` `other` and the error, and nothing is written there.
 `~/.agents` is not used in its place.
 
 ## JSON

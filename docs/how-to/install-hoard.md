@@ -120,6 +120,11 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 
 ## Install the agent skill
 
+Hoard releases after v0.1.4 have this section; with an older one, link the
+skill from a checkout as
+[`skills/README.md`](https://github.com/transpire-dev/allmyram/blob/main/skills/README.md)
+shows.
+
 Settings' Agent Skill section says whether the `using-allmyram` skill for
 coding agents is installed, in `~/.claude/skills` for Claude Code and
 `~/.agents/skills` for agents that read that directory. Choose Install Agent
@@ -134,21 +139,23 @@ skill](set-up-the-laptop.md#install-the-agent-skill) says more, and
 Hoard does not update itself. Download the new release's zip, and replace
 `Hoard.app` in Applications. Quit Hoard first. The `allmyram` command
 follows, as above, and Settings are kept. The agent skill is a copy, so it
-does not follow: when the new release's skill differs, Settings says the
-installed one is from another allmyram, and Install Agent Skill replaces it.
+does not follow: when the new release's skill differs and you have not
+changed your copy, Settings says it is from another allmyram, and Install
+Agent Skill replaces it.
 
 ## Uninstall
 
-1. If you installed the agent skill, first ask which copies are unchanged,
-   while the command is still there:
+1. If you installed the agent skill, first ask the `allmyram` inside Hoard
+   which copies are unchanged, while it is still there:
 
     ```sh
-    allmyram link-skill --check
+    /Applications/Hoard.app/Contents/Helpers/allmyram link-skill --check
     ```
 
-    Remove each path it says is installed, or a copy from another allmyram,
-    with `rm -r` and that path. Leave a path it calls a link or something
-    else: that is yours, or a copy you changed.
+    Move each path it says is installed, or a copy from another allmyram,
+    to the Trash. Leave a path it calls a link or something else: that is
+    yours, or a copy you changed. If the command does not run, leave them
+    all.
 
 2. Quit Hoard, and move `Hoard.app` from Applications to the Trash.
 3. If you installed the command-line tool, `ls -l ~/.local/bin/allmyram`

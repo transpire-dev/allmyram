@@ -46,13 +46,12 @@ enum LinkCommand {
         async let out = readAll(output.fileHandleForReading)
         async let err = readAll(errors.fileHandleForReading)
         var status: Int32 = -1
-        var exitedInTime = false
-        for await s in exits { status = s; exitedInTime = true }
-        // The loop also ends when this task is cancelled, as when Settings
-        // closes; the child may still be running then, and the pipes are
-        // read to their end below, so its deadline must stand.
-        if exitedInTime { stopper.cancel() }
+        for await s in exits { status = s }
+        // The pipes end when the child exits or is killed. The deadline
+        // stands until then: the loop above also ends early when this task
+        // is cancelled, as when Settings closes.
         let (stdout, stderr) = await (out, err)
+        stopper.cancel()
         if await stopper.value {
             throw CLILinkError("allmyram \(command) did not finish within \(timeout)")
         }
