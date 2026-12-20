@@ -99,10 +99,11 @@ number means anything else.
   show it, and a new `TOTAL` column shows the total, which keeps its meaning
   in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
   query. The sink's `runners` query, `follow` heartbeats, `hoard --json`
-  and `serve` gain `available_for_jobs_bytes`. It is null from an older
-  runner or through an older sink: `HOARDABLE` shows `-`, and while that
-  runner is up and reports its total the verdict needs attention, saying
-  so. The runner still does not refuse a job for memory.
+  and `serve` gain `available_for_jobs_bytes`. An older sink leaves the
+  key out, and it is null in `hoard --json` and `serve` for an older runner
+  or through an older sink: `HOARDABLE` shows `-`, and while that
+  runner is up and reports its total, `hoard` lists an `attention`
+  problem saying so. The runner still does not refuse a job for memory.
 
 ## v0.1.4 (2026-12-19)
 

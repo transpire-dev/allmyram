@@ -151,7 +151,12 @@ func TestReservationGoneOnceTheSandboxIsStopped(t *testing.T) {
 	}
 	g.backend.setArtifacts(id, map[string]string{"out.txt": "x"})
 	g.backend.setStatus(id, exitedOK)
-	<-archiving
+	select {
+	case <-archiving:
+	case <-time.After(10 * time.Second):
+		close(release)
+		t.Fatal("the run's artifacts were never archived")
+	}
 	if got := g.r.ReservedMemory(); got != 0 {
 		t.Errorf("reserved memory while its artifacts are archived %d, want 0", got)
 	}
