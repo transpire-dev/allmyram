@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,7 +150,17 @@ func TestKeepHostNetworksLogsAStaleListOnce(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopped, err := keepHostNetworks(ctx, path, time.Millisecond, src.read, log)
+	// The first read lists the networks; the rest wait until the file's
+	// path is blocked, so no refresh can write it back first.
+	release := make(chan struct{})
+	var reads atomic.Int32
+	read := func() ([]netip.Prefix, error) {
+		if reads.Add(1) > 1 {
+			<-release
+		}
+		return src.read()
+	}
+	stopped, err := keepHostNetworks(ctx, path, time.Millisecond, read, log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,6 +171,7 @@ func TestKeepHostNetworksLogsAStaleListOnce(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(path, "in-the-way"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	close(release)
 	const staleMsg = "the proxy may still use it"
 	waitUntil(t, "the stale list is logged", func() bool { return logged(staleMsg) > 0 })
 	time.Sleep(50 * time.Millisecond) // dozens of intervals
