@@ -47,6 +47,7 @@ commands:
   git-ssh            git's ssh during run (not for direct use)
   fetch              download a file over HTTPS without privileges (the installer runs it)
   link-cli           make ~/.local/bin/allmyram a link to this binary
+  link-skill         install the using-allmyram skill for coding agents
 
 Run "allmyram <command> -h" for details, or "allmyram --version" for this
 binary's version.
@@ -125,6 +126,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runInstall(args[1:], stdin, stdout, stderr)
 	case "link-cli":
 		return runLinkCLI(args[1:], stdout, stderr)
+	case "link-skill":
+		return runLinkSkill(args[1:], stdout, stderr)
 	case "--version", "-version":
 		if len(args) > 1 {
 			fmt.Fprintf(stderr, "allmyram: --version takes no arguments\n%s", usage)
