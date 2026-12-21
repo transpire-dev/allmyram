@@ -186,37 +186,25 @@ final class HoardE2ETests: XCTestCase {
 
     // MARK: the owner key, in a scratch root
 
-    /// Hoard's environment for a laptop of its own, made afresh in run-ui's
-    /// short scratch root for each run of a test, with the real allmyram
-    /// that runs setup-state and init. Hoard honours these only in a Debug
-    /// build.
-    private func scratch(_ name: String) throws -> (environment: [String: String], laptop: String, cli: String) {
+    /// Hoard's environment for a laptop of its own: run-ui makes the root
+    /// with a directory for each test that sets one up (this runner is
+    /// sandboxed and can't), and builds the real allmyram that runs
+    /// setup-state and init. Hoard honours these only in a Debug build.
+    private func scratch(_ name: String) throws -> [String: String] {
         let env = ProcessInfo.processInfo.environment
         guard let root = env["HOARD_E2E_ROOT"], let cli = env["HOARD_E2E_SETUP_CLI"] else {
             throw XCTSkip("HOARD_E2E_ROOT and HOARD_E2E_SETUP_CLI must be set (run via `just app-e2e`)")
         }
-        let laptop = root + "/" + name + "-" + UUID().uuidString.prefix(8)
-        // The config's directory holds the laptop's keys: allmyram wants it 0700.
-        try FileManager.default.createDirectory(atPath: laptop, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
-        return (["HOARD_E2E_ROOT": laptop, "HOARD_E2E_SETUP_CLI": cli], laptop, cli)
+        return ["HOARD_E2E_ROOT": root + "/" + name, "HOARD_E2E_SETUP_CLI": cli]
     }
 
-    /// The owner key the scratch laptop trusts, as `allmyram setup-state`
-    /// reads it from its config, apart from anything Hoard shows.
-    private func trustedOwner(laptop: String, cli: String) throws -> String {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: cli)
-        p.arguments = ["setup-state", "--config", laptop + "/client.json"]
-        p.environment = ["HOME": laptop, "PATH": "/usr/bin:/bin", "TMPDIR": laptop]
-        let out = Pipe()
-        p.standardOutput = out
-        try p.run()
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
-        XCTAssertEqual(p.terminationStatus, 0, "setup-state failed")
-        let state = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        return try XCTUnwrap(state["owner_fingerprint"] as? String, "setup-state said: \(String(decoding: data, as: UTF8.self))")
+    /// Opens Settings afresh, so it reads the laptop's setup-state again,
+    /// and gives its replace button.
+    private func openSettings(_ app: XCUIApplication) -> XCUIElement {
+        app.typeKey(",", modifierFlags: .command)
+        let replace = app.buttons["Make a New Owner Key…"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 15), "Settings has no replace button: \(app.debugDescription)")
+        return replace
     }
 
     private func shows(_ text: String) -> NSPredicate {
@@ -271,7 +259,7 @@ final class HoardE2ETests: XCTestCase {
     }
 
     func testSetUpShowsTheKeysThenTheRuns() throws {
-        let (app, window) = launchAndOpenWindow(environment: try scratch("setup").environment)
+        let (app, window) = launchAndOpenWindow(environment: try scratch("setup"))
         defer { app.terminate() }
         _ = setUp(app, window)
         XCTAssertTrue(runsTable(window).waitForExistence(timeout: 10), "The runs did not appear after Done")
@@ -281,15 +269,11 @@ final class HoardE2ETests: XCTestCase {
     /// The question's two answers through the real dialog: Cancel changes
     /// nothing; the destructive button replaces the key.
     func testReplacingTheOwnerKeyAsksFirst() throws {
-        let laptop = try scratch("replace")
-        let (app, window) = launchAndOpenWindow(environment: laptop.environment)
+        let (app, window) = launchAndOpenWindow(environment: try scratch("replace"))
         defer { app.terminate() }
         let first = setUp(app, window)
-        XCTAssertEqual(try trustedOwner(laptop: laptop.laptop, cli: laptop.cli), first)
 
-        app.typeKey(",", modifierFlags: .command)
-        let replace = app.buttons["Make a New Owner Key…"]
-        XCTAssertTrue(replace.waitForExistence(timeout: 15), "Settings has no replace button: \(app.debugDescription)")
+        var replace = openSettings(app)
         XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.waitForExistence(timeout: 10),
                       "Settings does not name the owner key \(first)")
 
@@ -302,9 +286,12 @@ final class HoardE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["Make New Key"].waitForExistence(timeout: 3), "The question stayed up after Cancel")
         XCTAssertFalse(app.descendants(matching: .any).matching(shows("Hoard holds the new owner key")).firstMatch.exists,
                        "Cancel replaced the key")
-        XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
-                      "Settings no longer names the owner key after Cancel: \(said(app))")
-        XCTAssertEqual(try trustedOwner(laptop: laptop.laptop, cli: laptop.cli), first, "Cancel changed the trusted owner key")
+        // Settings opened again reads setup-state again: the laptop still
+        // trusts the first key.
+        app.typeKey("w", modifierFlags: .command)
+        replace = openSettings(app)
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.waitForExistence(timeout: 10),
+                      "The laptop no longer trusts the owner key after Cancel: \(said(app))")
 
         replace.click()
         let confirm = app.buttons["Make New Key"]
@@ -317,11 +304,15 @@ final class HoardE2ETests: XCTestCase {
         let sheet = app.sheets.firstMatch
         let second = try XCTUnwrap(fingerprints(in: sheet).first, "The sheet shows no fingerprint: \(said(sheet))")
         XCTAssertNotEqual(second, first, "The owner key did not change")
-        XCTAssertEqual(try trustedOwner(laptop: laptop.laptop, cli: laptop.cli), second, "The laptop does not trust the new key")
         sheet.buttons["Done"].click()
         XCTAssertTrue(app.descendants(matching: .any).matching(shows(second)).firstMatch.waitForExistence(timeout: 10),
                       "Settings does not name the new owner key \(second): \(said(app))")
         XCTAssertFalse(app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
                        "Settings still names the old owner key \(first)")
+        // And as setup-state reads it afresh.
+        app.typeKey("w", modifierFlags: .command)
+        _ = openSettings(app)
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows(second)).firstMatch.waitForExistence(timeout: 10),
+                      "The laptop does not trust the new owner key \(second): \(said(app))")
     }
 }

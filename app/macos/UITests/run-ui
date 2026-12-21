@@ -60,17 +60,23 @@ exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
 EOF
     chmod +x build/e2e/allmyram
     export TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram"
-    # Each test that sets a laptop up makes one of its own here, named
-    # NAME-XXXXXXXX, each run afresh; Hoard puts its key files and agent
-    # socket in it (a Debug build only). Short, under /tmp: a unix socket's
-    # path must stay under 104 bytes. Removed once the tests are done.
-    local root socket
+    # Each test that sets a laptop up has one of its own here, made by this
+    # script because the tests' runner is sandboxed: run each test once per
+    # run, as a second iteration would find it set up. Hoard puts its key
+    # files and agent socket in it (a Debug build only). Short, under /tmp:
+    # a unix socket's path must stay under 104 bytes. Removed once the
+    # tests are done.
+    local root sub socket
     root=$(mktemp -d /tmp/hoard-e2e.XXXXXX)
-    socket="$root/shots-light-XXXXXXXX/Hoard/agent.sock"
-    if [[ ${#socket} -ge 104 ]]; then
-        echo "run-ui: a scratch agent socket such as $socket is ${#socket} bytes; macOS allows 103" >&2
-        exit 1
-    fi
+    for sub in setup replace shots-light shots-dark; do
+        # The config's directory holds the laptop's keys: allmyram wants it 0700.
+        mkdir -m 700 "$root/$sub"
+        socket="$root/$sub/Hoard/agent.sock"
+        if [[ ${#socket} -ge 104 ]]; then
+            echo "run-ui: the scratch agent socket $socket is ${#socket} bytes; macOS allows 103" >&2
+            exit 1
+        fi
+    done
     export TEST_RUNNER_HOARD_E2E_ROOT="$root"
     if [[ -x build/e2e/allmyram-setup ]]; then
         export TEST_RUNNER_HOARD_E2E_SETUP_CLI="$PWD/build/e2e/allmyram-setup"

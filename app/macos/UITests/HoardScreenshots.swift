@@ -48,11 +48,7 @@ final class HoardScreenshots: XCTestCase {
         // A laptop of its own for each look, not yet set up: the window
         // opens on the setup screen, as after an install.
         let root = try XCTUnwrap(environment["HOARD_E2E_ROOT"], "run-ui gives the scratch root")
-        let dir = root + "/shots-" + (dark ? "dark" : "light") + "-" + UUID().uuidString.prefix(8)
-        // The config's directory holds the laptop's keys: allmyram wants it 0700.
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
-        let laptop = ["HOARD_E2E_ROOT": dir]
+        let laptop = ["HOARD_E2E_ROOT": root + "/shots-" + (dark ? "dark" : "light")]
         let app = launch(["-allmyramPath", allmyram], laptop)
         let openHoard = openMenu(app)
         XCTAssertTrue(app.descendants(matching: .any).matching(shows("just check")).firstMatch.waitForExistence(timeout: 10),
