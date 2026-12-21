@@ -55,6 +55,28 @@ import Testing
         #expect(again.ownerFingerprint == fingerprint)
     }
 
+    /// The CLI finds Hoard's agent where Hoard puts it: `init` with no key
+    /// named uses the socket the CLI computes from HOME (laptopdir's
+    /// HoardAgentSocket) and records it, and that is Hoard's own, even from
+    /// a HOME with a trailing slash.
+    @Test func theCLIFindsHoardsSocketWhereHoardPutsIt() async throws {
+        let place = try SetupPlace()
+        let host = OwnerKeyHost(directory: OwnerKeyHost.directory(home: place.dir.path), maker: SoftwareKeyMaker())
+        #expect(host.startAgent() == .serving)
+        defer { host.stop() }
+        let key = try host.store.makeOwner(prompts: false)
+        var environment = place.environment
+        environment["HOME"] = place.dir.path + "/"
+
+        let outcome: InitOutcome = try await LinkCommand.run(
+            place.cli, command: "init", arguments: ["--config", place.config, "--json"],
+            environment: environment, timeout: .seconds(60)) { (_: InitOutcome) in false }
+        #expect(outcome.ownerFingerprint == SSHWire.fingerprint(key.publicKeyX963))
+        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),
+                                                 environment: environment)
+        #expect(state.ownerAgentSocket == host.socket.path)
+    }
+
     @Test func aCommandOverItsTimeoutIsKilledAndSaysSo() async throws {
         let place = try SetupPlace()
         // An agent that takes connections and never answers: init waits on it.
