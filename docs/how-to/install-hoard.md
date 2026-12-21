@@ -151,7 +151,9 @@ replace the key:
 - `This copy of Hoard can't hold the owner key`, with `Only Hoard.app keeps
   the owner key, so it can't set up this laptop or replace the key`, for a
   Hoard with no agent of its own, such as a `just app` developer build,
-  which has no `allmyram` inside it.
+  which has no `allmyram` inside it. A release copy run from macOS's
+  temporary location (opened from Downloads) shows it too: move Hoard to
+  Applications and open it from there, as in [Install](#install).
 
 It offers:
 

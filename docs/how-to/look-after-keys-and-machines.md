@@ -95,8 +95,8 @@ To start again with a new owner key, in Hoard:
    twice during this. If `init` fails, the sheet shows the error with **Try
    Again**, and **Cancel** while Hoard can verify that the laptop does not
    yet name the new key; otherwise the sheet offers **Close**, which
-   dismisses it and keeps the new key for later, and Try Again, which
-   finishes. Cancel says why when it keeps the key. If a runner or
+   dismisses it and leaves the new key as it is, and Try Again, which
+   retries once the reported problem is resolved. Cancel says why when it keeps the key. If a runner or
    sink joined, or the owner key changed, since you confirmed, Try Again
    runs nothing and says `This laptop's runners, sinks or owner key have
    changed since you confirmed`; Try Again once more shows the question with
