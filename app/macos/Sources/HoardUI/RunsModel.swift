@@ -152,8 +152,13 @@ public final class RunsModel {
                 w.append("Ledger files not read to the end: \(l.unreadFiles.joined(separator: ", ")).")
             }
         }
-        if let s = store.runsSink, s.shouldWarn, !(dayKeyEndedSaid && s.dayKeyEnded) {
-            w.append("Without the sink's figures: \(s.error ?? "the sink did not answer").")
+        if let s = store.runsSink, s.shouldWarn {
+            if !s.dayKeyEnded {
+                w.append("Without the sink's figures: \(s.error ?? "the sink did not answer").")
+            } else if !dayKeyEndedSaid {
+                // serve's words send the owner to a terminal.
+                w.append("Without the sink's figures: the day key has ended.")
+            }
         }
         return w
     }

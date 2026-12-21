@@ -468,4 +468,6 @@ public struct CancelAnswer: Codable, Hashable, Sendable {
 /// Every error answer.
 public struct ErrorBody: Codable, Hashable, Sendable {
     public var error: String
+    /// The laptop's day key has ended, so a new one mends it.
+    @DefaultFalse public var dayKeyEnded: Bool
 }

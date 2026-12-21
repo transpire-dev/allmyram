@@ -128,9 +128,13 @@ public struct MenuContent: Sendable, Hashable {
             } else if case .sinkLost(let error, let sink) = p.freshness {
                 // The held health still says the sink answered, as it did then.
                 let why = sink.flatMap { $0.asked ? $0.error : $0.skipped } ?? error
-                runningEmpty = "Not known: \(why)"
+                // The headline says the day key has ended; serve's words
+                // send the owner to a terminal.
+                runningEmpty = sink?.dayKeyEnded == true ? "Not known" : "Not known: \(why)"
             } else if let h = p.health {
-                if !h.sink.status.answered {
+                if h.sink.status.shouldWarn && h.sink.status.dayKeyEnded {
+                    runningEmpty = "Not known"
+                } else if !h.sink.status.answered {
                     let st = h.sink.status
                     runningEmpty = "Not known: " + ((st.asked ? st.error : st.skipped) ?? "the sink did not answer")
                 } else if h.runners.contains(where: { $0.state == .up && !$0.activeRuns.isEmpty }) {

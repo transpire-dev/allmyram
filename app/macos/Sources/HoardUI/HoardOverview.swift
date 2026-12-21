@@ -138,12 +138,14 @@ public struct HoardOverview: Sendable, Hashable {
             let st = s.status
             let words: String
             let mark: Mark
-            if st.answered {
-                (words, mark) = ("answered", Mark(Symbols.runnerUp, .ok))
-            } else if st.asked && st.dayKeyEnded {
+            if p.dayKeyEnded || (st.asked && st.dayKeyEnded) {
                 // The head of the tab says why, and the day key's row offers
                 // the renewal; serve's words send the owner to a terminal.
+                // A Health from before the stream was lost to it still says
+                // the sink answered.
                 (words, mark) = ("could not be asked", Mark(Symbols.attention, .attention))
+            } else if st.answered {
+                (words, mark) = ("answered", Mark(Symbols.runnerUp, .ok))
             } else if st.asked {
                 (words, mark) = (st.error ?? "did not answer", Mark(Symbols.attention, .attention))
             } else {

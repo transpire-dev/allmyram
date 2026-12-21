@@ -79,11 +79,12 @@ public struct HoardPicture: Sendable, Hashable {
     }
 
     /// Whether serve says the sink could not be asked because the laptop's
-    /// day key has ended: on losing the stream, or in its Health. Only
-    /// serve's `day_key_ended` says so, never its words, which are for a
-    /// terminal.
+    /// day key has ended: on losing the stream, or else in its Health. The
+    /// stream's loss is newer than the Health, so it decides when it says
+    /// why. Only serve's `day_key_ended` says so, never its words, which
+    /// are for a terminal.
     public var dayKeyEnded: Bool {
-        if case .sinkLost(_, let sink?) = freshness, sink.dayKeyEnded { return true }
+        if case .sinkLost(_, let sink?) = freshness { return sink.dayKeyEnded }
         guard let st = health?.sink.status else { return false }
         return st.shouldWarn && st.dayKeyEnded
     }
@@ -163,9 +164,10 @@ public enum Verdicts {
         let ended = dayKeyEnded(p, clock, detail: dayKeyDetail)
         let saidAlready: Bool
         if let st = p.health?.sink.status, st.shouldWarn {
-            if ended != nil && st.dayKeyEnded {
-                // The day key's line says why, in Hoard's words; serve's
-                // send the owner to a terminal.
+            if st.dayKeyEnded {
+                // The day key's line says why, in Hoard's words, or the
+                // not-live line says the newer cause; serve's words send
+                // the owner to a terminal.
                 saidAlready = true
             } else if case .sinkLost(_, let lost?) = p.freshness, st.error == lost.error {
                 // "Not live: lost the sink" says it already, for the same

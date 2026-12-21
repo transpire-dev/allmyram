@@ -116,6 +116,29 @@ import Testing
         #expect(try Data(contentsOf: dayCert) == after, "a failed renewal changed the day key's certificate")
     }
 
+    /// An owner key in the agent at `$SSH_AUTH_SOCK`, which client.json
+    /// leaves unnamed, and the default config: the renewal reaches both
+    /// through the environment it is given, as the app's own carries them.
+    @Test func renewDayKeyReachesTheAgentAtSSHAuthSockWithTheDefaultConfig() async throws {
+        let place = try SetupPlace()
+        let key = SoftwareOwnerKey(prompts: false)
+        let agent = OwnerKeyAgent(socket: place.socket, lock: place.lock, keys: { [key] })
+        #expect(try agent.start())
+        defer { agent.stop() }
+        var environment = place.environment
+        environment["SSH_AUTH_SOCK"] = place.socket.path
+        let _: InitOutcome = try await LinkCommand.run(
+            place.cli, command: "init", arguments: ["--json", "--owner-key", SSHWire.fingerprint(key.publicKeyX963)],
+            environment: environment, timeout: .seconds(60)) { (_: InitOutcome) in false }
+        let state = try await SetupCommand.state(place.cli, config: nil, environment: environment)
+        #expect(state.setUp && state.ownerAgentSocket == "")
+        let dayCert = place.dir.appendingPathComponent(".config/allmyram/day-key-cert.pub")
+        let before = try Data(contentsOf: dayCert)
+
+        try await SetupCommand.renewDayKey(place.cli, config: nil, timeout: .seconds(60), environment: environment)
+        #expect(try Data(contentsOf: dayCert) != before, "the day key's certificate is unchanged")
+    }
+
     @Test func timeoutsReadAsTheOwnerWouldSayThem() {
         #expect(LinkCommand.words(.seconds(300)) == "5 minutes")
         #expect(LinkCommand.words(.seconds(60)) == "1 minute")

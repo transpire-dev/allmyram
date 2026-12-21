@@ -476,10 +476,19 @@ public final class RunDetailModel {
 
     // MARK: words
 
-    /// serve's own words for a refusal; otherwise what went wrong.
+    /// serve's own words for a refusal, but Hoard's for an ended day key,
+    /// since serve's send the owner to a terminal; otherwise what went
+    /// wrong.
     static func words(_ error: any Error) -> String {
-        if let e = error as? APIError, case .status(_, let words) = e { return words }
-        return String(describing: error)
+        switch error as? APIError {
+        case .status(_, let words)?:
+            return words
+        case .dayKeyEnded?:
+            return "The day key has ended, so Hoard can't reach the sink or the runner. "
+                + "Renew it with Renew Day Key, on the Hoard tab or in the menu."
+        default:
+            return String(describing: error)
+        }
     }
 
     /// Where, at the end of `s`, an escape sequence or a carriage return

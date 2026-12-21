@@ -230,6 +230,62 @@ import Testing
         #expect(m.runsNotice(clock)?.text == "Not live: lost the sink")
     }
 
+    /// A run's output, JSON or cancel that serve could not get because the
+    /// day key ended says so in Hoard's words; any other refusal keeps
+    /// serve's.
+    @Test func aRunsDetailSaysTheDayKeyHasEndedInHoardsWords() {
+        let words = RunDetailModel.words(APIError.dayKeyEnded(502, Fixtures.dayKeyEndedError))
+        #expect(words == "The day key has ended, so Hoard can't reach the sink or the runner. "
+            + "Renew it with Renew Day Key, on the Hoard tab or in the menu.")
+        expectNoTerminal([NoticeLine(Mark(Symbols.wrong, .wrong), words)])
+        #expect(RunDetailModel.words(APIError.status(502, "the sink did not answer within 10s")) == "the sink did not answer within 10s")
+    }
+
+    /// A live picture whose sink is then lost to the ended day key: the
+    /// menu's Running now and the Hoard tab's sink row say nothing of a
+    /// terminal, and the sink row no longer says it answered.
+    @Test func aLivePictureLostToTheEndedDayKeySaysItOnceEverywhere() {
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: [Fixtures.runPassed])
+        let e = Fixtures.dayKeyEndedError
+        s.apply(Fixtures.event("disconnected", #""error":"\#(e)","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,"error":"\#(e)"}"#))
+        let p = picture(s)
+        let m = MenuContent(p, clock, renewal: DayKeyRenewal.Status(available: true, renewing: false, lines: []))
+        #expect(m.headline.map(\.text) == ["Not live: the day key has ended"])
+        #expect(m.runningEmpty == "Not known")
+        let o = HoardOverview(p, clock, app: nil)
+        #expect(o.sink?.words == "could not be asked")
+        #expect(o.sink?.mark == Mark(Symbols.attention, .attention))
+        #expect(o.sink?.cert.words == "29 days left, ends 2027-01-14 00:00 UTC")
+    }
+
+    @Test func theMenusRunningNowSaysNothingOfATerminalWhenItOpensOnAnEndedDayKey() {
+        let m = MenuContent(picture(Fixtures.storeDayKeyEnded()), clock)
+        #expect(m.runningEmpty == "Not known")
+    }
+
+    /// The newest word from serve decides: once the stream is lost to
+    /// another cause, an older Health's ended day key no longer speaks.
+    @Test func aLaterLossToAnotherCauseIsNotBlamedOnTheDayKey() {
+        let s = Fixtures.storeDayKeyEnded()
+        s.apply(Fixtures.event("disconnected", #""error":"no route to host","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#))
+        let p = picture(s)
+        #expect(!p.dayKeyEnded)
+        #expect(Verdicts.notLive(p, clock)?.text == "Not live: lost the sink")
+        let m = MenuContent(p, clock, renewal: DayKeyRenewal.Status(available: true, renewing: false, lines: []))
+        #expect(m.headline.map(\.text) == ["Not live: lost the sink"])
+        expectNoTerminal(m.headline)
+    }
+
+    /// With serve lost, the Runs tab says so; the run list's sink, lost to
+    /// the ended day key, is said in Hoard's words under it.
+    @Test func withServeLostTheRunListsEndedDayKeyIsSaidInHoardsWords() {
+        let s = Fixtures.storeDayKeyEnded()
+        s.serveLost("the event stream closed")
+        let m = app(s, renewal: model(FakeRenew()))
+        #expect(m.runsNotice(clock)?.text == "Not live: lost allmyram serve")
+        #expect(m.runsWarnings == ["Without the sink's figures: the day key has ended."])
+    }
+
     @Test func aRenewalStartedFromTheRunsTabShowsItsStateThere() async {
         let renewal = model(FakeRenew(error: "allmyram renew-day-key: refused"))
         let m = app(Fixtures.storeDayKeyEnded(), renewal: renewal)
