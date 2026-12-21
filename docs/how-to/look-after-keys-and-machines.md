@@ -69,8 +69,12 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   `owner-key.new` if both came from there, out of
   `~/Library/Application Support/Hoard/`, keeping a copy. Leave a
   `owner-key.new` made on this Mac, so Hoard can finish an interrupted
-  replacement. Then Settings
-  shows the key as lost with **Make a New Owner Key…**.
+  replacement. Then quit Hoard, open it again and run `allmyram info`. If
+  the `owner-key.new` left is the key the laptop trusts, Hoard makes it the
+  owner key, and Settings shows `The owner key is in Hoard`: nothing is
+  lost. Only when Settings shows `The owner key is lost` is a new key the
+  way on. Settings offers **Make a New Owner Key…** in both cases, so the
+  button alone says nothing about the key being lost.
 - `Hoard did not answer at ...` means Hoard is running but stuck. Quit
   Hoard, open it again and retry; the line says so too. It can follow
   `cannot be reached:`, as in `agent: cannot be reached: Hoard did not
