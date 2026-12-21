@@ -44,7 +44,10 @@ allmyram serve [--config FILE] [--listen ADDR]
   {"error":"run \"k9\": no such run in this laptop's ledger"}
   ```
 
-  with one of these statuses:
+  with one of these statuses. A run's, its output's or a cancel's `502`
+  carries `"day_key_ended":true` too when the laptop's day key has ended,
+  so a new one (`allmyram renew-day-key`) mends it; it is left out
+  otherwise. Read it, never `error`'s words.
 
 | Status | When |
 |---|---|

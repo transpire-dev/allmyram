@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/hoard"
+	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/snapshot"
 )
 
@@ -191,7 +192,7 @@ func writeHoardError(w http.ResponseWriter, err error, words string) {
 	case errors.Is(err, hoard.ErrLaptopFiles):
 		status = http.StatusInternalServerError
 	}
-	writeError(w, status, words)
+	writeJSON(w, status, ErrorBody{Error: words, DayKeyEnded: errors.Is(err, laptopdir.ErrDayKeyEnded)})
 }
 
 // writeError answers status with an ErrorBody of words.

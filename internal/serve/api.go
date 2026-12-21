@@ -24,6 +24,10 @@ type Ready struct {
 // ErrorBody is the body of every HTTP error answer, 4xx and 5xx.
 type ErrorBody struct {
 	Error string `json:"error"` // why, in words for a person
+	// DayKeyEnded is true when the laptop's day key, or the client
+	// certificate it signed, has ended (laptopdir.ErrDayKeyEnded), so a new
+	// day key mends it. Left out when false.
+	DayKeyEnded bool `json:"day_key_ended,omitempty"`
 }
 
 // RunAnswer is GET /v1/runs/ID.
