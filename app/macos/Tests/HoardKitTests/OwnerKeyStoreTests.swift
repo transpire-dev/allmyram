@@ -155,6 +155,39 @@ import Testing
         #expect(s.keys.map(\.publicKeyX963) == [new.publicKeyX963])
     }
 
+    /// Makes `url` unreadable; restores its mode when the returned closure runs.
+    func lock(_ url: URL) throws -> () -> Void {
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: url.path)
+        return { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path) }
+    }
+
+    @Test func makeOwnerLeavesAnUnreadableFileAlone() throws {
+        let dir = Dir()
+        let s = store(dir)
+        _ = try s.makeOwner(prompts: true)
+        let before = try Data(contentsOf: dir.owner)
+        let unlock = try lock(dir.owner)
+        defer { unlock() }
+        #expect(s.owner == nil)
+        #expect(s.ownerFileExists)
+        #expect(throws: (any Error).self) { try s.makeOwner(prompts: true) }
+        unlock()
+        #expect(try Data(contentsOf: dir.owner) == before)
+    }
+
+    @Test func settleLeftoverKeepsAnUnreadableCandidate() throws {
+        let dir = Dir()
+        let s = store(dir)
+        let new = try s.makeCandidate(prompts: true)
+        let before = try Data(contentsOf: dir.candidate)
+        let unlock = try lock(dir.candidate)
+        defer { unlock() }
+        s.settleLeftover(ownerFingerprint: SSHWire.fingerprint(new.publicKeyX963))
+        s.settleLeftover(ownerFingerprint: nil)
+        unlock()
+        #expect(try Data(contentsOf: dir.candidate) == before)
+    }
+
     @Test func softwareKeySignsVerifiably() throws {
         let key = SoftwareOwnerKey(prompts: false)
         let sig = try key.signature(for: Data("hello".utf8), reason: "test")

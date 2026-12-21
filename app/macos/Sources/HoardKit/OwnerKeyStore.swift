@@ -23,13 +23,36 @@ public final class OwnerKeyStore: Sendable {
     private var ownerURL: URL { directory.appendingPathComponent("owner-key") }
     private var candidateURL: URL { directory.appendingPathComponent("owner-key.new") }
 
-    /// The key in `url`, or nil when the file is missing, unreadable or its
-    /// handle doesn't load (for instance a file copied from another Mac).
+    /// What is in a key file. Only `missing` and `unusable` may lead to a
+    /// key being made or a file deleted; `unreadable` can be cured by
+    /// restoring permissions, so the file must be left alone.
+    private enum Loaded {
+        case missing
+        /// Read, but not JSON of the right shape, or its handle doesn't
+        /// load (for instance a file copied from another Mac).
+        case unusable
+        case unreadable(any Error)
+        case key(any OwnerKeySigner)
+    }
+
+    private func read(_ url: URL) -> Loaded {
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile {
+            return .missing
+        } catch {
+            return FileManager.default.fileExists(atPath: url.path) ? .unreadable(error) : .missing
+        }
+        guard let file = try? JSONDecoder().decode(KeyFile.self, from: data),
+              let key = try? maker.load(handle: file.handle, prompts: file.prompts)
+        else { return .unusable }
+        return .key(key)
+    }
+
+    /// The key in `url`, or nil when the file isn't there, can't be read or
+    /// isn't a key that loads.
     private func load(_ url: URL) -> (any OwnerKeySigner)? {
-        guard let data = try? Data(contentsOf: url),
-              let file = try? JSONDecoder().decode(KeyFile.self, from: data)
-        else { return nil }
-        return try? maker.load(handle: file.handle, prompts: file.prompts)
+        if case .key(let key) = read(url) { return key }
+        return nil
     }
 
     /// Writes a file only the owner can read, by renaming a finished
@@ -74,7 +97,11 @@ public final class OwnerKeyStore: Sendable {
     /// applies only when the file is missing or doesn't load, and a new key
     /// is made.
     public func makeOwner(prompts: Bool) throws -> any OwnerKeySigner {
-        if let existing = owner { return existing }
+        switch read(ownerURL) {
+        case .key(let existing): return existing
+        case .unreadable(let error): throw error
+        case .missing, .unusable: break
+        }
         let made = try maker.make(prompts: prompts)
         try write(handle: made.handle, prompts: prompts, to: ownerURL)
         return made.key
@@ -101,13 +128,14 @@ public final class OwnerKeyStore: Sendable {
     /// candidate that can't be promoted stays: its file is the only handle
     /// for that key.
     public func settleLeftover(ownerFingerprint: String?) {
-        guard FileManager.default.fileExists(atPath: candidateURL.path) else { return }
-        if let ownerFingerprint, let key = candidate,
-           SSHWire.fingerprint(key.publicKeyX963) == ownerFingerprint {
-            try? promoteCandidate()
+        switch read(candidateURL) {
+        case .missing, .unreadable:
             return
+        case .key(let key) where SSHWire.fingerprint(key.publicKeyX963) == ownerFingerprint:
+            try? promoteCandidate()
+        case .key, .unusable:
+            try? discardCandidate()
         }
-        try? discardCandidate()
     }
 
     /// The owner then the candidate, those that load.
