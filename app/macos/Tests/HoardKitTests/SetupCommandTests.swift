@@ -91,10 +91,10 @@ private final class SetupPlace {
     var environment: [String: String] { ["HOME": dir.path, "PATH": "/usr/bin:/bin", "TMPDIR": dir.path] }
 
     init() throws {
+        cli = try GoBuild.allmyram
         var template = Array("/tmp/hoard-setup-XXXXXX".utf8CString)
         guard mkdtemp(&template) != nil else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
         dir = URL(fileURLWithPath: String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
-        cli = try GoBuild.allmyram
     }
 
     deinit { try? FileManager.default.removeItem(at: dir) }
