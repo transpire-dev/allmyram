@@ -186,10 +186,13 @@ final class HoardE2ETests: XCTestCase {
 
     // MARK: the owner key, in a scratch root
 
-    /// Hoard's environment for a laptop of its own: run-ui makes the root
-    /// with a directory for each test that sets one up (this runner is
-    /// sandboxed and can't), and builds the real allmyram that runs
-    /// setup-state and init. Hoard honours these only in a Debug build.
+    /// Hoard's environment for a scratch laptop setup: the owner key's
+    /// directory, the client config, and the setup CLI's and serve's HOME
+    /// are redirected into the root; the command line tool, agent skill and
+    /// path settings still use the real home. run-ui makes the root with a directory for
+    /// each test that sets one up (this runner is sandboxed and can't), and
+    /// builds the real allmyram that runs setup-state and init. Hoard
+    /// honours these only in a Debug build.
     private func scratch(_ name: String) throws -> [String: String] {
         let env = ProcessInfo.processInfo.environment
         guard let root = env["HOARD_E2E_ROOT"], let cli = env["HOARD_E2E_SETUP_CLI"] else {
@@ -200,6 +203,15 @@ final class HoardE2ETests: XCTestCase {
 
     /// Opens Settings afresh, so it reads the laptop's setup-state again,
     /// and gives its replace button.
+    /// Quits Hoard and opens it again on the same scratch laptop. The new
+    /// process has read nothing, so what it shows of the laptop comes from
+    /// a setup-state run after the relaunch: this runner is sandboxed and
+    /// can't run one itself.
+    private func relaunch(_ app: XCUIApplication, environment: [String: String]) -> XCUIApplication {
+        app.terminate()
+        return launchAndOpenWindow(environment: environment).0
+    }
+
     private func openSettings(_ app: XCUIApplication) -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
         let replace = app.buttons["Make a New Owner Key…"]
@@ -269,9 +281,11 @@ final class HoardE2ETests: XCTestCase {
     /// The question's two answers through the real dialog: Cancel changes
     /// nothing; the destructive button replaces the key.
     func testReplacingTheOwnerKeyAsksFirst() throws {
-        let (app, window) = launchAndOpenWindow(environment: try scratch("replace"))
+        let laptop = try scratch("replace")
+        let launched = launchAndOpenWindow(environment: laptop)
+        var app = launched.0
         defer { app.terminate() }
-        let first = setUp(app, window)
+        let first = setUp(app, launched.1)
 
         var replace = openSettings(app)
         XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.waitForExistence(timeout: 10),
@@ -286,11 +300,12 @@ final class HoardE2ETests: XCTestCase {
         XCTAssertFalse(app.buttons["Make New Key"].waitForExistence(timeout: 3), "The question stayed up after Cancel")
         XCTAssertFalse(app.descendants(matching: .any).matching(shows("Hoard holds the new owner key")).firstMatch.exists,
                        "Cancel replaced the key")
-        // Settings opened again reads setup-state again: the laptop still
-        // trusts the first key.
-        app.typeKey("w", modifierFlags: .command)
+        // A Hoard opened afresh has read nothing yet, so the key it names
+        // comes from a new setup-state: the laptop still trusts the first.
+        app = relaunch(app, environment: laptop)
         replace = openSettings(app)
-        XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.waitForExistence(timeout: 10),
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows("The owner key is in Hoard")).firstMatch
+                          .waitForExistence(timeout: 10) && app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
                       "The laptop no longer trusts the owner key after Cancel: \(said(app))")
 
         replace.click()
@@ -309,10 +324,13 @@ final class HoardE2ETests: XCTestCase {
                       "Settings does not name the new owner key \(second): \(said(app))")
         XCTAssertFalse(app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
                        "Settings still names the old owner key \(first)")
-        // And as setup-state reads it afresh.
-        app.typeKey("w", modifierFlags: .command)
+        // And in a Hoard opened afresh, from a new setup-state.
+        app = relaunch(app, environment: laptop)
         _ = openSettings(app)
-        XCTAssertTrue(app.descendants(matching: .any).matching(shows(second)).firstMatch.waitForExistence(timeout: 10),
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows("The owner key is in Hoard")).firstMatch
+                          .waitForExistence(timeout: 10) && app.descendants(matching: .any).matching(shows(second)).firstMatch.exists,
                       "The laptop does not trust the new owner key \(second): \(said(app))")
+        XCTAssertFalse(app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
+                       "Hoard opened afresh still names the old owner key \(first)")
     }
 }

@@ -45,8 +45,9 @@ final class HoardScreenshots: XCTestCase {
         try useRetina()
         XCUIDevice.shared.appearance = dark ? .dark : .light
         let allmyram = try XCTUnwrap(environment["HOARD_E2E_ALLMYRAM"])
-        // A laptop of its own for each look, not yet set up: the window
-        // opens on the setup screen, as after an install.
+        // A scratch owner key directory and client config for each look,
+        // not yet set up: the window opens on the setup screen, as after
+        // an install.
         let root = try XCTUnwrap(environment["HOARD_E2E_ROOT"], "run-ui gives the scratch root")
         let laptop = ["HOARD_E2E_ROOT": root + "/shots-" + (dark ? "dark" : "light")]
         let app = launch(["-allmyramPath", allmyram], laptop)

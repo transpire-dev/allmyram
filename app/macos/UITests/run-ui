@@ -60,12 +60,14 @@ exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
 EOF
     chmod +x build/e2e/allmyram
     export TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram"
-    # Each test that sets a laptop up has one of its own here, made by this
-    # script because the tests' runner is sandboxed: run each test once per
-    # run, as a second iteration would find it set up. Hoard puts its key
-    # files and agent socket in it (a Debug build only). Short, under /tmp:
-    # a unix socket's path must stay under 104 bytes. Removed once the
-    # tests are done.
+    # Each test that sets a laptop up has a scratch directory here, made by
+    # this script because the tests' runner is sandboxed: run each test once
+    # per run, as a second iteration would find it set up. A Debug Hoard
+    # puts only the owner key's directory (key files, agent socket), the
+    # client config, and the setup CLI's and serve's HOME in it; its
+    # Settings models still use the real home. Short, under /tmp: a unix
+    # socket's path must stay under 104 bytes. Removed once the tests are
+    # done.
     local root sub socket
     root=$(mktemp -d /tmp/hoard-e2e.XXXXXX)
     for sub in setup replace shots-light shots-dark; do
