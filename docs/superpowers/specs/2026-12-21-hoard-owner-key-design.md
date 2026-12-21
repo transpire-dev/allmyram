@@ -175,7 +175,11 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   now. On: the key is made with an access control that requires user
   presence, which macOS satisfies with Touch ID, an Apple Watch or the
   login password, so the enclave itself refuses to sign until the owner
-  answers. Off: no access control, and the key signs silently.
+  answers. Off: no user-presence requirement, and the key signs silently.
+  Either way the key is usable only while the Mac is unlocked
+  (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`); the option decides only
+  whether the owner must answer. See "If the prompt goes" for what that
+  means for a locked Mac.
 - The option is read when a key is made, and a key keeps its policy for
   life. Turning the option off or on later changes nothing for a laptop
   already set up: its owner must make a new owner key and rejoin every
