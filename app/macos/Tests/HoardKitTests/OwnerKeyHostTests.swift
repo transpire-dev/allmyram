@@ -128,6 +128,56 @@ import Testing
         #expect(!asked.withLock { $0 })
     }
 
+    // MARK: where the key is kept
+
+    @Test func asShippedTheKeyIsInTheHomeAndTheEnclave() {
+        let place = OwnerKeyPlace.forApp(environment: [:], home: "/Users/someone", bundledCLI: URL(fileURLWithPath: "/bin/sh"))
+        #expect(place.directory.path == "/Users/someone/Library/Application Support/Hoard")
+        #expect(place.socket.path == "/Users/someone/Library/Application Support/Hoard/agent.sock")
+        #expect(place.maker is EnclaveKeyMaker)
+        #expect(place.setupCLI?.path == "/bin/sh")
+        #expect(place.config == nil)
+        #expect(place.environment == nil)
+    }
+
+    @Test func aTranslocatedOrMissingCLISetsNothingUp() {
+        let moved = URL(fileURLWithPath: "/private/var/folders/x/AppTranslocation/ABC/d/Hoard.app/Contents/Helpers/allmyram")
+        #expect(OwnerKeyPlace.standard(home: "/Users/someone", bundledCLI: moved).setupCLI == nil)
+        #expect(OwnerKeyPlace.standard(home: "/Users/someone", bundledCLI: nil).setupCLI == nil)
+    }
+
+    @Test func aScratchRootHoldsEverything() throws {
+        let place = try HostPlace()
+        let chosen = OwnerKeyPlace.forApp(environment: ["HOARD_E2E_ROOT": place.dir.path, "HOARD_E2E_SETUP_CLI": "/bin/sh"],
+                                          home: "/Users/someone", bundledCLI: nil)
+        #expect(chosen.directory.path == place.dir.path + "/Hoard")
+        #expect(chosen.socket.path == place.dir.path + "/Hoard/agent.sock")
+        #expect(chosen.maker is SoftwareKeyMaker)
+        #expect(chosen.setupCLI?.path == "/bin/sh")
+        #expect(chosen.config == place.dir.path + "/client.json")
+        #expect(chosen.environment?["HOME"] == place.dir.path)
+    }
+
+    @Test func aScratchRootPrefersTheBundledCLI() throws {
+        let place = try HostPlace()
+        let chosen = try OwnerKeyPlace.scratch(root: place.dir.path, setupCLI: "/bin/sh",
+                                               bundledCLI: URL(fileURLWithPath: "/bin/ls"))
+        #expect(chosen.setupCLI?.path == "/bin/ls")
+    }
+
+    @Test func aScratchRootMustBeAnAbsoluteDirectory() throws {
+        let place = try HostPlace()
+        #expect(throws: OwnerKeyPlace.ScratchRootError.self) {
+            try OwnerKeyPlace.scratch(root: "relative/root", setupCLI: nil, bundledCLI: nil)
+        }
+        #expect(throws: OwnerKeyPlace.ScratchRootError.self) {
+            try OwnerKeyPlace.scratch(root: place.dir.path + "/missing", setupCLI: nil, bundledCLI: nil)
+        }
+        #expect(throws: OwnerKeyPlace.ScratchRootError.self) {
+            try OwnerKeyPlace.scratch(root: place.dir.path, setupCLI: place.dir.path + "/nothing", bundledCLI: nil)
+        }
+    }
+
     /// The app's launch: settles only when this Hoard serves the key.
     func launch(_ host: OwnerKeyHost, state: @Sendable () async throws -> SetupState) async -> OwnerKeyHost.Started {
         let started = host.startAgent()

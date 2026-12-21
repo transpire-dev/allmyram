@@ -41,18 +41,20 @@ public struct InitOutcome: Decodable, Sendable, Equatable {
 /// Failures are `CLILinkError` with the last line the command wrote on stderr.
 public enum SetupCommand {
     /// Runs `allmyram setup-state`. It reads files only, so ten seconds is
-    /// plenty.
-    public static func state(_ cli: URL, config: String?) async throws -> SetupState {
-        try await state(cli, config: config, timeout: .seconds(10))
+    /// plenty. `environment` nil runs it with this process's.
+    public static func state(_ cli: URL, config: String?, environment: [String: String]? = nil) async throws -> SetupState {
+        try await state(cli, config: config, timeout: .seconds(10), environment: environment)
     }
 
     /// Runs `allmyram init` for the owner key `ownerFingerprint`, held by the
     /// agent at `agentSocket`. The owner may be answering two prompts, so it
     /// is given five minutes.
     public static func initLaptop(_ cli: URL, config: String?, ownerFingerprint: String,
-                                  agentSocket: String, newOwner: Bool) async throws -> InitOutcome {
+                                  agentSocket: String, newOwner: Bool,
+                                  environment: [String: String]? = nil) async throws -> InitOutcome {
         try await initLaptop(cli, config: config, ownerFingerprint: ownerFingerprint,
-                             agentSocket: agentSocket, newOwner: newOwner, timeout: .seconds(300))
+                             agentSocket: agentSocket, newOwner: newOwner, timeout: .seconds(300),
+                             environment: environment)
     }
 
     static func state(_ cli: URL, config: String?, timeout: Duration,

@@ -78,3 +78,79 @@ public final class OwnerKeyHost: Sendable {
         try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
     }
 }
+
+/// Where Hoard keeps the owner key, which `allmyram` reads and sets up the
+/// laptop, and with which config and environment it runs.
+public struct OwnerKeyPlace: Sendable {
+    /// Hoard's directory: the key files, the agent's socket and lock.
+    public var directory: URL
+    public var maker: any OwnerKeyMaker
+    /// The real `allmyram` that runs `setup-state` and `init`; nil when
+    /// Hoard has none it may use.
+    public var setupCLI: URL?
+    /// Given as `--config` to `setup-state`, `init` and `serve`; nil for
+    /// the default.
+    public var config: String?
+    /// The environment of `setup-state` and `init`; nil for Hoard's own.
+    public var environment: [String: String]?
+
+    /// The agent's socket, as given to `allmyram init --agent-socket`.
+    public var socket: URL { directory.appendingPathComponent("agent.sock") }
+
+    /// Hoard as shipped: its directory under `home`, keys in the Secure
+    /// Enclave, and the `allmyram` inside it unless the app runs from a
+    /// translocated copy.
+    public static func standard(home: String, bundledCLI: URL?) -> OwnerKeyPlace {
+        let usable: URL? = switch bundledCLI.map({ ServeProcess.find(ServeConfiguration(executable: $0)) }) {
+        case .success(let url)?: url
+        default: nil
+        }
+        return OwnerKeyPlace(directory: OwnerKeyHost.directory(home: home), maker: EnclaveKeyMaker(),
+                             setupCLI: usable, config: nil, environment: nil)
+    }
+
+    /// The place for the app: `standard`, except in a Debug build whose
+    /// environment names a UI test's scratch root.
+    public static func forApp(environment: [String: String], home: String, bundledCLI: URL?) -> OwnerKeyPlace {
+        // Debug only, so a shipped Hoard can't be pointed at software keys or
+        // another config by its environment: `just app` and the release build
+        // with -c release, and `just app` checks the binary has none of this.
+        #if DEBUG
+        if let root = environment["HOARD_E2E_ROOT"] {
+            do {
+                return try scratch(root: root, setupCLI: environment["HOARD_E2E_SETUP_CLI"], bundledCLI: bundledCLI)
+            } catch {
+                // Never fall back to the real home from a UI test.
+                fatalError("\(error)")
+            }
+        }
+        #endif
+        return standard(home: home, bundledCLI: bundledCLI)
+    }
+
+    #if DEBUG
+    struct ScratchRootError: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// The UI tests' place: Hoard's directory is `root/Hoard`, keys are
+    /// software keys, the config is `root/client.json`, and the setup CLI
+    /// (the bundled one, else `setupCLI`) runs with HOME in `root`, so it
+    /// can reach neither the real home nor a real Hoard.
+    static func scratch(root: String, setupCLI: String?, bundledCLI: URL?) throws -> OwnerKeyPlace {
+        var isDirectory: ObjCBool = false
+        guard root.hasPrefix("/"), FileManager.default.fileExists(atPath: root, isDirectory: &isDirectory),
+              isDirectory.boolValue else {
+            throw ScratchRootError(description: "HOARD_E2E_ROOT must be an absolute path to an existing directory: \(root)")
+        }
+        let cli = bundledCLI ?? setupCLI.map { URL(fileURLWithPath: $0) }
+        if let cli, !FileManager.default.isExecutableFile(atPath: cli.path) {
+            throw ScratchRootError(description: "HOARD_E2E_SETUP_CLI is not an executable file: \(cli.path)")
+        }
+        let base = URL(fileURLWithPath: root, isDirectory: true)
+        return OwnerKeyPlace(directory: base.appendingPathComponent("Hoard", isDirectory: true), maker: SoftwareKeyMaker(),
+                             setupCLI: cli, config: base.appendingPathComponent("client.json").path,
+                             environment: ["HOME": root, "PATH": "/usr/bin:/bin", "TMPDIR": root])
+    }
+    #endif
+}

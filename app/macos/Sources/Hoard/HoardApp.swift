@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The owner key's store and agent; nil when Hoard can't keep the key,
     /// as with no allmyram inside it or when run from a translocated copy.
     private let ownerKeyHost: OwnerKeyHost?
+    /// Where the key lives, and how setup-state, init and serve are run.
+    private let ownerKeyPlace: OwnerKeyPlace
 
     private static let log = Logger(subsystem: "org.allmyram.hoard", category: "owner-key")
 
@@ -133,14 +135,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
             return try await SkillLink.run(bundled, check: check)
         }
-        // The owner key lives in Hoard's directory; the agent's socket there
-        // is the one the CLI computes. Serve runs with the default config,
-        // so setup-state and init do too.
-        let hoardDirectory = OwnerKeyHost.directory(home: NSHomeDirectory())
-        let host: OwnerKeyHost? = switch bundled.map({ ServeProcess.find(ServeConfiguration(executable: $0)) }) {
-        case .success?: OwnerKeyHost(directory: hoardDirectory, maker: EnclaveKeyMaker())
-        default: nil
-        }
+        // Where the owner key lives and which allmyram sets the laptop up:
+        // Hoard's directory in the home, whose socket is the one the CLI
+        // computes, and the default config, as serve uses.
+        let place = OwnerKeyPlace.forApp(environment: env, home: NSHomeDirectory(), bundledCLI: bundled)
+        ownerKeyPlace = place
+        let host = place.setupCLI.map { _ in OwnerKeyHost(directory: place.directory, maker: place.maker) }
         ownerKeyHost = host
         // The agent runs for the app's whole life. Only the Hoard serving
         // it changes the key files; any other shows where the key is.
@@ -154,21 +154,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             break
         }
         let store = started == .serving ? host?.store : nil
+        let state: @Sendable () async throws -> SetupState = {
+            guard let cli = place.setupCLI else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await SetupCommand.state(cli, config: place.config, environment: place.environment)
+        }
         // A candidate a quit replacement left is settled before anything
         // reads the laptop for the model, so no action works on it first.
         let leftover = Task {
-            guard let host, let bundled, started == .serving else { return }
-            await host.settleLeftover(state: { try await SetupCommand.state(bundled, config: nil) })
+            guard let host, started == .serving else { return }
+            await host.settleLeftover(state: state)
         }
-        let socket = hoardDirectory.appendingPathComponent("agent.sock").path
+        let socket = place.socket.path
         let ownerKey = OwnerKeyModel(store: store, agentSocket: socket, state: {
             await leftover.value
-            guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
-            return try await SetupCommand.state(bundled, config: nil)
+            return try await state()
         }, initLaptop: { fingerprint, newOwner in
-            guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
-            return try await SetupCommand.initLaptop(bundled, config: nil, ownerFingerprint: fingerprint,
-                                                     agentSocket: socket, newOwner: newOwner)
+            guard let cli = place.setupCLI else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await SetupCommand.initLaptop(cli, config: place.config, ownerFingerprint: fingerprint,
+                                                     agentSocket: socket, newOwner: newOwner, environment: place.environment)
         })
         model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill,
                          ownerKey: ownerKey)
@@ -215,7 +218,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func start() {
-        let config = model.settings.configuration
+        var config = model.settings.configuration
+        config.configPath = ownerKeyPlace.config
         model.notFound = nil
         model.translocated = false
         switch ServeProcess.find(config) {
