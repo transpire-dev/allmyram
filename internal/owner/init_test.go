@@ -202,6 +202,10 @@ func TestInitUnknownFingerprint(t *testing.T) {
 	if !strings.Contains(err.Error(), "--agent-socket") {
 		t.Errorf("err = %v, want a hint that --agent-socket picks another agent", err)
 	}
+	// One line: Hoard shows only an error's last line.
+	if strings.Contains(err.Error(), "\n") {
+		t.Errorf("err = %q, want one line", err)
+	}
 	wantSigns(t, agent, 0)
 	if _, err := os.Stat(filepath.Join(filepath.Dir(opts.ConfigPath), laptopdir.OwnerPubFile)); !os.IsNotExist(err) {
 		t.Errorf("owner.pub written after a refusal: %v", err)
@@ -493,7 +497,14 @@ func TestInitHoardNobodyAnswers(t *testing.T) {
 	// Beside the fixture agent's socket, whose path is short enough to dial.
 	opts.HoardSocket = filepath.Join(filepath.Dir(opts.HoardSocket), "unused")
 	_, err := Init(ctx, opts)
-	wantHoardWontStart(t, opts, err)
+	// Hoard was opened and its agent never answered: no way forward through
+	// Set Up, which needs that agent.
+	if !errors.Is(err, ErrHoardAgentSilent) || errors.Is(err, ErrHoardNotRunning) {
+		t.Fatalf("err = %v, want ErrHoardAgentSilent", err)
+	}
+	if _, err := os.Stat(filepath.Dir(opts.ConfigPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the config directory exists after a refusal (stat: %v)", err)
+	}
 }
 
 func TestInitHoardStartFails(t *testing.T) {
@@ -603,7 +614,9 @@ func TestInitExistingOwnerStillRefused(t *testing.T) {
 }
 
 // An owner.pub left by a stopped setup is finished only with the key it
-// holds; another key, or a file that is no key, is another owner's.
+// holds; another key, or a file that is no key, is another owner's. The
+// refusal names the init that sets the laptop up with this key instead, and
+// that init works.
 func TestInitRefusesOwnerPubOfAnotherKey(t *testing.T) {
 	for name, content := range map[string]func(t *testing.T) []byte{
 		"another key": func(t *testing.T) []byte {
@@ -619,8 +632,10 @@ func TestInitRefusesOwnerPubOfAnotherKey(t *testing.T) {
 			held := content(t)
 			must(t, laptopdir.WriteSecret(pubPath, held))
 			_, err := Init(ctx, opts)
-			if err == nil || !strings.Contains(err.Error(), "already has an owner") {
-				t.Fatalf("err = %v", err)
+			// The way out, which Hoard's setup screen shows as it is.
+			want := "run `" + laptopdir.Command(opts.ConfigPath, "init", "--new-owner") + "`"
+			if err == nil || !strings.Contains(err.Error(), "first setup that did not finish") || !strings.HasSuffix(err.Error(), want) {
+				t.Fatalf("err = %v, want it to end with %q", err, want)
 			}
 			got, err := os.ReadFile(pubPath)
 			must(t, err)
@@ -628,7 +643,23 @@ func TestInitRefusesOwnerPubOfAnotherKey(t *testing.T) {
 				t.Error("owner.pub was overwritten")
 			}
 			wantSigns(t, hoard, 0)
+			opts.NewOwner = true
+			_, err = Init(ctx, opts)
+			must(t, err)
 		})
+	}
+}
+
+// Naming the key in another agent, the way out names it too.
+func TestInitRefusesOwnerPubOfAnotherKeyNamingTheKey(t *testing.T) {
+	opts, _, ownerPub := initFixture(t)
+	dir := filepath.Dir(opts.ConfigPath)
+	must(t, os.Mkdir(dir, 0o700))
+	must(t, laptopdir.WriteSecret(filepath.Join(dir, laptopdir.OwnerPubFile), []byte("garbage\n")))
+	_, err := Init(ctx, opts)
+	want := "run `" + laptopdir.Command(opts.ConfigPath, "init", "--new-owner", "--owner-key", ssh.FingerprintSHA256(ownerPub), "--agent-socket", opts.AgentSocket) + "`"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("err = %v, want it to end with %q", err, want)
 	}
 }
 
@@ -673,6 +704,7 @@ func TestInitHoardWayForwardOnASetUpLaptop(t *testing.T) {
 	for name, tc := range map[string]func(*testing.T, *InitOptions){
 		"Hoard will not start": func(t *testing.T, o *InitOptions) {
 			o.HoardSocket = filepath.Join(filepath.Dir(o.HoardSocket), "unused")
+			o.StartHoard = func(context.Context) error { return errors.New("open: no such app") }
 		},
 		"Hoard has no key": func(t *testing.T, o *InitOptions) {
 			o.HoardSocket = trusttest.StartAgent(t).Socket
@@ -698,6 +730,7 @@ func TestInitHoardWayForwardBeforeSetUp(t *testing.T) {
 		t.Fatalf("err = %v, want it to end with %q", err, wayForwardFirstSetup)
 	}
 	opts.HoardSocket = filepath.Join(filepath.Dir(opts.HoardSocket), "unused")
+	opts.StartHoard = func(context.Context) error { return errors.New("open: no such app") }
 	_, err = Init(ctx, opts)
 	if err == nil || !strings.HasSuffix(err.Error(), wayForwardFirstSetup) {
 		t.Fatalf("err = %v, want it to end with %q", err, wayForwardFirstSetup)
@@ -773,6 +806,30 @@ func TestInitRefusesAfterOwnerPubIsDeleted(t *testing.T) {
 	_, err = Init(ctx, InitOptions{ConfigPath: l.Dir.ConfigPath, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(keys[0])})
 	if err == nil || !strings.Contains(err.Error(), "--new-owner") {
 		t.Fatalf("Init = %v, want a refusal naming --new-owner", err)
+	}
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if _, ok := cfg.Runners["smaug"]; !ok {
+		t.Errorf("the runner was dropped: %+v", cfg)
+	}
+	wantSigns(t, agent, 0)
+}
+
+// Only an approval file that is absent says the laptop was never set up; one
+// that can't be looked at says nothing, so init stops.
+func TestInitStopsWhenTheApprovalCanNotBeLookedAt(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	setRunner(t, l, "smaug", laptopdir.RunnerEntry{Address: "a", HostKey: "k"})
+	must(t, os.Remove(l.Dir.File(laptopdir.OwnerPubFile)))
+	approval := l.Dir.File(laptopdir.ApprovalFile)
+	must(t, os.Remove(approval))
+	// A link to itself: stat fails with ELOOP, not ENOENT.
+	must(t, os.Symlink(approval, approval))
+	keys, err := agent.List()
+	must(t, err)
+	_, err = Init(ctx, InitOptions{ConfigPath: l.Dir.ConfigPath, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(keys[0])})
+	if err == nil || errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), laptopdir.ApprovalFile) {
+		t.Fatalf("Init = %v, want the approval's stat error", err)
 	}
 	cfg, err := l.Dir.ReadConfig()
 	must(t, err)

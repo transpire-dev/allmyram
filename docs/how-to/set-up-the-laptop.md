@@ -238,7 +238,9 @@ owner key and never start Hoard; a query to the sink with an expired day key
 says to run `allmyram renew-day-key`. If Hoard can't be started, for
 instance in an ssh session with nobody logged in at the screen, the command
 fails with `Hoard holds the owner key and isn't running; open Hoard and try
-again`. Hoard is not a login item: after a reboot, the first command that
+again`. If Hoard opened but its agent did not answer within 10 seconds, it
+fails with `Hoard was opened, but its ssh-agent did not answer`; Hoard's
+Settings says why when its agent could not start. Hoard is not a login item: after a reboot, the first command that
 needs the owner key starts it.
 
 ### What the prompt protects
@@ -290,6 +292,13 @@ Hoard, Try Again does that.
   drops the runners, so choose it only to replace the key; otherwise open
   Hoard and repeat your command. Without Hoard, pass `--owner-key` and
   `--agent-socket` for a key in another agent.
+- **`Hoard was opened, but its ssh-agent did not answer; ...`** Hoard
+  started, or was already running, and its agent did not answer within 10
+  seconds. Open Hoard's Settings: the Owner Key section says why when its
+  agent could not start. Quit Hoard, open it again and run `init` again.
+- **`Hoard could not use the owner key just now; the Mac may be locked:
+  unlock it and try again`** Hoard has the key but macOS would not let it
+  use it. Unlock the Mac and run `init` again.
 - **`no single owner key from Hoard: Hoard has none; ...`** Hoard hasn't
   made a key. Open Hoard and choose Set Up, or pass `--owner-key` for a key
   in another agent.
@@ -305,13 +314,19 @@ Hoard, Try Again does that.
   is already set up; `allmyram info` shows with which key. To replace the
   owner key, see [The owner key is
   lost](look-after-keys-and-machines.md#the-owner-key-is-lost).
+- **`... owner.pub is from a first setup that did not finish, with another
+  owner key; ... run ...`** An earlier `init` with another key stopped
+  before writing `client.json`. No runner has joined, so nothing is
+  dropped: run the `init --new-owner` command the message gives, in a
+  terminal (Hoard's Set Up can't), to set the laptop up with this key.
 - **`... has mode 0755; it holds the laptop's keys, so it must be 0700`**
   Run the `chmod 700` it names, then `init` again.
 
 With another agent, these also apply:
 
 - **`the ssh-agent at ... has no key SHA256:...`** The fingerprint isn't
-  one of the keys at that socket. The message lists the keys it does offer.
+  one of the keys at that socket. The message lists the keys it does offer,
+  after `It offers`.
   Check that you copied the whole fingerprint and passed `--agent-socket`.
   Without `--agent-socket`, `init` asks the agent in `$SSH_AUTH_SOCK`,
   which is usually the system's agent.

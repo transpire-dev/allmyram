@@ -144,7 +144,7 @@ func DefaultConfigPath() (string, error) {
 // HoardAgentSocket is where the Hoard app's ssh-agent listens for the user
 // whose home directory is home.
 func HoardAgentSocket(home string) string {
-	return home + "/Library/Application Support/Hoard/agent.sock"
+	return filepath.Join(home, "Library", "Application Support", "Hoard", "agent.sock")
 }
 
 // Command is the command line to tell the user to run on the laptop: allmyram
@@ -318,7 +318,9 @@ func (d Dir) OwnerPub() (ssh.PublicKey, error) {
 	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
 	text, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the laptop has no owner key (%w); run `%s` to set it up", err, Command(d.ConfigPath, "init", "--owner-key", "SHA256:..."))
+		// client.json is there, so plain init would refuse: the laptop has
+		// an owner, whose key is in Hoard or in another agent.
+		return nil, fmt.Errorf("this laptop's owner key file %s is missing (%w); put it back, or replace the owner key with `%s` (adding --owner-key SHA256:... for a key in another ssh-agent), which drops every runner and sink", path, err, Command(d.ConfigPath, "init", "--new-owner"))
 	}
 	if err != nil {
 		return nil, err
@@ -395,10 +397,11 @@ func (e dayKeyBusy) Unwrap() []error { return []error{ErrDayKeyBusy, e.ctxErr} }
 const dayKeyLockPoll = 50 * time.Millisecond
 
 // LockDayKey takes DayKeyLock, as filelock.Lock does, but gives up when ctx
-// ends: another allmyram process holds that lock across a Touch ID prompt,
-// which may sit unanswered. It is for callers that never prompt and must
-// keep their caller's deadline, such as a sink query; the others wait with
-// filelock.Lock. Call unlock to release it.
+// ends: another allmyram process holds that lock while the owner key's agent
+// waits for the owner to approve a signature, which may sit unanswered. It
+// is for callers that never prompt and must keep their caller's deadline,
+// such as a sink query; the others wait with filelock.Lock. Call unlock to
+// release it.
 func (d Dir) LockDayKey(ctx context.Context) (unlock func(), err error) {
 	path := d.File(DayKeyLock)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)

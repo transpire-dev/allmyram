@@ -33,8 +33,14 @@ type HoardStarter func(ctx context.Context) error
 const HoardStartWait = 10 * time.Second
 
 // ErrHoardNotRunning is reachHoard's error when Hoard's ssh-agent does not
-// answer, and Hoard could not be started or did not bring it up in time.
+// answer and Hoard could not be started.
 var ErrHoardNotRunning = errors.New("Hoard holds the owner key and isn't running; open Hoard and try again")
+
+// ErrHoardAgentSilent is reachHoard's error when the launch of Hoard worked
+// but its ssh-agent did not answer in time: the agent may have failed to
+// start, which Hoard's Settings shows, Hoard may have quit since, or nobody
+// may be logged in at the screen for it to run in.
+var ErrHoardAgentSilent = errors.New("Hoard was opened, but its ssh-agent did not answer; Hoard runs only with someone logged in at the Mac's screen, and its Settings says why if its agent could not start")
 
 // ErrHoardCanNotUseKey is the error when Hoard's ssh-agent refuses to list
 // its keys: it has the owner key's file but could not use the key just now.
@@ -44,7 +50,7 @@ var ErrHoardCanNotUseKey = errors.New("Hoard could not use the owner key just no
 // hoardRefused is err, or ErrHoardCanNotUseKey when socket is Hoard's and its
 // agent refused to list its keys.
 func hoardRefused(hoardSocket, socket string, err error) error {
-	if hoardSocket != "" && socket == hoardSocket && errors.Is(err, trust.ErrAgentRefusedList) {
+	if isHoardSocket(hoardSocket, socket) && errors.Is(err, trust.ErrAgentRefusedList) {
 		return ErrHoardCanNotUseKey
 	}
 	return err
@@ -94,9 +100,9 @@ func StartHoard(ctx context.Context) error {
 // running allmyram binary with symlinks resolved.
 func hoardLaunchArgs(exe string) []string {
 	if app, ok := strings.CutSuffix(exe, hoardHelperSuffix); ok && strings.HasSuffix(app, ".app") {
-		return []string{"open", "-g", app}
+		return []string{"/usr/bin/open", "-g", app}
 	}
-	return []string{"open", "-g", "-b", hoardBundleID}
+	return []string{"/usr/bin/open", "-g", "-b", hoardBundleID}
 }
 
 // hoardAnswers reports whether something accepts connections at socket.
@@ -113,10 +119,12 @@ func hoardAnswers(ctx context.Context, socket string) bool {
 // reachHoard makes sure that, when socket is Hoard's (hoardSocket), Hoard's
 // ssh-agent answers: if it does not, it runs start and polls for up to wait.
 // Any other agent is none of its business and gets nil at once. It fails with
-// ErrHoardNotRunning, wrapping start's error if that is why (as "<ErrHoardNotRunning>: <start's error>"),
-// and with ctx's error, without launching anything, when ctx has ended.
+// ErrHoardNotRunning wrapping start's error when start fails (as
+// "<ErrHoardNotRunning>: <start's error>"), with ErrHoardAgentSilent when
+// start worked and the agent still did not answer, and with ctx's error,
+// without launching anything, when ctx has ended.
 func reachHoard(ctx context.Context, socket, hoardSocket string, start HoardStarter, wait time.Duration) error {
-	if hoardSocket == "" || socket != hoardSocket || hoardAnswers(ctx, socket) {
+	if !isHoardSocket(hoardSocket, socket) || hoardAnswers(ctx, socket) {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
@@ -142,7 +150,7 @@ func reachHoard(ctx context.Context, socket, hoardSocket string, start HoardStar
 			if hoardAnswers(ctx, socket) {
 				return nil
 			}
-			return ErrHoardNotRunning
+			return ErrHoardAgentSilent
 		case <-tick.C:
 			if hoardAnswers(ctx, socket) {
 				return nil
@@ -189,7 +197,14 @@ func hoardWayForward(setUp bool) string {
 
 // isHoard reports whether socket is Hoard's ssh-agent.
 func (l *Laptop) isHoard(socket string) bool {
-	return l.HoardSocket != "" && socket == l.HoardSocket
+	return isHoardSocket(l.HoardSocket, socket)
+}
+
+// isHoardSocket reports whether socket names hoardSocket, Hoard's ssh-agent;
+// an empty hoardSocket is no Hoard. client.json keeps a socket as it was
+// typed, so both are cleaned first, as Hoard does with its own.
+func isHoardSocket(hoardSocket, socket string) bool {
+	return hoardSocket != "" && socket != "" && filepath.Clean(socket) == filepath.Clean(hoardSocket)
 }
 
 // SetupState is what the laptop's files say about its setup. Hoard reads it

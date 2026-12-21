@@ -73,7 +73,7 @@ func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 }
 
 // makeDayKey has the owner key, in the ssh-agent, certify a new day key and
-// saves it. The agent may ask the owner for Touch ID.
+// saves it. The agent may ask the owner to approve the signature.
 func (l *Laptop) makeDayKey(ctx context.Context, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
 	socket, err := l.Dir.AgentSocket()
 	if err != nil {

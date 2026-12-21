@@ -172,8 +172,10 @@ Result:
 4. With nobody logged in at the screen (log out at the Mac, then ssh in
    from another machine), `allmyram renew-day-key`. Expect it to fail with
    `allmyram renew-day-key: ` and a message that begins `Hoard holds the
-   owner key and isn't running; open Hoard and try again` (when Hoard's
-   launch itself failed, the launch error follows), and no Hoard window. This variant needs Remote
+   owner key and isn't running; open Hoard and try again` when Hoard's
+   launch itself failed (the launch error follows), or `Hoard was opened,
+   but its ssh-agent did not answer` when the launch worked and Hoard never
+   came up, and no Hoard window. Record which. This variant needs Remote
    Login turned on, to ssh in with nobody at the screen. Log back in at the
    Mac before the next check, which needs the desktop.
 

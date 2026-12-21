@@ -259,7 +259,9 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   using the `allmyram` it already runs `serve` with.
 - When a command needs the owner key, `owner_agent_socket` is Hoard's, and
   nobody answers: start Hoard, wait a few seconds for the socket, try once
-  more, then fail with the "isn't running" message. The Hoard started is
+  more, then fail with the "isn't running" message, or, when the launch
+  worked and the agent never answered, with one that says Hoard was opened
+  and its agent did not answer. The Hoard started is
   the one the running `allmyram` sits inside
   (`Hoard.app/Contents/Helpers/allmyram`), else the one with bundle ID
   `org.allmyram.hoard`. A `just app` build has no CLI inside it and a

@@ -53,6 +53,10 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   a restore onto another Mac, Migration Assistant, or deleting
   `~/Library/Application Support/Hoard/owner-key` loses it, and nothing can
   bring it back.
+- `Hoard was opened, but its ssh-agent did not answer` means the launch of
+  Hoard worked but its agent did not answer within 10 seconds. Hoard's
+  Settings says why when its agent could not start; nobody logged in at the
+  screen has the same effect. Quit Hoard, open it again and check again.
 - `Hoard could not use the owner key just now; the Mac may be locked` means
   Hoard has the owner key's file but macOS would not let it use the key.
   The key is not lost: Hoard keeps the file. Unlock the Mac and check

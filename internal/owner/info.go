@@ -38,7 +38,8 @@ type Info struct {
 	AgentErr         error
 	// OwnerAgentIsHoard says the agent is Hoard's, which Info started if it
 	// was not running; AgentErr then wraps ErrHoardNotRunning if it would not
-	// start.
+	// start, and is ErrHoardAgentSilent if it started and its agent did not
+	// answer.
 	OwnerAgentIsHoard bool
 	// ClientKeyFingerprint is the active client key's. ApprovalOK says its
 	// saved approval is of this key and verifies under owner.pub;

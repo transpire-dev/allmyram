@@ -26,7 +26,7 @@ import (
 
 // EarlyRenewal is how little of a day key's life must be left for a command
 // run at a terminal to renew it ahead of time, while the owner is there to
-// touch the sensor. Commands without a terminal wait until it expires.
+// approve the signature. Commands without a terminal wait until it expires.
 const EarlyRenewal = 8 * time.Hour
 
 // Laptop is the laptop's keys and certificates.
@@ -195,8 +195,8 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 // is an error if there is none or it has expired.
 func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
 	// Under the lock, so a renewal's two file writes are never seen half done.
-	// This can wait behind another process's Touch ID prompt, but never
-	// prompts itself.
+	// This can wait behind another process's request for the owner's
+	// approval, but never asks for one itself.
 	unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
 	if err != nil {
 		return trust.DayKey{}, err
@@ -225,7 +225,8 @@ func (l *Laptop) currentDayKeyLocked(ownerPub ssh.PublicKey) (trust.DayKey, erro
 // key, as EnsureClientCert does, but never asks the owner key for anything:
 // a missing or expired day key is an error that names `allmyram renew-day-key`.
 // It waits for the day key lock only until ctx ends, so another process's
-// unanswered Touch ID prompt cannot hold it past its caller's deadline.
+// unanswered request for the owner's approval cannot hold it past its
+// caller's deadline.
 func (l *Laptop) RefreshClientCert(ctx context.Context) error {
 	// Signing under the lock too: RotateClientKey writes the client key and
 	// its approval under it, and a certificate signed between those writes

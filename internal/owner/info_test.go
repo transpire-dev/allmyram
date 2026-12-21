@@ -336,7 +336,7 @@ func TestInfoHoardWontStart(t *testing.T) {
 	l.HoardSocket, l.StartHoard, l.HoardWait = hoard.Socket, func(context.Context) error { return nil }, 200*time.Millisecond
 	info, err := l.Info(ctx)
 	must(t, err)
-	if !errors.Is(info.AgentErr, ErrHoardNotRunning) || info.OwnerInAgent {
+	if !errors.Is(info.AgentErr, ErrHoardAgentSilent) || info.OwnerInAgent {
 		t.Errorf("AgentErr = %v, OwnerInAgent = %v", info.AgentErr, info.OwnerInAgent)
 	}
 }

@@ -53,6 +53,25 @@ func TestReachHoardOtherAgent(t *testing.T) {
 	}
 }
 
+// client.json keeps a socket as it was typed: another spelling of Hoard's
+// path is still Hoard's.
+func TestIsHoardSocketCleansBoth(t *testing.T) {
+	hoard := "/Users/someone/Library/Application Support/Hoard/agent.sock"
+	for _, socket := range []string{hoard, "/Users/someone//Library/Application Support/Hoard/./agent.sock", "/Users/someone/Library/Application Support/Hoard/x/../agent.sock"} {
+		if !isHoardSocket(hoard, socket) || !isHoardSocket(socket, hoard) {
+			t.Errorf("isHoardSocket(%q, %q) = false", hoard, socket)
+		}
+	}
+	for _, socket := range []string{"", "/Users/someone/agent.sock", "agent.sock"} {
+		if isHoardSocket(hoard, socket) {
+			t.Errorf("isHoardSocket(%q, %q) = true", hoard, socket)
+		}
+	}
+	if isHoardSocket("", "") {
+		t.Error("isHoardSocket(\"\", \"\") = true")
+	}
+}
+
 func TestReachHoardRunning(t *testing.T) {
 	a := trusttest.StartAgent(t)
 	var called atomic.Int32
@@ -79,8 +98,9 @@ func TestReachHoardGivesUp(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "hoard")
 	began := time.Now()
 	err := reachHoard(ctx, socket, socket, func(context.Context) error { return nil }, 300*time.Millisecond)
-	if !errors.Is(err, ErrHoardNotRunning) {
-		t.Fatalf("err = %v, want ErrHoardNotRunning", err)
+	// The launch worked, so Hoard is open: it is its agent that is silent.
+	if !errors.Is(err, ErrHoardAgentSilent) || errors.Is(err, ErrHoardNotRunning) {
+		t.Fatalf("err = %v, want ErrHoardAgentSilent", err)
 	}
 	if took := time.Since(began); took < 300*time.Millisecond {
 		t.Errorf("gave up after %v, before the wait", took)
@@ -121,6 +141,9 @@ func TestErrHoardNotRunningText(t *testing.T) {
 	if got, want := ErrHoardNotRunning.Error(), "Hoard holds the owner key and isn't running; open Hoard and try again"; got != want {
 		t.Errorf("ErrHoardNotRunning = %q, want %q", got, want)
 	}
+	if got, want := ErrHoardAgentSilent.Error(), "Hoard was opened, but its ssh-agent did not answer; Hoard runs only with someone logged in at the Mac's screen, and its Settings says why if its agent could not start"; got != want {
+		t.Errorf("ErrHoardAgentSilent = %q, want %q", got, want)
+	}
 }
 
 func TestRenewStartsHoard(t *testing.T) {
@@ -152,8 +175,8 @@ func TestRenewHoardNeverComesUp(t *testing.T) {
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
 	l.HoardSocket, l.StartHoard, l.HoardWait = socket, func(context.Context) error { return nil }, 200*time.Millisecond
 	err := l.RenewDayKey(ctx)
-	if !errors.Is(err, ErrHoardNotRunning) {
-		t.Fatalf("RenewDayKey = %v, want ErrHoardNotRunning", err)
+	if !errors.Is(err, ErrHoardAgentSilent) {
+		t.Fatalf("RenewDayKey = %v, want ErrHoardAgentSilent", err)
 	}
 }
 
@@ -200,10 +223,10 @@ func TestHoardLaunchArgs(t *testing.T) {
 		exe  string
 		want []string
 	}{
-		{"/Applications/Hoard.app/Contents/Helpers/allmyram", []string{"open", "-g", "/Applications/Hoard.app"}},
-		{"/Users/g/My Apps/Hoard.app/Contents/Helpers/allmyram", []string{"open", "-g", "/Users/g/My Apps/Hoard.app"}},
-		{"/Users/g/.local/bin/allmyram", []string{"open", "-g", "-b", "org.allmyram.hoard"}},
-		{"/usr/local/bin/allmyram", []string{"open", "-g", "-b", "org.allmyram.hoard"}},
+		{"/Applications/Hoard.app/Contents/Helpers/allmyram", []string{"/usr/bin/open", "-g", "/Applications/Hoard.app"}},
+		{"/Users/g/My Apps/Hoard.app/Contents/Helpers/allmyram", []string{"/usr/bin/open", "-g", "/Users/g/My Apps/Hoard.app"}},
+		{"/Users/g/.local/bin/allmyram", []string{"/usr/bin/open", "-g", "-b", "org.allmyram.hoard"}},
+		{"/usr/local/bin/allmyram", []string{"/usr/bin/open", "-g", "-b", "org.allmyram.hoard"}},
 	} {
 		if got := hoardLaunchArgs(tc.exe); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("hoardLaunchArgs(%q) = %q, want %q", tc.exe, got, tc.want)

@@ -117,7 +117,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 			return InitResult{}, err
 		}
 		lookup := ctx
-		hoards := opts.HoardSocket != "" && socket == opts.HoardSocket
+		hoards := isHoardSocket(opts.HoardSocket, socket)
 		if hoards {
 			// Hoard answers within moments or is stuck.
 			var cancel context.CancelFunc
@@ -168,6 +168,10 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	// Every init leaves the owner's approval of the client key; a stopped
 	// first setup has no client.json yet.
 	_, approvalErr := os.Stat(dir.File(laptopdir.ApprovalFile))
+	if approvalErr != nil && !errors.Is(approvalErr, fs.ErrNotExist) {
+		// Only an absent approval says the laptop was never set up.
+		return InitResult{}, approvalErr
+	}
 	wasSetUp := configExists && approvalErr == nil
 	if !opts.NewOwner || opts.OwnerFingerprint == "" {
 		heldPub, err = os.ReadFile(heldPubPath)
@@ -186,6 +190,18 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 			return InitResult{}, fmt.Errorf("the owner key file %s is missing; this laptop already has an owner; use --new-owner to replace it, which drops all runners", heldPubPath)
 		}
 		held, _, _, _, parseErr := ssh.ParseAuthorizedKey(heldPub)
+		if !configExists && (parseErr != nil || !bytes.Equal(held.Marshal(), ownerPub.Marshal())) {
+			// No runner has joined yet, so the way out drops nothing; it is
+			// spelled in full, as Hoard's setup screen shows it as it is.
+			again := []string{"--new-owner"}
+			if opts.OwnerFingerprint != "" {
+				again = append(again, "--owner-key", opts.OwnerFingerprint)
+			}
+			if opts.AgentSocket != "" {
+				again = append(again, "--agent-socket", opts.AgentSocket)
+			}
+			return InitResult{}, fmt.Errorf("%s is from a first setup that did not finish, with another owner key; to set this laptop up with %s instead, run `%s`", heldPubPath, ssh.FingerprintSHA256(ownerPub), laptopdir.Command(opts.ConfigPath, "init", again...))
+		}
 		if configExists || parseErr != nil || !bytes.Equal(held.Marshal(), ownerPub.Marshal()) {
 			return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", heldPubPath)
 		}
@@ -336,7 +352,8 @@ func findAgentKey(ctx context.Context, socket, fingerprint string) (ssh.PublicKe
 	if len(offered) == 0 {
 		return nil, fmt.Errorf("the ssh-agent at %s holds no keys; %s", socket, hint)
 	}
-	return nil, fmt.Errorf("the ssh-agent at %s has no key %s; %s. It offers:\n  %s", socket, fingerprint, hint, strings.Join(offered, "\n  "))
+	// One line, as Hoard shows only the last line a command writes.
+	return nil, fmt.Errorf("the ssh-agent at %s has no key %s; %s. It offers %s", socket, fingerprint, hint, strings.Join(offered, ", "))
 }
 
 // ensureDir opens the laptop directory for configPath, creating it 0700.

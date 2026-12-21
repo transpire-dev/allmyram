@@ -143,7 +143,7 @@ func (a *Agent) Extension(t string, c []byte) ([]byte, error) {
 }
 
 // RefuseAfter lets the agent serve n more signing requests and refuses every
-// later one, as when the owner cancels Touch ID. Refused requests still count
+// later one, as when the owner cancels the approval. Refused requests still count
 // in Signs.
 func (a *Agent) RefuseAfter(n int) { a.refuseFrom.Store(a.signs.Load() + int64(n) + 1) }
 
