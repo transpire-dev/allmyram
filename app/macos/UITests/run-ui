@@ -60,20 +60,17 @@ exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
 EOF
     chmod +x build/e2e/allmyram
     export TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram"
-    # Each test that sets a laptop up gets one of its own here; Hoard puts
-    # its key files and agent socket in it (a Debug build only). Short,
-    # under /tmp: a unix socket's path must stay under 104 bytes.
-    local root sub socket
+    # Each test that sets a laptop up makes one of its own here, named
+    # NAME-XXXXXXXX, each run afresh; Hoard puts its key files and agent
+    # socket in it (a Debug build only). Short, under /tmp: a unix socket's
+    # path must stay under 104 bytes. Removed once the tests are done.
+    local root socket
     root=$(mktemp -d /tmp/hoard-e2e.XXXXXX)
-    for sub in setup replace shots-light shots-dark; do
-        # The config's directory holds the laptop's keys: allmyram wants it 0700.
-        mkdir -m 700 "$root/$sub"
-        socket="$root/$sub/Hoard/agent.sock"
-        if [[ ${#socket} -ge 104 ]]; then
-            echo "run-ui: the scratch agent socket $socket is ${#socket} bytes; macOS allows 103" >&2
-            exit 1
-        fi
-    done
+    socket="$root/shots-light-XXXXXXXX/Hoard/agent.sock"
+    if [[ ${#socket} -ge 104 ]]; then
+        echo "run-ui: a scratch agent socket such as $socket is ${#socket} bytes; macOS allows 103" >&2
+        exit 1
+    fi
     export TEST_RUNNER_HOARD_E2E_ROOT="$root"
     if [[ -x build/e2e/allmyram-setup ]]; then
         export TEST_RUNNER_HOARD_E2E_SETUP_CLI="$PWD/build/e2e/allmyram-setup"
@@ -85,8 +82,10 @@ EOF
         status=$?
         cat build/xcode.log >&2
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
+        rm -rf "$root"
         exit "$status"
     }
+    rm -rf "$root"
     grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path '<nil>': noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build/xcode.log || [[ $? == 1 ]]
     xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json
     passed=$(plutil -extract passedTests raw build/summary.json)
