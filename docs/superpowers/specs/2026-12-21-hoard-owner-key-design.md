@@ -92,8 +92,10 @@ Hoard…, which names the runners and sinks that will be dropped, asks for
 confirmation, then makes a key and runs `allmyram init --new-owner`. The
 owner rejoins each runner afterwards, as after any `--new-owner`.
 
-**Every day after.** With the prompt on, macOS's dialog once a day, when a
-command at a terminal renews the day key, saying what is being signed:
+**Every day after.** With the prompt on, macOS's dialog about once a day,
+saying what is being signed. A command at a terminal renews once the day
+key has under 8 hours left, so the gap can be as short as 16 hours; a
+command without a terminal renews only after expiry.
 
 ```
   Hoard is trying to renew allmyram's day key,
@@ -102,8 +104,9 @@ command at a terminal renews the day key, saying what is being signed:
   [ Use Password… ]            [ Cancel ]
 ```
 
-Touch ID and Apple Watch answer it too. An approval, a revocation and a
-sink record each name the key or sink they are for. A request Hoard
+Touch ID and Apple Watch answer it too. An approval and a revocation name
+the client key; a sink record says whether it changes the sink or stops
+the runners reporting to one. A request Hoard
 doesn't recognize is described as one. With the prompt off, nothing:
 renewals happen silently.
 
@@ -123,12 +126,18 @@ runner and the sink.
 **Making the key again.** Make a New Owner Key… is in the Owner Key
 section whatever state the key is in (Gavin, 2026-12-21), since a working
 key has to be replaced to change whether it prompts. Next to it Settings
-says whether the current key prompts and whether a new one would. The
+says whether a key in Hoard prompts and whether a new one would; for a key
+in another agent it says only where the key is. The
 steps are the same as for a lost key: the runners and sinks to be dropped,
 a confirmation, the new key, `init --new-owner`, then how to rejoin each.
 With the prompt on, the new key asks twice during this, as `init` does.
-If `init` fails, the old key stays the owner key and the sheet offers Try
-Again or Cancel.
+If `init` fails, the sheet offers Try Again and Cancel. Cancel is offered
+only while `owner.pub` still names the old key; once `init` has written
+the new one, the way out is Try Again.
+
+Hoard has one owner key. A second client config (`--config`) set up from
+the same Hoard key stops being able to renew when the key is replaced,
+and needs `init --new-owner` too.
 
 ## Approaches
 
@@ -191,8 +200,12 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   `owner-key.new`; the agent offers both keys while Hoard runs
   `init --new-owner` with the candidate's fingerprint. When `init`
   succeeds the candidate's file replaces `owner-key`. On Cancel it is
-  deleted. At launch, a leftover candidate that `owner.pub` names is
-  promoted, and any other is deleted.
+  deleted. At launch, the Hoard that takes the agent's lock, and only
+  that one, settles a leftover candidate: one that `owner.pub` names is
+  promoted, and any other is deleted. A replacement that a crash cut short
+  can leave the laptop half set up; Make a New Owner Key… is the way back.
+- Set Up reuses a working key only when its policy matches the build's;
+  otherwise it makes a new one, since no runner trusts it yet.
 
 ### The agent
 
@@ -216,9 +229,11 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   socket for its keys. Exactly one: use it, and save the socket as
   `owner_agent_socket`. None or two, or no Hoard: the message above. With
   `--agent-socket` alone, `init` asks for `--owner-key` as it does today.
-- `init --new-owner` refuses, before changing any file, a key that is
-  already this laptop's owner key: it would drop every runner and gain
-  nothing.
+- `init --new-owner` with no `--owner-key` refuses, before changing any
+  file, when the key Hoard offers is already this laptop's owner key: it
+  would drop every runner and gain nothing. With `--owner-key` given it
+  goes ahead as it does today, so a replacement that stopped part-way can
+  be finished by running it again; Hoard always names the key.
 - `init` without `--new-owner` goes ahead when `owner.pub` names the key it
   was given and there is no `client.json`: that is a first setup that
   stopped part-way, and Try Again has to be able to finish it.
@@ -307,7 +322,7 @@ expiry. The Go code would need to know the key is silent; how is for then.
   running as the owner can load the key's handle, or ask the agent, and
   get signatures while it runs on this Mac. It can't take the key with
   it. What it can get signed:
-    - day-key certificates. Each spans at most 24 hours
+    - day-key certificates. Each spans at most 24 hours and 10 minutes
       (`maxDaySpan` in `internal/trust/verify.go`), but nothing stops it
       asking for many, dated into the future, so they can outlast its
       access until the client key is revoked;
@@ -316,17 +331,19 @@ expiry. The Go code would need to know the key is silent; how is for then.
       `rotate-client-key` restores access and can't bring those back;
     - an approval of a client key of its own, ended by revoking it once
       found;
-    - a sink record, which runners keep; one that clears the sink deletes
-      buffered telemetry.
+    - a sink record, which runners keep. One that clears the sink
+      deletes buffered telemetry; one that names a node of its own sends
+      that node the runners' telemetry, job output included.
 
-  With the prompt on, each of these needs the owner's answer, and the
-  dialog says which it is. This list is what turning the option off gives
-  up.
+  With the prompt on, the enclave refuses each of these until the owner
+  answers. The dialog's words are trustworthy only for requests that come
+  through Hoard's agent: a process that loads the handle itself still has
+  to get the owner's answer, but it writes its own message, and macOS
+  shows the dialog as that process's. An unexpected prompt, or one that
+  doesn't name Hoard, is one to cancel. This list is what turning the
+  option off gives up.
 - With the prompt on, a signature requested while nobody is at the Mac
   waits, and other allmyram commands wait behind the day key lock or fail
   with `ErrDayKeyBusy`, as they do behind Touch ID today.
-- An owner replacement that stops after `owner.pub` is written and before
-  `client.json` is must stay finishable: the refusal of a key that is
-  already the owner's must not block the retry. How is the builder's.
 - A dev build and the installed Hoard share the key file and socket path.
   Whichever starts first serves the key, which is harmless.
