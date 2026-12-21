@@ -95,6 +95,12 @@ import Testing
 
     func fingerprint(_ key: any OwnerKeySigner) -> String { SSHWire.fingerprint(key.publicKeyX963) }
 
+    /// The owner opens the question and confirms it.
+    func confirm(_ m: OwnerKeyModel) async {
+        await m.askToReplace()
+        await m.confirmReplace()
+    }
+
     /// A laptop set up with an owner key in Hoard that prompts as asked.
     func inHoard(_ dir: Dir, prompts: Bool = true) throws -> (FakeCLI, String) {
         let fp = fingerprint(try dir.store.makeOwner(prompts: prompts))
@@ -175,7 +181,7 @@ import Testing
         await m.refresh()
         #expect(m.place == .inHoard(prompts: true))
         #expect(m.replaceQuestion.contains("the runners alpha, bravo and charlie, and the sink collector;"))
-        await m.confirmReplace()
+        await confirm(m)
         #expect(m.outcome == .failed("no allmyram inside Hoard"))
         #expect(m.canCancelReplace)
 
@@ -483,7 +489,7 @@ import Testing
         var changed = 0
         m.onChanged = { changed += 1 }
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let owner = try #require(dir.store.owner)
         let newFP = fingerprint(owner)
         #expect(newFP != oldFP)
@@ -537,7 +543,7 @@ import Testing
         cli.change { $0.initError = "allmyram init: no" }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         #expect(cli.calls.count == 1)
 
         cli.change {
@@ -552,7 +558,7 @@ import Testing
         #expect(m.isAskingToReplace)
         #expect(m.replaceQuestion.contains("the runners smaug, onyx and alpha,"))
 
-        await m.confirmReplace()
+        await confirm(m)
         #expect(cli.calls.count == 2)
         #expect(m.outcome?.isDone == true)
     }
@@ -564,7 +570,7 @@ import Testing
         cli.change { $0.initError = "allmyram init: no" }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         cli.change {
             $0.initError = nil
             $0.state.runners = ["smaug"]
@@ -580,7 +586,7 @@ import Testing
         cli.change { $0.initError = "allmyram init: no" }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         cli.change {
             $0.initError = nil
             $0.stateError = "allmyram setup-state: boom"
@@ -594,7 +600,7 @@ import Testing
         let dir = Dir()
         let (cli, _) = try inHoard(dir)
         let m = model(dir, cli)
-        await m.refresh()
+        await m.askToReplace()
         cli.change { $0.stateError = "allmyram setup-state: boom" }
         await m.confirmReplace()
         #expect(cli.calls.isEmpty)
@@ -618,12 +624,57 @@ import Testing
         let (cli, _) = try inHoard(dir)
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         #expect(m.outcome != nil)
         await m.askToReplace()
         #expect(m.outcome == nil)
         #expect(m.outcomeLines.isEmpty)
         #expect(m.rejoinSteps.isEmpty)
+    }
+
+    /// The question shows what it showed when opened, and confirming agrees
+    /// to that, not to what a later read found.
+    @Test func confirmingAgreesToWhatTheQuestionShowed() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        let asked = m.replaceQuestion
+        cli.change { $0.state.runners.append("alpha") }
+        await m.refresh()
+        #expect(m.replaceQuestion == asked)
+        await m.confirmReplace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
+    }
+
+    @Test func confirmingWithoutTheQuestionDoesNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.confirmReplace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == nil)
+        // A confirmation is used once.
+        await confirm(m)
+        await m.confirmReplace()
+        #expect(cli.calls.count == 1)
+    }
+
+    /// Opening the replacement question while the setup screen still shows
+    /// its result leaves that result for Done.
+    @Test func askingToReplaceKeepsTheSetupResult() async throws {
+        let m = model(Dir(), FakeCLI(Self.notSetUp))
+        await m.refresh()
+        await m.setUp()
+        await m.askToReplace()
+        #expect(m.isAskingToReplace)
+        #expect(m.outcome?.isDone == true)
+        #expect(m.outcomeLines.first?.text == "This laptop is set up")
+        m.isAskingToReplace = false
+        m.finishSetup()
+        #expect(!m.showsSetupScreen)
     }
 
     @Test func noCancelOutsideAReplacement() async throws {
@@ -642,7 +693,7 @@ import Testing
         let otherCLI = FakeCLI(Self.state(socket: Self.otherSocket))
         let m = model(other, otherCLI)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let fp = fingerprint(try #require(other.store.owner))
         #expect(otherCLI.calls == [.init(fingerprint: fp, newOwner: true)])
         #expect(m.place == .inHoard(prompts: true))
@@ -651,7 +702,7 @@ import Testing
         let lostCLI = FakeCLI(Self.state())
         let l = model(lost, lostCLI)
         await l.refresh()
-        await l.confirmReplace()
+        await confirm(l)
         let lostFP = fingerprint(try #require(lost.store.owner))
         #expect(lostCLI.calls == [.init(fingerprint: lostFP, newOwner: true)])
         #expect(l.place == .inHoard(prompts: true))
@@ -665,7 +716,7 @@ import Testing
         var changed = 0
         m.onChanged = { changed += 1 }
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         #expect(m.outcome == .failed("allmyram init: the owner key refused to sign"))
         #expect(m.outcomeLines == [NoticeLine(Mark(Symbols.wrong, .wrong), "The owner key was not replaced",
                                               detail: "allmyram init: the owner key refused to sign")])
@@ -695,7 +746,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let candidateFP = fingerprint(try #require(dir.store.candidate))
         #expect(!m.canCancelReplace)
         // The laptop names the candidate, which Hoard still holds.
@@ -724,7 +775,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         #expect(cli.calls.count == 1)
         #expect(!m.canCancelReplace)
         await m.cancelReplace()
@@ -737,7 +788,7 @@ import Testing
         cli.change { $0.initError = "allmyram init: no" }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         #expect(m.canCancelReplace)
         // Something else finished the replacement since.
         let candidateFP = fingerprint(try #require(dir.store.candidate))
@@ -753,7 +804,7 @@ import Testing
         try Data("not a key".utf8).write(to: dir.url.appendingPathComponent("owner-key.new"))
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let fp = fingerprint(try #require(dir.store.owner))
         #expect(cli.calls == [.init(fingerprint: fp, newOwner: true)])
         #expect(dir.store.candidate == nil)
@@ -777,7 +828,7 @@ import Testing
         var changed = 0
         m.onChanged = { changed += 1 }
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let candidateFP = fingerprint(try #require(dir.store.candidate))
         #expect(candidateFP != oldFP)
         guard case .failed(let text)? = m.outcome else {
@@ -815,7 +866,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let candidateFP = fingerprint(try #require(dir.store.candidate))
         try FileManager.default.removeItem(at: owner)
         cli.change { $0.duringInit = nil }
@@ -843,10 +894,39 @@ import Testing
 
         await m.askToReplace()
         #expect(m.replaceQuestion.contains("the runner smaug;"))
-        await m.confirmReplace()
+        await confirm(m)
         #expect(cli.calls.last == .init(fingerprint: candidateFP, newOwner: true))
         #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
         #expect(m.outcome?.isDone == true)
+    }
+
+    /// The laptop went back to the original key and a runner rejoined after
+    /// `init` took the new key: the confirmation was used by that `init`, so
+    /// Try Again runs nothing until the owner confirms again.
+    @Test func aConfirmationIsUsedByTheInitThatTookIt() async throws {
+        let dir = Dir()
+        let (cli, oldFP) = try inHoard(dir)
+        let owner = dir.owner
+        cli.change {
+            $0.duringInit = {
+                try? FileManager.default.removeItem(at: owner)
+                try? FileManager.default.createDirectory(at: owner.appendingPathComponent("in-the-way"),
+                                                         withIntermediateDirectories: true)
+            }
+        }
+        let m = model(dir, cli)
+        await confirm(m)
+        try FileManager.default.removeItem(at: owner)
+        cli.change {
+            $0.duringInit = nil
+            $0.state.ownerFingerprint = oldFP
+            $0.state.runners = ["smaug"]
+        }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(m.isAskingToReplace)
     }
 
     /// Try Again after a failed promotion, when the laptop can't be read:
@@ -876,7 +956,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await confirm(m)
         let candidate = dir.url.appendingPathComponent("owner-key.new")
         let before = try Data(contentsOf: candidate)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: candidate.path)
@@ -955,14 +1035,21 @@ import Testing
         let fp = fingerprint(try dir.store.makeOwner(prompts: true))
         let gate = AsyncStream<Void>.makeStream()
         let calls = Mutex(0)
-        let m = OwnerKeyModel(store: dir.store, agentSocket: Self.socket, state: { Self.state(owner: fp) }, initLaptop: { fp, _ in
+        let reads = Mutex(0)
+        let m = OwnerKeyModel(store: dir.store, agentSocket: Self.socket, state: {
+            reads.withLock { $0 += 1 }
+            return Self.state(owner: fp)
+        }, initLaptop: { fp, _ in
             calls.withLock { $0 += 1 }
             for await _ in gate.stream { break }
             throw CLILinkError("allmyram init: no")
         })
-        await m.refresh()
+        await m.askToReplace()
         let first = Task { await m.confirmReplace() }
         while calls.withLock({ $0 }) == 0 { await Task.yield() }
+        let readsBefore = reads.withLock { $0 }
+        await m.refresh()
+        #expect(reads.withLock { $0 } == readsBefore)
         await m.replace()
         await m.confirmReplace()
         await m.cancelReplace()

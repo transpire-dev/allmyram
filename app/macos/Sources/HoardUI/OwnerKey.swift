@@ -68,26 +68,24 @@ public final class OwnerKeyModel {
     /// `init` took the candidate but promoting it failed: Try Again only
     /// promotes, and reports what `init` said.
     private var initDoneForCandidate: (fingerprint: String, outcome: InitOutcome)?
-    /// What the owner agreed to when confirming `replaceQuestion`. Only
-    /// `confirmReplace()` sets it; `init --new-owner` runs only while the
-    /// laptop still matches it.
-    private var confirmed: Confirmed?
+    /// What `replaceQuestion` named when `askToReplace()` opened it; the
+    /// question shows this, whatever later reads find.
+    private var asked: Asked?
+    /// What the owner agreed to: `confirmReplace()` takes it from `asked`,
+    /// and the `init --new-owner` it allows uses it up. `init` runs only
+    /// while the laptop still matches it.
+    private var confirmed: Asked?
     /// Set Up succeeded and the setup screen still shows the result.
     private var showingSetupResult = false
     /// Counts reads of `setup-state`, so a read that answers after a later
     /// one is dropped.
     private var readGeneration = 0
 
-    private struct Confirmed {
+    private struct Asked {
         var ownerFingerprint: String
-        var runners: Set<String>
-        var sinks: Set<String>
-
-        init(_ s: SetupState) {
-            ownerFingerprint = s.ownerFingerprint
-            runners = Set(s.runners)
-            sinks = Set(s.sinks)
-        }
+        var runners: [String]
+        var sinks: [String]
+        var fromAnotherAgent: Bool
     }
 
     /// `store` is nil when Hoard can't keep a key, as outside its bundle.
@@ -122,8 +120,11 @@ public final class OwnerKeyModel {
 
     // MARK: reading
 
-    /// Reads the laptop's setup and Hoard's keys.
+    /// Reads the laptop's setup and Hoard's keys. Does nothing while an
+    /// action is working: each reads the laptop itself, and its decisions
+    /// must rest on the latest read.
     public func refresh() async {
+        guard !isWorking else { return }
         _ = await read()
     }
 
@@ -231,7 +232,7 @@ public final class OwnerKeyModel {
             return
         }
         showingSetupResult = true
-        await refresh()
+        _ = await read()
         onChanged?()
     }
 
@@ -311,13 +312,21 @@ public final class OwnerKeyModel {
             == URL(fileURLWithPath: agentSocket).standardizedFileURL.path
     }
 
+    /// What the question names: what it named when opened, else the laptop
+    /// as last read.
+    private var toAsk: Asked {
+        asked ?? Asked(ownerFingerprint: lastState?.ownerFingerprint ?? "", runners: lastState?.runners ?? [],
+                       sinks: lastState?.sinks ?? [], fromAnotherAgent: trustsAnotherAgent)
+    }
+
     /// Asked before a replacement: every runner and sink it drops.
     public var replaceQuestion: String {
-        let lead = trustsAnotherAgent
+        let question = toAsk
+        let lead = question.fromAnotherAgent
             ? "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key in the other ssh-agent."
             : "Hoard will make a new owner key and set this laptop up with it."
-        let runners = lastState?.runners ?? []
-        let sinks = lastState?.sinks ?? []
+        let runners = question.runners
+        let sinks = question.sinks
         var dropped: [String] = []
         if !runners.isEmpty { dropped.append((runners.count == 1 ? "the runner " : "the runners ") + Self.listed(runners)) }
         if !sinks.isEmpty { dropped.append((sinks.count == 1 ? "the sink " : "the sinks ") + Self.listed(sinks)) }
@@ -333,25 +342,32 @@ public final class OwnerKeyModel {
         guard store != nil, !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
-        outcome = nil
-        lastAction = nil
-        rejoinSteps = []
-        _ = await read()
-        if replaceButtonTitle != nil { isAskingToReplace = true }
+        // The setup screen's result stays until its Done.
+        if !showingSetupResult {
+            outcome = nil
+            lastAction = nil
+            rejoinSteps = []
+        }
+        asked = nil
+        guard case .success(let s) = await read(), replaceButtonTitle != nil else { return }
+        asked = Asked(ownerFingerprint: s.ownerFingerprint, runners: s.runners, sinks: s.sinks,
+                      fromAnotherAgent: trustsAnotherAgent)
+        isAskingToReplace = true
     }
 
-    /// The question's confirming button: records the runners, sinks and
-    /// owner key the question named, then replaces.
+    /// The question's confirming button: agrees to the runners, sinks and
+    /// owner key the open question named, then replaces. Without an open
+    /// question it does nothing.
     public func confirmReplace() async {
-        guard store != nil, !isWorking, replaceButtonTitle != nil || replacing,
-              stateError == nil, let s = lastState else { return }
+        guard store != nil, !isWorking, let question = asked else { return }
+        asked = nil
+        confirmed = question
         isAskingToReplace = false
-        confirmed = Confirmed(s)
         await replace()
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
-    public var replaceConfirmTitle: String { trustsAnotherAgent ? "Move to Hoard" : "Make New Key" }
+    public var replaceConfirmTitle: String { toAsk.fromAnotherAgent ? "Move to Hoard" : "Make New Key" }
 
     /// "a", "a and b", "a, b and c".
     static func listed(_ names: [String]) -> String {
@@ -367,7 +383,9 @@ public final class OwnerKeyModel {
     /// puts the question again.
     public func replace() async {
         guard let store, !isWorking else { return }
-        guard confirmed != nil else {
+        // A promotion left over from an init that worked needs no
+        // confirmation; anything that would run init does.
+        guard confirmed != nil || initDoneForCandidate != nil else {
             await askToReplace()
             return
         }
@@ -409,13 +427,17 @@ public final class OwnerKeyModel {
                 outcome = .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now.")
                 return
             }
+            // An init that works uses the confirmation up. After one that
+            // fails, Try Again may run init again while the laptop still
+            // matches what the owner agreed to.
             do {
                 result = try await initLaptop(fingerprint, true)
+                confirmed = nil
             } catch {
                 outcome = .failed(Self.text(error))
                 // Whether init got far enough to trust the candidate decides
                 // whether Cancel is safe.
-                await refresh()
+                _ = await read()
                 return
             }
             // client.json is rewritten: serve restarts on it whether or not
@@ -428,7 +450,7 @@ public final class OwnerKeyModel {
         } catch {
             initDoneForCandidate = (fingerprint, result)
             outcome = .failed("allmyram now trusts the new key, but Hoard could not save it as the owner key: \(error.localizedDescription)")
-            await refresh()
+            _ = await read()
             return
         }
         initDoneForCandidate = nil
@@ -436,14 +458,14 @@ public final class OwnerKeyModel {
         replacing = false
         outcome = .done(result)
         rejoinSteps = Self.rejoinSteps(result)
-        await refresh()
+        _ = await read()
     }
 
     /// Whether `init --new-owner` would drop only what the owner confirmed:
     /// no runner or sink beyond those named, and the owner key the one
     /// confirmed or the candidate (an earlier `init` got that far).
-    private func matches(_ s: SetupState, _ c: Confirmed, candidate: String) -> Bool {
-        Set(s.runners).isSubset(of: c.runners) && Set(s.sinks).isSubset(of: c.sinks)
+    private func matches(_ s: SetupState, _ c: Asked, candidate: String) -> Bool {
+        Set(s.runners).isSubset(of: Set(c.runners)) && Set(s.sinks).isSubset(of: Set(c.sinks))
             && (s.ownerFingerprint == c.ownerFingerprint || s.ownerFingerprint == candidate)
     }
 
@@ -467,8 +489,10 @@ public final class OwnerKeyModel {
         guard let store, canCancelReplace else { return }
         isWorking = true
         defer { isWorking = false }
-        await refresh()
-        guard candidate != nil, !candidateMayBeTrusted else { return }
+        // Decide on this read itself, never on an older cached state.
+        guard case .success(let s) = await read(), let held = candidate,
+              s.ownerFingerprint != held.fingerprint, initDoneForCandidate?.fingerprint != held.fingerprint
+        else { return }
         do {
             try store.discardCandidate()
             outcome = nil
