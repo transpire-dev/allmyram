@@ -24,9 +24,12 @@ final class HoardE2ETests: XCTestCase {
         }
     }
 
-    private func launchAndOpenWindow() -> (XCUIApplication, XCUIElement) {
+    /// `environment` is given to Hoard; without a scratch root it uses the
+    /// guest's real home, as the tests before the owner key did.
+    private func launchAndOpenWindow(environment: [String: String] = [:]) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
         app.launchArguments = ["-allmyramPath", allmyramPath]
+        app.launchEnvironment = environment
         app.launch()
 
         let statusItem = app.statusItems.firstMatch
@@ -179,5 +182,121 @@ final class HoardE2ETests: XCTestCase {
         let splitterAfterToggle = window.splitGroups.firstMatch.frame
         XCTAssertLessThanOrEqual(splitterAfterToggle.height, winFrame.height + 2,
                                  "Splitter exceeded window height after toggling inspector: \(splitterAfterToggle) vs \(winFrame)")
+    }
+
+    // MARK: the owner key, in a scratch root
+
+    /// Hoard's environment for a laptop of its own: run-ui makes the root
+    /// with a directory for each test that sets one up, and builds the
+    /// real allmyram that runs setup-state and init. Hoard honours these
+    /// only in a Debug build.
+    private func scratch(_ name: String) throws -> [String: String] {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["HOARD_E2E_ROOT"], let cli = env["HOARD_E2E_SETUP_CLI"] else {
+            throw XCTSkip("HOARD_E2E_ROOT and HOARD_E2E_SETUP_CLI must be set (run via `just app-e2e`)")
+        }
+        return ["HOARD_E2E_ROOT": root + "/" + name, "HOARD_E2E_SETUP_CLI": cli]
+    }
+
+    private func shows(_ text: String) -> NSPredicate {
+        NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+    }
+
+    /// The key fingerprints `element` shows, in the order shown.
+    private func fingerprints(in element: XCUIElement) -> [String] {
+        var found: [String] = []
+        for e in element.descendants(matching: .any).matching(shows("SHA256:")).allElementsBoundByIndex {
+            for text in [e.label, e.value as? String ?? ""] {
+                for match in text.matches(of: /SHA256:[A-Za-z0-9+\/]+/) where !found.contains(String(match.0)) {
+                    found.append(String(match.0))
+                }
+            }
+        }
+        return found
+    }
+
+    /// Sets the scratch laptop up from the setup screen, checks what it
+    /// shows on the way, and gives the owner key's fingerprint.
+    private func setUp(_ app: XCUIApplication, _ window: XCUIElement) -> String {
+        XCTAssertTrue(window.staticTexts["Set up this laptop"].waitForExistence(timeout: 15),
+                      "The setup screen did not appear: \(window.debugDescription)")
+        XCTAssertTrue(window.staticTexts.matching(shows("Hoard keeps allmyram's owner key")).firstMatch.exists,
+                      "The setup screen has no paragraph")
+        let setUp = window.buttons["Set Up"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 5))
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: setUp)], timeout: 15)
+        setUp.click()
+        let done = window.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 120), "Set Up did not finish: \(said(window))")
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("This laptop is set up")).firstMatch.exists)
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Next, add a runner")).firstMatch.exists)
+        let keys = fingerprints(in: window)
+        XCTAssertEqual(keys.count, 2, "Expected the owner and client keys' fingerprints: \(window.debugDescription)")
+        done.click()
+        return keys.first ?? ""
+    }
+
+    /// Every text `element` shows, whole: debugDescription cuts values short,
+    /// and a failure's reason is in them.
+    private func said(_ element: XCUIElement) -> String {
+        element.descendants(matching: .any).allElementsBoundByIndex
+            .map { [$0.label, $0.value as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " = ") }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    private func runsTable(_ window: XCUIElement) -> XCUIElement {
+        window.outlines.firstMatch.waitForExistence(timeout: 10) ? window.outlines.firstMatch : window.tables.firstMatch
+    }
+
+    func testSetUpShowsTheKeysThenTheRuns() throws {
+        let (app, window) = launchAndOpenWindow(environment: try scratch("setup"))
+        defer { app.terminate() }
+        _ = setUp(app, window)
+        XCTAssertTrue(runsTable(window).waitForExistence(timeout: 10), "The runs did not appear after Done")
+        XCTAssertFalse(window.staticTexts["Set up this laptop"].exists)
+    }
+
+    /// The question's two answers through the real dialog: Cancel changes
+    /// nothing; the destructive button replaces the key.
+    func testReplacingTheOwnerKeyAsksFirst() throws {
+        let (app, window) = launchAndOpenWindow(environment: try scratch("replace"))
+        defer { app.terminate() }
+        let first = setUp(app, window)
+
+        app.typeKey(",", modifierFlags: .command)
+        let replace = app.buttons["Make a New Owner Key…"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 15), "Settings has no replace button: \(app.debugDescription)")
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.waitForExistence(timeout: 10),
+                      "Settings does not name the owner key \(first)")
+
+        replace.click()
+        let question = app.descendants(matching: .any).matching(shows("Hoard will make a new owner key")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 15), "The question did not appear: \(app.debugDescription)")
+        let cancel = app.buttons["Cancel"]
+        XCTAssertTrue(cancel.exists, "The question has no Cancel: \(app.debugDescription)")
+        cancel.click()
+        XCTAssertFalse(app.buttons["Make New Key"].waitForExistence(timeout: 3), "The question stayed up after Cancel")
+        XCTAssertFalse(app.descendants(matching: .any).matching(shows("Hoard holds the new owner key")).firstMatch.exists,
+                       "Cancel replaced the key")
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
+                      "The owner key changed after Cancel: \(said(app))")
+
+        replace.click()
+        let confirm = app.buttons["Make New Key"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 15), "The question did not appear again: \(app.debugDescription)")
+        confirm.click()
+        let replaced = app.descendants(matching: .any).matching(shows("Hoard holds the new owner key")).firstMatch
+        XCTAssertTrue(replaced.waitForExistence(timeout: 120),
+                      "Confirming did not replace the key: \(said(app))")
+        // The sheet shows the owner key, then the client key.
+        let sheet = app.sheets.firstMatch
+        let second = try XCTUnwrap(fingerprints(in: sheet).first, "The sheet shows no fingerprint: \(said(sheet))")
+        XCTAssertNotEqual(second, first, "The owner key did not change")
+        sheet.buttons["Done"].click()
+        XCTAssertTrue(app.descendants(matching: .any).matching(shows(second)).firstMatch.waitForExistence(timeout: 10),
+                      "Settings does not name the new owner key \(second): \(said(app))")
+        XCTAssertFalse(app.descendants(matching: .any).matching(shows(first)).firstMatch.exists,
+                       "Settings still names the old owner key \(first)")
     }
 }

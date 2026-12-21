@@ -26,6 +26,13 @@ prepare() {
     xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null
 }
 
+# Builds the real allmyram the UI tests' Hoard runs setup-state and init
+# with (HOARD_E2E_SETUP_CLI), from this checkout, for the macOS guest.
+build_setup_cli() {
+    mkdir -p "$(dirname "$1")"
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$1" ./cmd/allmyram
+}
+
 # Prints each failed test of a result bundle with the assertion that failed,
 # which xcodebuild -quiet leaves out.
 say_failures() {
@@ -53,6 +60,24 @@ exec "$PWD/build/fakeserve" serve --config "$PWD/build/e2e/scenario.json"
 EOF
     chmod +x build/e2e/allmyram
     export TEST_RUNNER_HOARD_E2E_ALLMYRAM="$PWD/build/e2e/allmyram"
+    # Each test that sets a laptop up gets one of its own here; Hoard puts
+    # its key files and agent socket in it (a Debug build only). Short,
+    # under /tmp: a unix socket's path must stay under 104 bytes.
+    local root sub socket
+    root=$(mktemp -d /tmp/hoard-e2e.XXXXXX)
+    for sub in setup replace shots-light shots-dark; do
+        # The config's directory holds the laptop's keys: allmyram wants it 0700.
+        mkdir -m 700 "$root/$sub"
+        socket="$root/$sub/Hoard/agent.sock"
+        if [[ ${#socket} -ge 104 ]]; then
+            echo "run-ui: the scratch agent socket $socket is ${#socket} bytes; macOS allows 103" >&2
+            exit 1
+        fi
+    done
+    export TEST_RUNNER_HOARD_E2E_ROOT="$root"
+    if [[ -x build/e2e/allmyram-setup ]]; then
+        export TEST_RUNNER_HOARD_E2E_SETUP_CLI="$PWD/build/e2e/allmyram-setup"
+    fi
     # Keep the complete log on failure. On success omit only Xcode's known
     # launch diagnostics for a test with no debugger attached.
     xcodebuild "$action" -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
@@ -127,6 +152,7 @@ case $mode in
             echo "run-ui local: XCUITest takes over the screen; run it only in a VM, such as GitHub's macOS runners. This Mac is not a VM. To test from here, use just app-e2e, which runs the tests in an allmyram macOS guest." >&2
             exit 1
         fi
+        build_setup_cli build/e2e/allmyram-setup
         prepare
         test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"
         exit ;;
@@ -146,7 +172,9 @@ fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 case $mode in
-    submit) guest=guest fetched=$PWD/build/app-e2e ;;
+    submit)
+        guest=guest fetched=$PWD/build/app-e2e
+        build_setup_cli "$stage/allmyram-setup" ;;
     screenshots)
         guest=guest-screenshots fetched=$PWD/build/app-screenshots
         # The allmyram inside Hoard, tagged in a disposable clone with the
@@ -183,6 +211,10 @@ git ls-files -z --cached --others --exclude-standard -- app/macos |
     COPYFILE_DISABLE=1 tar -cf - --null -T - | tar -xf - -C "$stage/work"
 cd "$stage/work"
 export GOOS=darwin GOARCH=arm64 CGO_ENABLED=0
+if [[ $mode == submit ]]; then
+    mkdir -p build/e2e
+    mv "$stage/allmyram-setup" build/e2e/allmyram-setup
+fi
 if [[ $mode == screenshots ]]; then
     # Before xcodegen, which puts it in the app only if it is there.
     mkdir -p build/e2e/Helpers
@@ -196,7 +228,7 @@ touch "$stage/submitted"
     --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" "$@"
 if [[ $mode == screenshots ]]; then
     # A failed download is only a warning from allmyram run.
-    for shot in menu runs run-window hoard settings; do
+    for shot in menu setup setup-done runs run-window hoard settings; do
         for look in light dark; do
             found=$(find "$fetched" -name "$shot-$look.png" -newer "$stage/submitted" 2>/dev/null) || true
             [[ -n $found ]] || { echo "run-ui: $shot-$look.png did not come back" >&2; exit 1; }

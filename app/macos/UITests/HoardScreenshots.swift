@@ -45,7 +45,11 @@ final class HoardScreenshots: XCTestCase {
         try useRetina()
         XCUIDevice.shared.appearance = dark ? .dark : .light
         let allmyram = try XCTUnwrap(environment["HOARD_E2E_ALLMYRAM"])
-        let app = launch(["-allmyramPath", allmyram])
+        // A laptop of its own for each look, not yet set up: the window
+        // opens on the setup screen, as after an install.
+        let root = try XCTUnwrap(environment["HOARD_E2E_ROOT"], "run-ui gives the scratch root")
+        let laptop = ["HOARD_E2E_ROOT": root + "/shots-" + (dark ? "dark" : "light")]
+        let app = launch(["-allmyramPath", allmyram], laptop)
         let openHoard = openMenu(app)
         XCTAssertTrue(app.descendants(matching: .any).matching(shows("just check")).firstMatch.waitForExistence(timeout: 10),
                       "The menu shows no runs: \(app.debugDescription)")
@@ -55,6 +59,15 @@ final class HoardScreenshots: XCTestCase {
         openHoard.click()
         let window = app.windows["Hoard"]
         XCTAssertTrue(window.waitForExistence(timeout: 5), "Hoard window did not open")
+        let setUp = window.buttons["Set Up"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 15), "No setup screen: \(window.debugDescription)")
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: setUp)], timeout: 15)
+        keep(try screen(window.frame), "setup", dark)
+        setUp.click()
+        let done = window.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 120), "Set Up did not finish: \(window.debugDescription)")
+        keep(try screen(window.frame), "setup-done", dark)
+        done.click()
         let failed = window.staticTexts.matching(shows("go test ./...")).firstMatch
         XCTAssertTrue(failed.waitForExistence(timeout: 10), "No failed run in the table: \(window.debugDescription)")
         failed.click()
@@ -75,7 +88,7 @@ final class HoardScreenshots: XCTestCase {
 
         // With no path set, Settings is as after an install: Hoard runs the
         // allmyram inside it, and offers to put it on the PATH.
-        let fresh = launch([])
+        let fresh = launch([], laptop)
         let button = openMenu(fresh)
         button.click()
         XCTAssertTrue(fresh.windows["Hoard"].waitForExistence(timeout: 5), "Hoard window did not open")
@@ -90,9 +103,10 @@ final class HoardScreenshots: XCTestCase {
         fresh.terminate()
     }
 
-    private func launch(_ arguments: [String]) -> XCUIApplication {
+    private func launch(_ arguments: [String], _ environment: [String: String]) -> XCUIApplication {
         let app = XCUIApplication(url: installed)
         app.launchArguments = arguments
+        app.launchEnvironment = environment
         app.launch()
         return app
     }
