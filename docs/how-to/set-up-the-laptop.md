@@ -137,9 +137,9 @@ With Hoard:
    never leaves this Mac, and that macOS asks for your password, Touch ID
    or Apple Watch each time it signs.
 
-   Under the Set Up button the screen says "Already keep an owner key in an
-   ssh-agent?" and tells you to run `allmyram init --owner-key …` in a
-   terminal instead.
+    Under the Set Up button the screen says "Already keep an owner key in an
+    ssh-agent?" and tells you to run `allmyram init --owner-key …` in a
+    terminal instead.
 
     ![Hoard's setup screen: the title Set up this laptop, a paragraph about the owner key in the Secure Enclave, and a Set Up button](../images/hoard/setup-light.png#only-light){ width="1024" height="678" }
     ![Hoard's setup screen: the title Set up this laptop, a paragraph about the owner key in the Secure Enclave, and a Set Up button](../images/hoard/setup-dark.png#only-dark){ width="1024" height="678" }

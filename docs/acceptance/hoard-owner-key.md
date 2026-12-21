@@ -218,7 +218,9 @@ with a sink](../how-to/collect-telemetry-with-a-sink.md).
    then the sink-record signature. If you cancel the signature, the join
    still counts: the command prints `sink NAME joined`, then an error that
    the sink is recorded on the laptop but making it the runners' sink
-   failed, and exits 1. Then show telemetry reaching the sink after the rejoin, by
+   failed, and exits 1. In that case run `allmyram invite --sink` again,
+   rejoin the sink and approve the signature before the next part. Then
+   show telemetry reaching the sink after the rejoin, by
    running a job on the runner and seeing its output in the sink's data
    (`allmyram hoard` reads the sink only with DuckDB set up, see [Collect
    telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md); a
