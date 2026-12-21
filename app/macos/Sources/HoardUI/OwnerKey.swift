@@ -577,6 +577,8 @@ public final class OwnerKeyModel {
             lastAction = .replace
             if case .failure(let e) = result {
                 outcome = .failed(e.description)
+            } else if candidate == nil {
+                outcome = .failed("Hoard could not read the new key, so it left the key's file alone.")
             } else {
                 outcome = .failed("Hoard kept the new key, because this laptop now trusts it.")
             }

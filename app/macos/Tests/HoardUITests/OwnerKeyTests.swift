@@ -984,6 +984,24 @@ import Testing
         #expect(m.outcome == .failed("Hoard kept the new key, because this laptop now trusts it."))
     }
 
+    /// A candidate that can no longer be read is left alone, and Cancel
+    /// says so rather than that the laptop trusts it.
+    @Test func aCancelThatCannotReadTheNewKeyLeavesIt() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        await confirm(m)
+        #expect(m.canCancelReplace)
+        let file = dir.url.appendingPathComponent("owner-key.new")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+        await m.cancelReplace()
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(m.outcome == .failed("Hoard could not read the new key, so it left the key's file alone."))
+    }
+
     /// A Cancel whose read fails keeps the candidate and says why, so the
     /// sheet doesn't close as though it had been removed.
     @Test func aCancelThatCannotReadTheLaptopSaysWhy() async throws {
