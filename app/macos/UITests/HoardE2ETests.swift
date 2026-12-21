@@ -243,6 +243,9 @@ final class HoardE2ETests: XCTestCase {
                       "The setup screen did not appear: \(window.debugDescription)")
         XCTAssertTrue(window.staticTexts.matching(shows("Hoard keeps allmyram's owner key")).firstMatch.exists,
                       "The setup screen has no paragraph")
+        // Commands are shown as code, not between Markdown's backticks.
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram init --owner-key")).firstMatch.exists,
+                      "The setup screen does not show its command as code: \(said(window))")
         let setUp = window.buttons["Set Up"]
         XCTAssertTrue(setUp.waitForExistence(timeout: 5))
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: setUp)], timeout: 15)
@@ -251,6 +254,10 @@ final class HoardE2ETests: XCTestCase {
         XCTAssertTrue(done.waitForExistence(timeout: 120), "Set Up did not finish: \(said(window))")
         XCTAssertTrue(window.descendants(matching: .any).matching(shows("This laptop is set up")).firstMatch.exists)
         XCTAssertTrue(window.descendants(matching: .any).matching(shows("Next, add a runner")).firstMatch.exists)
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram invite in a terminal")).firstMatch.exists,
+                      "The next step does not show its commands as code: \(said(window))")
+        XCTAssertFalse(window.descendants(matching: .any).matching(shows("`")).firstMatch.exists,
+                       "The setup screen shows a backtick: \(said(window))")
         let keys = fingerprints(in: window)
         XCTAssertEqual(keys.count, 2, "Expected the owner and client keys' fingerprints: \(window.debugDescription)")
         done.click()

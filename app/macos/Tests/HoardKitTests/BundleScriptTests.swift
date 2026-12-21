@@ -8,9 +8,11 @@ import Testing
 @Suite struct BundleScriptTests {
     /// Runs bundle.sh with `binary` as the binary and `out` as --out;
     /// gives the exit status and stderr.
-    static func bundle(out: String, binary: String = "/usr/bin/true") throws -> (status: Int32, stderr: String) {
+    static func bundle(out: String, binary: String = "/usr/bin/true",
+                       environment: [String: String]? = nil) throws -> (status: Int32, stderr: String) {
         let p = Process()
         p.executableURL = GoBuild.packageDir.appendingPathComponent("bundle.sh")
+        if let environment { p.environment = environment }
         p.arguments = ["--binary", binary, "--id", "org.allmyram.hoard.test", "--version", "0.0.0", "--out", out]
         let errors = Pipe()
         p.standardOutput = FileHandle.nullDevice
@@ -73,6 +75,28 @@ import Testing
         #expect(status == 1)
         #expect(stderr.contains("holds the UI tests' scratch root"))
         #expect(stderr.contains("HOARD_E2E_SCRATCH_ROOT_IS_DEBUG_ONLY"))
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+    }
+
+    /// When the search itself fails, as with no grep at all, the check
+    /// fails rather than reading it as "not found".
+    @Test func refusesWhenTheSearchFails() throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // Every tool bundle.sh runs before its check, and no grep.
+        let tools = dir.appendingPathComponent("tools")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        for tool in ["/bin/bash", "/usr/bin/env", "/usr/bin/mktemp", "/usr/bin/strings", "/bin/rm", "/usr/bin/dirname"] {
+            try FileManager.default.createSymbolicLink(at: tools.appendingPathComponent(URL(fileURLWithPath: tool).lastPathComponent),
+                                                       withDestinationURL: URL(fileURLWithPath: tool))
+        }
+        let app = dir.appendingPathComponent("Hoard.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let kept = app.appendingPathComponent("keep.txt")
+        try Data("mine".utf8).write(to: kept)
+        let (status, stderr) = try Self.bundle(out: app.path, environment: ["PATH": tools.path, "TMPDIR": dir.path])
+        #expect(status == 1)
+        #expect(stderr.contains("cannot search the scan of /usr/bin/true for HOARD_E2E_ (grep exit 127)"), "\(stderr)")
         #expect(FileManager.default.fileExists(atPath: kept.path))
     }
 

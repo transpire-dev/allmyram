@@ -90,11 +90,12 @@ public struct HoardPicture: Sendable, Hashable {
 public struct NoticeLine: Sendable, Hashable, Identifiable {
     public var mark: Mark
     public var text: String
-    /// A second line, smaller: why, or what to do.
-    public var detail: String?
+    /// A second line, smaller: why, or what to do. Set only by the
+    /// initialisers, so it always agrees with `detailCommands`.
+    public private(set) var detail: String?
     /// The detail when it holds commands, which are shown as code; `detail`
     /// is then its plain text.
-    public var detailCommands: CodeText?
+    public private(set) var detailCommands: CodeText?
 
     public var id: String { text + (detail ?? "") }
 
