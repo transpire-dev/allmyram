@@ -569,9 +569,19 @@ public final class OwnerKeyModel {
         isWorking = true
         defer { isWorking = false }
         // Decide on this read itself, never on an older cached state.
-        guard case .success(let s) = await read(), let held = candidate,
+        let result = await read()
+        guard case .success(let s) = result, let held = candidate,
               s.ownerFingerprint != held.fingerprint, initDoneForCandidate?.fingerprint != held.fingerprint
-        else { return }
+        else {
+            // Kept: say why, so the sheet stays up with Try Again.
+            lastAction = .replace
+            if case .failure(let e) = result {
+                outcome = .failed(e.description)
+            } else {
+                outcome = .failed("Hoard kept the new key, because this laptop now trusts it.")
+            }
+            return
+        }
         do {
             try store.discardCandidate()
             outcome = nil

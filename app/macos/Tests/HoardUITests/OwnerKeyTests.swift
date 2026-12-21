@@ -981,6 +981,23 @@ import Testing
         await m.cancelReplace()
         #expect(dir.store.candidate != nil)
         #expect(!m.canCancelReplace)
+        #expect(m.outcome == .failed("Hoard kept the new key, because this laptop now trusts it."))
+    }
+
+    /// A Cancel whose read fails keeps the candidate and says why, so the
+    /// sheet doesn't close as though it had been removed.
+    @Test func aCancelThatCannotReadTheLaptopSaysWhy() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        await confirm(m)
+        #expect(m.canCancelReplace)
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.cancelReplace()
+        #expect(dir.store.candidate != nil)
+        #expect(m.outcome == .failed("allmyram setup-state: boom"))
     }
 
     @Test func aCandidateThatDoesNotLoadIsReplaced() async throws {
