@@ -292,14 +292,20 @@ final class HoardE2ETests: XCTestCase {
         XCTAssertTrue(renew.waitForExistence(timeout: 10), "The Hoard tab has no Renew Day Key: \(said(window))")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: renew)], timeout: 15)
         renew.click()
+        // Started first: the button is checked as enabled again only after
+        // it has been seen disabled, or the waiting line seen, so a check
+        // made before SwiftUI disables it can't pass for the end.
         let waiting = window.descendants(matching: .any).matching(shows("Waiting for the owner key")).firstMatch
-        let finished = NSPredicate { _, _ in renew.exists && renew.isEnabled && !waiting.exists }
+        let started = NSPredicate { _, _ in waiting.exists || (renew.exists && !renew.isEnabled) }
+        wait(for: [expectation(for: started, evaluatedWith: renew)], timeout: 10)
+        // serve starts again after it, and the row can be gone a moment.
+        let finished = NSPredicate { _, _ in !waiting.exists && renew.exists && renew.isEnabled }
         wait(for: [expectation(for: finished, evaluatedWith: renew)], timeout: 120)
         XCTAssertFalse(window.descendants(matching: .any).matching(shows("The day key was not renewed")).firstMatch.exists,
                        "The renewal failed: \(said(window))")
         XCTAssertTrue(window.staticTexts["All well"].waitForExistence(timeout: 30),
                       "serve did not come back after the renewal: \(said(window))")
-        XCTAssertTrue(window.staticTexts["Day key"].exists, "The day key's row is gone: \(said(window))")
+        XCTAssertTrue(window.staticTexts["Day key"].waitForExistence(timeout: 10), "The day key's row is gone: \(said(window))")
     }
 
     /// The question's two answers through the real dialog: Cancel changes
