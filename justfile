@@ -331,13 +331,19 @@ app:
     grep -E 'warning:' "$log" || true
     bin=$(swift build -c release --package-path app/macos --show-bin-path)/Hoard
     [[ -x $bin ]] || { echo "app: no binary at $bin" >&2; exit 1; }
+    # Hoard sets the laptop up, and serves the owner key, only with the
+    # allmyram inside it, where a release has one too; built for the Mac, as
+    # release does, whatever GOOS the shell holds. Built before bundle.sh
+    # replaces the app, so a failed build leaves the last app and the
+    # command-line link into it working. Go's linker signs it ad hoc, which
+    # the app's signature below needs of code inside it.
+    helper=$(mktemp -d)
+    trap 'rm -f "$log"; rm -rf "$helper"' EXIT
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$helper/allmyram" ./cmd/allmyram
     app=build/Hoard.app
     app/macos/bundle.sh --binary "$bin" --id org.allmyram.hoard.dev --version 0.0.0 --out "$app"
-    # Hoard sets the laptop up, and serves the owner key, only with the
-    # allmyram inside it, where a release has one too. Go's linker signs it
-    # ad hoc, which the app's signature below needs of code inside it.
     mkdir -p "$app/Contents/Helpers"
-    go build -trimpath -o "$app/Contents/Helpers/allmyram" ./cmd/allmyram
+    mv "$helper/allmyram" "$app/Contents/Helpers/allmyram"
     codesign --force --sign - "$app"
     codesign --verify --strict "$app"
     echo "app: built $app, signed ad hoc"
