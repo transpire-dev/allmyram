@@ -4,17 +4,21 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the path to `allmyram`, the command-line tool and the agent
-/// skill.
+/// Settings: the path to `allmyram`, the owner key, the command-line tool
+/// and the agent skill.
 public struct SettingsView: View {
     @Bindable var settings: SettingsModel
     @Bindable var commandLineTool: CommandLineToolModel
     var agentSkill: AgentSkillModel
+    var ownerKey: OwnerKeyModel?
 
-    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel, agentSkill: AgentSkillModel) {
+    /// With no `ownerKey` the Owner Key section is not shown.
+    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel, agentSkill: AgentSkillModel,
+                ownerKey: OwnerKeyModel? = nil) {
         self.settings = settings
         self.commandLineTool = commandLineTool
         self.agentSkill = agentSkill
+        self.ownerKey = ownerKey
     }
 
     public var body: some View {
@@ -46,6 +50,9 @@ public struct SettingsView: View {
                     .multilineTextAlignment(.leading)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if let ownerKey {
+                OwnerKeySection(model: ownerKey)
             }
             if commandLineTool.isShown {
                 Section("Command-Line Tool") {
@@ -88,7 +95,8 @@ public struct SettingsView: View {
         .task {
             async let tool: Void = commandLineTool.refresh()
             async let skill: Void = agentSkill.refresh()
-            _ = await (tool, skill)
+            async let owner: Void? = ownerKey?.refresh()
+            _ = await (tool, skill, owner)
         }
         .frame(width: 540)
         .fixedSize(horizontal: false, vertical: true)

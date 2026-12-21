@@ -120,7 +120,8 @@ public struct HoardView: View {
     }
 }
 
-/// The window: Runs and Hoard, as tabs.
+/// The window: Runs and Hoard, as tabs; or the setup screen in their place
+/// while the laptop is not set up.
 public struct HoardWindow: View {
     @Bindable var model: AppModel
     let fixedClock: ViewClock?
@@ -133,6 +134,21 @@ public struct HoardWindow: View {
     }
 
     public var body: some View {
+        Group {
+            if model.ownerKey.showsSetupScreen {
+                SetupView(model: model.ownerKey)
+                    .toolbar(removing: .title)
+                    .frame(minWidth: 760, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
+            } else {
+                tabs
+            }
+        }
+        // Read again each time the window opens: the laptop may have been
+        // set up from a terminal since.
+        .task { await model.ownerKey.refresh() }
+    }
+
+    private var tabs: some View {
         Group {
             switch model.tab {
             case .runs:

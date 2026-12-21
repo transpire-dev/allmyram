@@ -1,0 +1,173 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Darwin
+import Foundation
+import Synchronization
+import Testing
+@testable import HoardKit
+
+/// Hoard's launch for the owner key: the private directory, the agent, and
+/// settling a leftover candidate only in the Hoard that serves the key.
+@Suite struct OwnerKeyHostTests {
+    @Test func theDirectoryIsWhereTheCLILooksForTheSocket() {
+        // internal/laptopdir HoardAgentSocket: home + "/Library/Application Support/Hoard/agent.sock".
+        let host = OwnerKeyHost(directory: OwnerKeyHost.directory(home: "/Users/someone"), maker: SoftwareKeyMaker())
+        #expect(host.socket.path == "/Users/someone/Library/Application Support/Hoard/agent.sock")
+        #expect(host.directory.path == "/Users/someone/Library/Application Support/Hoard")
+    }
+
+    @Test func startMakesThePrivateDirectoryAndServesTheStoresKeys() async throws {
+        let place = try HostPlace()
+        let host = place.host()
+        let started = await host.start(state: { Self.notSetUp })
+        defer { host.stop() }
+        #expect(started == .serving)
+        #expect(try place.mode(place.hoard) == 0o700)
+
+        // The agent reads the store each time: a key made after it started is served.
+        #expect(try place.listKeys(host).contains("The agent has no identities."))
+        let key = try host.store.makeOwner(prompts: false)
+        #expect(try place.listKeys(host).contains(SSHWire.fingerprint(key.publicKeyX963)))
+    }
+
+    @Test func startMakesAnOpenDirectoryPrivate() async throws {
+        let place = try HostPlace()
+        try FileManager.default.createDirectory(at: place.hoard, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o755])
+        let host = place.host()
+        #expect(await host.start(state: { Self.notSetUp }) == .serving)
+        host.stop()
+        #expect(try place.mode(place.hoard) == 0o700)
+    }
+
+    @Test func aCandidateTheLaptopTrustsIsPromoted() async throws {
+        let place = try HostPlace()
+        let host = place.host()
+        _ = try host.store.makeOwner(prompts: false)
+        let candidate = try host.store.makeCandidate(prompts: false)
+        let fp = SSHWire.fingerprint(candidate.publicKeyX963)
+        #expect(await host.start(state: { Self.setUp(owner: fp) }) == .serving)
+        host.stop()
+        #expect(host.store.candidate == nil)
+        #expect(host.store.owner.map { SSHWire.fingerprint($0.publicKeyX963) } == fp)
+    }
+
+    @Test func aCandidateTheLaptopDoesNotTrustIsDiscarded() async throws {
+        let place = try HostPlace()
+        let host = place.host()
+        let owner = try host.store.makeOwner(prompts: false)
+        let ownerFP = SSHWire.fingerprint(owner.publicKeyX963)
+        _ = try host.store.makeCandidate(prompts: false)
+        #expect(await host.start(state: { Self.setUp(owner: ownerFP) }) == .serving)
+        host.stop()
+        #expect(host.store.candidate == nil)
+        #expect(host.store.owner.map { SSHWire.fingerprint($0.publicKeyX963) } == ownerFP)
+    }
+
+    @Test func aCandidateOnALaptopNotSetUpIsDiscarded() async throws {
+        let place = try HostPlace()
+        let host = place.host()
+        _ = try host.store.makeCandidate(prompts: false)
+        #expect(await host.start(state: { Self.notSetUp }) == .serving)
+        host.stop()
+        #expect(host.store.candidate == nil)
+    }
+
+    @Test func whenTheLaptopCannotBeReadTheCandidateStays() async throws {
+        let place = try HostPlace()
+        let host = place.host()
+        _ = try host.store.makeCandidate(prompts: false)
+        #expect(await host.start(state: { throw CLILinkError("allmyram setup-state: no") }) == .serving)
+        host.stop()
+        #expect(host.store.candidate != nil)
+    }
+
+    @Test func asSecondHoardItTouchesNothing() async throws {
+        let place = try HostPlace()
+        let first = place.host()
+        #expect(await first.start(state: { Self.notSetUp }) == .serving)
+        defer { first.stop() }
+
+        let second = place.host()
+        _ = try second.store.makeCandidate(prompts: false)
+        let asked = Mutex(false)
+        let started = await second.start(state: {
+            asked.withLock { $0 = true }
+            return Self.notSetUp
+        })
+        #expect(started == .anotherHoard)
+        #expect(!asked.withLock { $0 })
+        #expect(second.store.candidate != nil)
+    }
+
+    @Test func stopReleasesTheAgentForTheNextHoard() async throws {
+        let place = try HostPlace()
+        let first = place.host()
+        #expect(await first.start(state: { Self.notSetUp }) == .serving)
+        first.stop()
+        let second = place.host()
+        #expect(await second.start(state: { Self.notSetUp }) == .serving)
+        second.stop()
+    }
+
+    @Test func anAgentThatCannotStartSaysWhy() async throws {
+        let place = try HostPlace()
+        let long = place.hoard.appendingPathComponent(String(repeating: "x", count: 120), isDirectory: true)
+        let host = OwnerKeyHost(directory: long, maker: SoftwareKeyMaker())
+        let asked = Mutex(false)
+        let started = await host.start(state: {
+            asked.withLock { $0 = true }
+            return Self.notSetUp
+        })
+        guard case .failed(let why) = started else {
+            Issue.record("expected a failure, got \(started)")
+            return
+        }
+        #expect(why.contains("over macOS's limit"))
+        #expect(!asked.withLock { $0 })
+    }
+
+    static let notSetUp = SetupState(setUp: false, ownerFingerprint: "", ownerAgentSocket: "", runners: [], sinks: [])
+
+    static func setUp(owner: String) -> SetupState {
+        SetupState(setUp: true, ownerFingerprint: owner, ownerAgentSocket: "", runners: [], sinks: [])
+    }
+}
+
+/// A short temporary directory: macOS caps a unix socket's path at 104
+/// bytes, which NSTemporaryDirectory's path eats. Hoard's directory inside
+/// it is not made, so the host makes it.
+private final class HostPlace {
+    let dir: URL
+    var hoard: URL { dir.appendingPathComponent("Hoard", isDirectory: true) }
+
+    init() throws {
+        var template = Array("/tmp/hoard-host-XXXXXX".utf8CString)
+        guard mkdtemp(&template) != nil else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
+        dir = URL(fileURLWithPath: String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+    }
+
+    deinit { try? FileManager.default.removeItem(at: dir) }
+
+    func host() -> OwnerKeyHost { OwnerKeyHost(directory: hoard, maker: SoftwareKeyMaker()) }
+
+    func mode(_ url: URL) throws -> Int {
+        (try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as! NSNumber).intValue
+    }
+
+    /// `ssh-add -l` against the host's agent: its output, either stream.
+    func listKeys(_ host: OwnerKeyHost) throws -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh-add")
+        p.arguments = ["-l"]
+        p.environment = ["SSH_AUTH_SOCK": host.socket.path, "PATH": "/usr/bin:/bin"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = out
+        try p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(decoding: data, as: UTF8.self)
+    }
+}

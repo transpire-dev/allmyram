@@ -8,6 +8,7 @@
 import AppKit
 import HoardKit
 import HoardUI
+import os
 import SwiftUI
 
 @main
@@ -45,7 +46,7 @@ struct HoardApp: App {
 
         Settings {
             SettingsView(settings: delegate.model.settings, commandLineTool: delegate.model.commandLineTool,
-                         agentSkill: delegate.model.agentSkill)
+                         agentSkill: delegate.model.agentSkill, ownerKey: delegate.model.ownerKey)
         }
     }
 
@@ -108,6 +109,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var sigterm: DispatchSourceSignal?
     /// Set when the quit comes from SIGTERM: no question is asked then.
     private var quittingForSignal = false
+    /// The owner key's store and agent; nil when Hoard can't keep the key,
+    /// as with no allmyram inside it or when run from a translocated copy.
+    private let ownerKeyHost: OwnerKeyHost?
+    private var ownerKeyStart: Task<Void, Never>?
+
+    private static let log = Logger(subsystem: "org.allmyram.hoard", category: "owner-key")
 
     static let pathKey = "allmyramPath"
 
@@ -127,8 +134,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
             return try await SkillLink.run(bundled, check: check)
         }
-        model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill)
+        // The owner key lives in Hoard's directory; the agent's socket there
+        // is the one the CLI computes. Serve runs with the default config,
+        // so setup-state and init do too.
+        let hoardDirectory = OwnerKeyHost.directory(home: NSHomeDirectory())
+        let host: OwnerKeyHost? = switch bundled.map({ ServeProcess.find(ServeConfiguration(executable: $0)) }) {
+        case .success?: OwnerKeyHost(directory: hoardDirectory, maker: EnclaveKeyMaker())
+        default: nil
+        }
+        ownerKeyHost = host
+        let socket = hoardDirectory.appendingPathComponent("agent.sock").path
+        let ownerKey = OwnerKeyModel(store: host?.store, agentSocket: socket, state: {
+            guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await SetupCommand.state(bundled, config: nil)
+        }, initLaptop: { fingerprint, newOwner in
+            guard let bundled else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await SetupCommand.initLaptop(bundled, config: nil, ownerFingerprint: fingerprint,
+                                                     agentSocket: socket, newOwner: newOwner)
+        })
+        model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill,
+                         ownerKey: ownerKey)
         super.init()
+        // init has rewritten client.json: serve starts again on it.
+        ownerKey.onChanged = { [weak self] in self?.restart() }
         settings.onApply = { [weak self] path in
             UserDefaults.standard.set(path, forKey: Self.pathKey)
             self?.restart()
@@ -152,6 +180,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         notifications.setUp()
         restart()
+        startOwnerKey()
+    }
+
+    /// Starts the owner key's agent for the app's whole life, settling a
+    /// replacement a quit interrupted, then reads where the key is. A Hoard
+    /// that can't serve the key still shows where it is.
+    private func startOwnerKey() {
+        let host = ownerKeyHost
+        let bundled = AllmyramLocator.bundledCLI(in: .main)
+        ownerKeyStart = Task {
+            if let host, let bundled {
+                switch await host.start(state: { try await SetupCommand.state(bundled, config: nil) }) {
+                case .serving:
+                    break
+                case .anotherHoard:
+                    Self.log.notice("Another Hoard serves the owner key; this one does not start its agent")
+                case .failed(let why):
+                    Self.log.error("The owner key agent did not start: \(why, privacy: .public)")
+                }
+            }
+            await model.ownerKey.refresh()
+        }
     }
 
     /// Starts serve, or starts it again with the settings as they are now.
@@ -192,6 +242,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if notifications.asking && !quittingForSignal && !confirmQuitWhileAsking() {
             return .terminateCancel
         }
+        // A signature waiting on the owner fails now rather than hang, and
+        // the socket and lock are released for the next Hoard.
+        ownerKeyStart?.cancel()
+        ownerKeyHost?.stop()
         let pending = restarting
         Task {
             await pending?.value

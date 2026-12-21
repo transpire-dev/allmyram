@@ -330,6 +330,42 @@ public enum Fixtures {
               : SetupState(setUp: false, ownerFingerprint: "", ownerAgentSocket: "", runners: [], sinks: [])
     }
 
+    /// The handles of two fixed software keys, so the previews' fingerprints
+    /// are the same each time: the owner key's, then a candidate's.
+    static let ownerHandle = Data(repeating: 0x11, count: 32)
+    static let candidateHandle = Data(repeating: 0x22, count: 32)
+
+    public static var ownerKeyFingerprint: String { fingerprint(ownerHandle) }
+    public static var candidateKeyFingerprint: String { fingerprint(candidateHandle) }
+
+    private static func fingerprint(_ handle: Data) -> String {
+        do {
+            return SSHWire.fingerprint(try SoftwareKeyMaker().load(handle: handle, prompts: false).publicKeyX963)
+        } catch {
+            fatalError("fixture key does not load: \(error)")
+        }
+    }
+
+    /// A store of software keys in a new temporary directory, holding the
+    /// fixed owner key when `owner` is given and the fixed candidate when
+    /// `candidate` is, each with that prompt policy.
+    public static func ownerKeyStore(owner: Bool? = nil, candidate: Bool? = nil) -> OwnerKeyStore {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hoard-fixtures-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            // The store's own file format: {"prompts": Bool, "handle": base64}.
+            for (name, prompts, handle) in [("owner-key", owner, ownerHandle), ("owner-key.new", candidate, candidateHandle)] {
+                guard let prompts else { continue }
+                let json = #"{"prompts":\#(prompts),"handle":"\#(handle.base64EncodedString())"}"#
+                try Data(json.utf8).write(to: dir.appendingPathComponent(name))
+            }
+        } catch {
+            fatalError("cannot write the fixture key store: \(error)")
+        }
+        return OwnerKeyStore(directory: dir, maker: SoftwareKeyMaker())
+    }
+
     /// An owner key model over `store` whose `setup-state` answers `state`
     /// and whose `init` answers `initAnswer`, or fails as when Hoard has no
     /// `allmyram` inside it.

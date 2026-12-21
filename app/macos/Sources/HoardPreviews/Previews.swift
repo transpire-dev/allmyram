@@ -21,6 +21,7 @@ import HoardFixtures
 import HoardKit
 import HoardUI
 import SwiftUI
+import Synchronization
 
 @main
 @MainActor
@@ -278,7 +279,165 @@ struct Previews {
                                 view: AnyView(SettingsView(settings: bundled(), commandLineTool: commandLineTool(state()),
                                                            agentSkill: agentSkill(answer)))))
         }
+        scenes += ownerKeyScenes(settings: bundled(), commandLineTool: commandLineTool(state()),
+                                 agentSkill: agentSkill(skillInstalled))
         return scenes
+    }
+
+    // MARK: the owner key
+
+    /// The setup screen, Settings' Owner Key section in each place the key
+    /// can be, and the replacement sheet. Software keys in a temporary
+    /// directory stand in for the Secure Enclave.
+    static func ownerKeyScenes(settings: SettingsModel, commandLineTool: CommandLineToolModel,
+                               agentSkill: AgentSkillModel) -> [Scene] {
+        let owner = Fixtures.ownerKeyFingerprint
+        let inHoard = Fixtures.setupState(owner: owner)
+        var scenes: [Scene] = []
+
+        // The setup screen, in the window.
+        func window(_ name: String, _ ownerKey: OwnerKeyModel) {
+            let m = AppModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
+                             settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"),
+                             ownerKey: ownerKey)
+            m.link = FixedLink.ready
+            scenes.append(Scene(name: name, size: windowSize, view: AnyView(HoardWindow(model: m, clock: Fixtures.clock))))
+        }
+        let notSetUp = Fixtures.setupState(setUp: false)
+        let idle = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: notSetUp)
+        settle(idle) { await idle.refresh() }
+        window("setup", idle)
+
+        let working = OwnerKeyModel(store: Fixtures.ownerKeyStore(), agentSocket: Fixtures.agentSocket,
+                                    state: { notSetUp }, initLaptop: { _, _ in try await never() })
+        settle(working) { await working.refresh() }
+        Task { await working.setUp() }
+        settle(working, until: { working.workingText != nil })
+        window("setup-working", working)
+
+        let failed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: notSetUp, initAnswer: .failure(CLILinkError(
+            "allmyram init: the owner key did not sign: the agent refused (was the macOS prompt cancelled?)")))
+        settle(failed) { await failed.refresh() }
+        settle(failed) { await failed.setUp() }
+        window("setup-failed", failed)
+
+        let laptop = Laptop(notSetUp)
+        let done = OwnerKeyModel(store: Fixtures.ownerKeyStore(), agentSocket: Fixtures.agentSocket, state: { laptop.state },
+                                 initLaptop: { fp, _ in
+            laptop.state = Fixtures.setupState(owner: fp)
+            return InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:Q0mV7c2s1Rk0p3Xr9wqgG4aZ8m1eVtYb6nHdLjUo2fA",
+                               droppedRunners: [], droppedSinks: [])
+        })
+        settle(done) { await done.refresh() }
+        settle(done) { await done.setUp() }
+        window("setup-done", done)
+
+        // Settings' section, in each place.
+        func section(_ name: String, _ m: OwnerKeyModel) {
+            settle(m) { await m.refresh() }
+            scenes.append(Scene(name: "settings-owner-key-\(name)", size: nil, view: AnyView(
+                Form { OwnerKeySection(model: m) }
+                    .formStyle(.grouped)
+                    .frame(width: 540)
+                    .fixedSize(horizontal: false, vertical: true))))
+        }
+        section("unknown", OwnerKeyModel(store: Fixtures.ownerKeyStore(), agentSocket: Fixtures.agentSocket, state: {
+            throw CLILinkError("allmyram setup-state: open /Users/someone/.config/allmyram/client.json: permission denied")
+        }, initLaptop: { _, _ in throw CLILinkError("unused") }))
+        section("not-set-up", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: notSetUp))
+        section("in-hoard", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: true), state: inHoard))
+        section("in-hoard-silent", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: false), state: inHoard))
+        section("lost", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: inHoard))
+        section("other-agent", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: Fixtures.setupState(
+            socket: "/Users/someone/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh")))
+        section("ssh-auth-sock", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: Fixtures.setupState(socket: "")))
+        section("no-store", Fixtures.ownerKey(store: nil, state: inHoard))
+
+        // The whole of Settings, with the section after the path.
+        let full = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: true), state: inHoard)
+        settle(full) { await full.refresh() }
+        scenes.append(Scene(name: "settings-with-owner-key", size: nil, view: AnyView(
+            SettingsView(settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill, ownerKey: full))))
+
+        // The replacement sheet.
+        func sheet(_ name: String, _ m: OwnerKeyModel) {
+            scenes.append(Scene(name: "owner-key-sheet-\(name)", size: nil,
+                                view: AnyView(ReplaceOwnerKeySheet(model: m, close: {}))))
+        }
+        func confirmed(_ m: OwnerKeyModel) {
+            settle(m) { await m.askToReplace() }
+            settle(m) { await m.confirmReplace().value }
+        }
+        let refused = CLILinkError("allmyram init: the new owner key did not sign: the agent refused (was the macOS prompt cancelled?)")
+        let replaceFailed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: true), state: inHoard,
+                                              initAnswer: .failure(refused))
+        confirmed(replaceFailed)
+        sheet("failed", replaceFailed)
+
+        // init recorded the new key, then failed: Try Again is the way out.
+        let trusting = Laptop(inHoard)
+        let trusted = OwnerKeyModel(store: Fixtures.ownerKeyStore(owner: true), agentSocket: Fixtures.agentSocket,
+                                    state: { trusting.state }, initLaptop: { fp, _ in
+            trusting.state = Fixtures.setupState(owner: fp)
+            throw CLILinkError("allmyram init: the day key did not sign: the agent refused (was the macOS prompt cancelled?)")
+        })
+        confirmed(trusted)
+        sheet("failed-trusted", trusted)
+
+        let replaced = Laptop(inHoard)
+        let replacedModel = OwnerKeyModel(store: Fixtures.ownerKeyStore(owner: true), agentSocket: Fixtures.agentSocket,
+                                          state: { replaced.state }, initLaptop: { fp, _ in
+            let old = replaced.state
+            replaced.state = SetupState(setUp: true, ownerFingerprint: fp, ownerAgentSocket: Fixtures.agentSocket,
+                                        runners: [], sinks: [])
+            return InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:Q0mV7c2s1Rk0p3Xr9wqgG4aZ8m1eVtYb6nHdLjUo2fA",
+                               droppedRunners: old.runners, droppedSinks: old.sinks)
+        })
+        confirmed(replacedModel)
+        sheet("done", replacedModel)
+
+        let replacing = OwnerKeyModel(store: Fixtures.ownerKeyStore(owner: true), agentSocket: Fixtures.agentSocket,
+                                      state: { inHoard }, initLaptop: { _, _ in try await never() })
+        settle(replacing) { await replacing.askToReplace() }
+        replacing.confirmReplace()
+        settle(replacing, until: { replacing.workingText != nil })
+        sheet("working", replacing)
+        return scenes
+    }
+
+    /// The laptop's setup as a preview's `init` leaves it.
+    final class Laptop: Sendable {
+        private let box: Mutex<SetupState>
+        init(_ state: SetupState) { box = Mutex(state) }
+        var state: SetupState {
+            get { box.withLock { $0 } }
+            set { box.withLock { $0 = newValue } }
+        }
+    }
+
+    /// An `init` that is still waiting on the owner.
+    static func never() async throws -> InitOutcome {
+        try await Task.sleep(for: .seconds(86_400))
+        throw CLILinkError("unused")
+    }
+
+    /// Runs `action` and the run loop until it has finished, so the scene
+    /// is drawn as the model stands after it.
+    static func settle(_ m: OwnerKeyModel, _ action: @escaping @MainActor () async -> Void) {
+        var finished = false
+        Task {
+            await action()
+            finished = true
+        }
+        settle(m, until: { finished })
+    }
+
+    static func settle(_ m: OwnerKeyModel, until: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !until() {
+            guard Date() < deadline else { fatalError("the owner key preview did not settle") }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
     }
 
     /// The home of the made-up owner, shown as `~`.
