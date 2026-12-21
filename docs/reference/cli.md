@@ -28,10 +28,11 @@ message printed on a runner, such as the one that says to run
 | `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
 | `watch` | prints the hoard as it changes, one JSON event a line, until interrupted (see [`allmyram watch`](#allmyram-watch)) |
 | `serve` | answers the hoard's questions over HTTP on loopback, for the Mac app; a viewer starts it (see [`allmyram serve`](#allmyram-serve)) |
-| `init` | sets up the laptop from the owner key in an ssh-agent |
+| `init` | sets up the laptop from the owner key: Hoard's, or one in an ssh-agent (see [`allmyram init`](#allmyram-init)) |
+| `setup-state` | prints, as JSON, whether this laptop is set up; Hoard reads it (see [`allmyram setup-state`](setup-state.md)) |
 | `invite` | invites a runner, or with `--sink` the sink, and approves its join |
 | `info` | prints this `allmyram`'s version, the keys, certificates, runners, sink and revocations; never prompts |
-| `renew-day-key` | gets a new day key now (one Touch ID prompt) |
+| `renew-day-key` | gets a new day key now (the owner key may ask you to approve) |
 | `renew NAME` | sends a runner or the sink a new host certificate now, also after it expired |
 | `revoke KEY` | revokes a client key on every runner and the sink |
 | `rotate-client-key` | replaces this laptop's client key and revokes the old one on every runner and the sink |
@@ -435,7 +436,7 @@ Lists the runs this laptop submitted, newest first. It reads the laptop's
 ledger, then asks the sink how each run ended and which runs are running
 now, so each run shows its duration and peak memory and whether it is still
 going. It gives the sink 10 seconds in all, connecting included, and never
-prompts for Touch ID. The endings the sink gives are written to the ledger,
+asks the owner key for nothing. The endings the sink gives are written to the ledger,
 and the sink is not asked about those runs again.
 
 A run another laptop submitted appears while the sink lists it as running
@@ -503,7 +504,7 @@ instead. The reasons an owner will meet:
 | `sink "NAME": query: DuckDB is not installed where the sink can run it ...` | put the DuckDB CLI on the sink (see [Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md#let-the-laptop-ask-the-sink)) |
 | `the day key has expired; ...`, naming `allmyram renew-day-key` | run `allmyram renew-day-key` at a terminal; `runs` never prompts for it |
 | `sink "NAME": query: the sink is busy with other queries; try again` | other queries hold every slot on the sink; try again in a moment |
-| `the day key is in use by another allmyram process, which may be waiting for Touch ID` | another `allmyram` command holds the day key, as while it waits for Touch ID; answer or end it, then try again. The query stopped before it reached the sink; in JSON, `asked` is `true` and `day_key_busy` is `true` |
+| `the day key is in use by another allmyram process, which may be waiting for you to approve a signature` | another `allmyram` command holds the day key, as while it waits for you to approve a signature; answer or end it, then try again. The query stopped before it reached the sink; in JSON, `asked` is `true` and `day_key_busy` is `true` |
 | `the sink did not answer within 10s` | the sink is asleep, off or out of reach; try again later |
 
 Nothing is said with `--no-sink`, or when the laptop has no sink, as with no
@@ -574,7 +575,7 @@ Shows the health of the hoard: first its verdict, `ok`, `attention` or
 `wrong`, with a line for each problem, worst first, starting with its level (see
 [Verdict](hoard-json.md#verdict)); then each runner's state as the sink
 knows it, the sink, and this laptop's keys. It gives the sink 10 seconds in all and
-never prompts for Touch ID. With `--json` it prints one `Health` object and
+never asks the owner key for anything. With `--json` it prints one `Health` object and
 a newline (see [Runs and hoard JSON](hoard-json.md)).
 
 ```
@@ -653,7 +654,7 @@ minutes. If the ledger cannot be watched, `watch` says so on stderr
 (`allmyram: warning: cannot watch the ledger, ...`) and goes on with the
 sink's events alone.
 
-`watch` never prompts for Touch ID. It takes the day-key lock only to
+`watch` never asks the owner key for anything. It takes the day-key lock only to
 refresh the client certificate before each connection to the sink, and
 does not hold it while the stream is open, so `run`, `runs` and `hoard`
 work beside it. When interrupted in the middle of writing a line, it gives
@@ -689,8 +690,8 @@ and nothing more there. Warnings go to stderr, one a line.
 It exits when its standard input reaches end of file, so it stops when the
 viewer that started it does, and on SIGINT or SIGTERM. Requests in flight
 are told to stop at once and given a second; viewers of the events are sent a
-close and cut a second later if they do not answer it. It never prompts for
-Touch ID or the owner key, and never renews the day key or a host
+close and cut a second later if they do not answer it. It never asks for
+the owner key, and never renews the day key or a host
 certificate: a request that would need either is answered with the words the
 command line gives.
 
@@ -711,7 +712,7 @@ as the sink sent them, one JSON object a line. The words after
 `sink-query` are the query's own: `runners`, `active`, `runs [HOURS]` (with
 the run IDs on stdin, one a line), `usage HOURS`, or `output RUN
 [STDOUT_OFFSET STDERR_OFFSET [HOURS]]`. They are checked before anything is
-sent. It gives the sink 30 seconds and never prompts for Touch ID. It takes
+sent. It gives the sink 30 seconds and never asks the owner key for anything. It takes
 `--config` before NAME.
 
 ```sh
@@ -727,16 +728,41 @@ printf '%s\n' r-0123456789abcdef | allmyram sink-query runs 48
 
 ## `allmyram init`
 
+```
+allmyram init [--owner-key SHA256:...] [--agent-socket PATH] [--new-owner] [--json]
+```
+
 | Flag | Meaning |
 |---|---|
-| `--owner-key` | required: the owner key's fingerprint, `SHA256:...`, as `ssh-add -l` lists it; the key must be `ecdsa-sha2-nistp256` or `ssh-ed25519` |
-| `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use |
+| `--owner-key` | the owner key's fingerprint, `SHA256:...`, as `ssh-add -l` lists it; the key must be `ecdsa-sha2-nistp256` or `ssh-ed25519`. Without it the key is Hoard's |
+| `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use. Needs `--owner-key` |
 | `--new-owner` | replace this laptop's owner key, dropping its runners, sink, sink record and revocations |
+| `--json` | print the result as one JSON object, below, instead of two lines |
 
-`init` asks the owner key for two signatures, the client key's approval
-and the first day key (two Touch ID prompts with Secretive), and writes the
-owner, client and day key files only once it has both. It prints the owner and client key fingerprints. Without
-`--new-owner` it refuses a laptop that already has `owner.pub`.
+Without `--owner-key`, `init` asks Hoard's ssh-agent for its keys and uses
+the one it offers, starting Hoard if it isn't running, and saves Hoard's
+agent socket in `client.json`. With none, or when Hoard can't be started, it
+fails and says to open Hoard and choose Set Up, or to pass `--owner-key` for
+a key in another agent. With `--owner-key` it uses the agent named by
+`--agent-socket`, or `$SSH_AUTH_SOCK`, as before.
+
+`init` asks the owner key for two signatures, the client key's approval and
+the first day key, and writes the owner, client and day key files only once
+it has both. It prints the owner and client key fingerprints. A laptop that
+already has an owner is refused unless `--new-owner` is given.
+
+`--new-owner` with no `--owner-key` refuses, before changing any file, when
+the key Hoard offers is already this laptop's owner key: it would drop every
+runner and gain nothing. With `--owner-key` it goes ahead, so a replacement
+that stopped part-way can be finished by running it again. Without
+`--new-owner`, `init` goes ahead on a laptop whose `owner.pub` names the key
+it was given and that has no `client.json`: a first setup that stopped
+part-way.
+
+With `--json` the object has `owner_fingerprint`, `client_key_fingerprint`,
+and `dropped_runners` and `dropped_sinks`, the names `--new-owner` dropped
+(`[]` when none). Hoard reads it.
+
 [How to set up the laptop](../how-to/set-up-the-laptop.md) walks through
 it.
 
@@ -813,7 +839,7 @@ with [`allmyram artifacts`](#allmyram-artifacts) before rotating.
 
 | Item | Lifetime | Renewal |
 |---|---|---|
-| day key and client certificate | 24 hours | from the owner key, one Touch ID prompt; a command at a terminal renews early once under 8 hours are left, others wait for expiry |
+| day key and client certificate | 24 hours | from the owner key, one approval (with Hoard's key, a macOS password, Touch ID or Apple Watch prompt); a command at a terminal renews early once under 8 hours are left, others wait for expiry |
 | runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach` and `status` also connect to the sink, at most once an hour, when its cached expiry is under 10 days away, past, or unknown; `renew NAME` now or after expiry |
 
 A certificate is stamped by the laptop's clock and judged by the runner's;

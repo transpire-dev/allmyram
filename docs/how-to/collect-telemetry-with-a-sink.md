@@ -45,8 +45,8 @@ sink's machine.
     left alone, unless the copied `allmyram` differs from the one it runs:
     then install restarts it, and its running jobs end.
 
-4. Compare the fingerprint with the laptop's and approve there. Touch ID
-   asks once, to sign the record naming the sink, which the laptop sends to
+4. Compare the fingerprint with the laptop's and approve there. The owner key
+   asks you to approve once, to sign the record naming the sink, which the laptop sends to
    every runner. The laptop prints `sink NAME joined`, then `reached: ` and
    the runners that took the record; a runner it couldn't reach is reported
    on stderr. It then waits up to 2 minutes for the sink's service to take
@@ -147,7 +147,7 @@ so the sink starts at your next login, or when you rerun install in one.
     ```
 
     If the name and the fingerprint match, type `y` or `yes`; anything else
-    refuses the join. Touch ID asks to sign the record naming the
+    refuses the join. The owner key asks you to approve signing the record naming the
     sink, which the laptop sends to every runner. The laptop prints `sink
     NAME joined`, then `reached: ` and the runners that took the record; a
     runner it couldn't reach is reported on stderr. It then waits up to 2
@@ -397,7 +397,7 @@ hint `info` prints says so).
 
 ## Retire the sink
 
-1. On the laptop: `allmyram remove NAME`. Touch ID signs a record saying
+1. On the laptop: `allmyram remove NAME`. The owner key signs, once you approve, a record saying
    there is no sink, and every runner stops keeping telemetry and deletes
    what it held for the sink.
 2. On the sink, stop it and remove what install added. A sink left

@@ -26,7 +26,7 @@ allmyram serve [--config FILE] [--listen ADDR]
   SIGTERM. A viewer that starts it gives it a pipe, so `serve` stops when
   the viewer does, however the viewer ends. Warnings go to stderr, one a
   line.
-- It never prompts for the owner key or Touch ID. A request that would need
+- It never asks for the owner key. A request that would need
   the day key renewed, or that finds another `allmyram` process holding
   it, is answered with the words the command line gives for that.
 

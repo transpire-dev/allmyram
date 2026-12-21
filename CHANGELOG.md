@@ -141,6 +141,28 @@ number means anything else.
 
 ### The client
 
+- **`allmyram init` with no `--owner-key` uses Hoard's key.** It asks
+  Hoard's ssh-agent for its key and saves Hoard's socket as the owner key's
+  agent. With no key there it says to open Hoard and choose Set Up, or to
+  pass `--owner-key`. `--owner-key` and `--agent-socket` work as before, so
+  a laptop without Hoard, such as one set up from the release tarball alone,
+  keeps bringing its own ssh-agent. `init --new-owner` with no `--owner-key`
+  refuses when the key Hoard offers is already the laptop's owner key, and
+  `init --json` prints the result as one JSON object. New
+  [`allmyram setup-state`](docs/reference/setup-state.md) prints, as JSON,
+  whether the laptop is set up, for Hoard.
+- **A command that needs the owner key starts Hoard** when the laptop's
+  owner key is in Hoard and Hoard isn't running, and waits a few seconds for
+  its agent. That includes commands run from scripts or over ssh with an
+  expired day key (`cancel`, `status`, `attach`, `runs`), which can
+  therefore open an app on the Mac. When Hoard can't be started, the
+  command fails with `Hoard holds the owner key and isn't running; open
+  Hoard and try again`. `info`'s `agent:` line says so, and says when
+  Hoard's key is lost.
+- **Help and error texts no longer assume Secretive or Touch ID**:
+  `init`, `info`, `renew-day-key`, `revoke`, the lost-key hint, and the
+  day-key-busy error, which now ends `which may be waiting for you to
+  approve a signature`.
 - **The tunnel replaces a dead connection to a runner at once after a
   sleep or a runner restart.** A connection attempt that timed out while
   another command's connection (an `attach`, a git push, the Mac app's sink
@@ -169,6 +191,31 @@ number means anything else.
 
 ### Hoard, the Mac app
 
+- **Hoard makes the laptop's owner key in the Secure Enclave and sets the
+  laptop up.** A laptop with no `client.json` shows a setup screen in
+  Hoard's window; its Set Up button makes the key, runs `allmyram init` and
+  shows the owner key's and client key's fingerprints, so a new laptop needs
+  no Secretive and no finger on its Touch ID sensor. Hoard serves the key to
+  `allmyram` through an ssh-agent of its own, at
+  `~/Library/Application Support/Hoard/agent.sock`, which answers only
+  listing the key and signing with it. The key is made so macOS asks for
+  your password, Touch ID or Apple Watch each time it signs (a build-time
+  option, on in this build; a key keeps the policy it was made with for
+  life), which a password alone can answer, so a closed lid with an external
+  keyboard works. The dialog says what is signed, such as "Hoard is trying
+  to renew allmyram's day key, good until 14:02 tomorrow."; its words can be
+  trusted only for a request that came through Hoard's agent. The key can't
+  be copied off the Mac. `owner-key` in that directory is the key's handle
+  and works only on this Mac: losing it loses the key, and the recovery is
+  Settings' Make a New Owner Key… and rejoining every runner and the sink.
+  Settings has an Owner Key section that says where the key is (in Hoard,
+  lost, or in another ssh-agent) and offers Make a New Owner Key… or, for a
+  key in another agent, Move to Hoard…, each of which runs `init
+  --new-owner`. A laptop already set up with Secretive keeps working
+  untouched until you choose Move to Hoard…. A second client config
+  (`--config`) that shares Hoard's key needs its own `init --new-owner`
+  after Hoard replaces the key. See [Set up the
+  laptop](docs/how-to/set-up-the-laptop.md).
 - **A native macOS run shows its target, not a blank image and zero
   limits.** The laptop's ledger records a job's `target`, `allmyram
   serve` sends it in the run's `submit`, and Hoard's details of a

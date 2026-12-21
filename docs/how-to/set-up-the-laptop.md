@@ -1,18 +1,21 @@
 # How to set up the laptop
 
-Do this once, on the laptop you'll run jobs from. It takes a few minutes and
-two Touch ID prompts. Afterwards you can [add runners](add-a-linux-runner.md)
-and [run jobs](run-a-job.md).
+Do this once, on the laptop you'll run jobs from. It takes a few minutes.
+With [Hoard](install-hoard.md) it is one button. Afterwards you can [add
+runners](add-a-linux-runner.md) and [run jobs](run-a-job.md).
 
 ## Before you start
 
-- A Mac with Touch ID. Any ssh-agent can hold the owner key (see
-  [Using another ssh-agent](#using-another-ssh-agent)), but these steps use
-  [Secretive](https://github.com/maxgoedjen/secretive), which keeps the key
-  in the Mac's Secure Enclave.
-- Secretive installed and running.
-- The `allmyram` binary on your `PATH`. [Install allmyram](#install-allmyram)
-  says how; check with `command -v allmyram`.
+- An Apple-silicon Mac. [Hoard](install-hoard.md) makes the owner key in the
+  Mac's Secure Enclave, so nothing else needs installing. If you'd rather
+  keep the owner key in another ssh-agent, such as Secretive or a YubiKey's,
+  see [Using another ssh-agent](#using-another-ssh-agent). A Mac without
+  Hoard, such as one set up from the release tarball alone, needs that too:
+  the `allmyram` command doesn't make keys.
+- Hoard installed, which brings the `allmyram` command with it ([Install
+  Hoard](install-hoard.md)). Without Hoard, the `allmyram` binary on your
+  `PATH`: [Install allmyram](#install-allmyram) says how; check with
+  `command -v allmyram`.
 
 You don't need a Tailscale account, and having one changes nothing: the
 machines talk over tailcat, and allmyram's own keys say who may connect.
@@ -102,12 +105,13 @@ There are two other ways to get the binary:
 allmyram has no server to log in to. Your machines trust each other through
 keys that all lead back to one key you hold:
 
-- The **owner key** is the root of trust. It lives in Secretive and never
-  leaves the Secure Enclave. Each time it signs something, Touch ID asks
-  you.
+- The **owner key** is the root of trust. Hoard makes it in the Mac's
+  Secure Enclave, where it stays: it can't be copied off the Mac. macOS asks
+  for your password, Touch ID or Apple Watch each time it signs something,
+  so you see each use. A key in another ssh-agent has that agent's rules.
 - The **client key** is this laptop's own key. `init` makes it and has the
   owner key approve it.
-- The **day key** lets the laptop work all day on one Touch ID prompt. Once
+- The **day key** lets the laptop work all day on one approval. Once
   a day the owner key certifies a fresh day key for 24 hours, and the day
   key signs everything routine after that: the laptop's client certificate
   and the runners' host certificates.
@@ -117,55 +121,37 @@ keys that all lead back to one key you hold:
   each time you [add a runner](add-a-linux-runner.md).
 
 If someone copies the laptop's files, they can reach your runners until the
-day key runs out, at most 24 hours. A new day key needs your finger on the
-Touch ID sensor.
+day key runs out, at most 24 hours. A new day key needs the owner key, which
+can't be copied. [What the prompt protects](#what-the-prompt-protects) says
+what the approval is worth.
 
 ## Steps
 
-1. In Secretive, create a new key for allmyram, and choose the "current
-   biometry" unlock mode. In that mode only your enrolled fingerprints
-   unlock the key; your login password does not. See [Choosing the unlock
-   mode](#choosing-the-unlock-mode) for the trade-off.
+With Hoard:
 
-2. On the laptop, list the keys Secretive offers:
+1. Open Hoard. On a laptop with no `client.json`, its window shows a setup
+   screen, "Set up this laptop", in place of the runs. It says that Hoard
+   keeps allmyram's owner key in this Mac's Secure Enclave, that the key
+   never leaves this Mac, and that macOS asks for your password, Touch ID
+   or Apple Watch each time it signs.
 
-    ```sh
-    SECRETIVE=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
-    SSH_AUTH_SOCK="$SECRETIVE" ssh-add -l
-    ```
+2. Choose **Set Up**. Hoard makes the owner key, or reuses one it already
+   made, and runs `allmyram init` with it. macOS asks you to approve twice:
+   once to approve the client key, once for the first day key. The screen
+   then shows the owner key's and the client key's fingerprints, and what to
+   do next: add a runner. Choose Done.
 
-    Each line shows one key: its size, its fingerprint (`SHA256:...`), its
-    comment and its type. Copy the fingerprint of the key you just made.
-    Listing keys doesn't ask for Touch ID.
+    If `init` fails, the screen shows its error text and a **Try Again**
+    button. The key Hoard made is kept and reused.
 
-    The `SECRETIVE=` line is for zsh and bash, the macOS defaults. In fish,
-    use `set SECRETIVE ~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh`.
-
-3. Run `init` with Secretive's socket and that fingerprint:
-
-    ```sh
-    allmyram init --agent-socket "$SECRETIVE" --owner-key SHA256:...
-    ```
-
-    Touch ID asks twice: once to approve the client key, once for the first
-    day key. Then `init` prints the two fingerprints:
-
-    ```
-    owner key:  SHA256:...
-    client key: SHA256:...
-    ```
-
-    `init` keeps everything in `~/.config/allmyram`, which only you can
-    read, and saves the socket in `client.json`, so later commands don't
-    need `--agent-socket`.
-
-4. Check the result:
+3. Check the result in a terminal, if you've installed the command-line
+   tool:
 
     ```sh
     allmyram info
     ```
 
-    It never asks for Touch ID. On a new laptop it shows something like:
+    It never asks for approval. On a new laptop it shows something like:
 
     ```
     allmyram:     vX.Y.Z (commit 7e5ca91a5a39e97f1409664e4dc96ccd1c5cfe4d, go1.27.4)
@@ -182,27 +168,98 @@ Touch ID sensor.
     client key says `approval valid, not revoked`. Next, [add a Linux
     runner](add-a-linux-runner.md) or [a Mac runner](add-a-mac-runner.md).
 
+`init` keeps everything in `~/.config/allmyram`, which only you can read.
+It saves Hoard's agent socket in `client.json`, so later commands find the
+owner key there.
+
+### From a terminal
+
+On a laptop with Hoard, `allmyram init` with no flags does the same as
+Set Up, with the key Hoard already holds:
+
+```sh
+allmyram init
+```
+
+It uses Hoard's key, which Hoard makes when you choose Set Up, so run Set
+Up first; a laptop with no Hoard key gets an error that says to open Hoard
+and choose Set Up, or to pass `--owner-key` for a key in another agent.
+Hoard starts if it isn't running. `--json` prints the result as one JSON
+object. [`allmyram init`](../reference/cli.md#allmyram-init) has the flags.
+
+## Hoard and the owner key
+
+Hoard keeps the owner key's handle in `~/Library/Application Support/Hoard/`,
+a directory only you can read:
+
+| File | Holds |
+|---|---|
+| `owner-key` | the owner key's handle |
+| `owner-key.new` | a new key, while Hoard replaces the owner key |
+| `agent.sock` | the socket of Hoard's ssh-agent, which serves the owner key to `allmyram` |
+| `agent.lock` | held by the Hoard that listens on the socket |
+
+The handle works only on this Mac's Secure Enclave. There is no backup to
+restore: if `owner-key` is deleted, or restored onto another Mac, the key
+is lost, and [the recovery](look-after-keys-and-machines.md#the-owner-key-is-lost)
+is a new owner key and rejoining every runner and the sink.
+
+Hoard's ssh-agent serves this one key, to `allmyram`, and answers nothing
+else: it can't add, remove or lock keys, and it isn't meant to be your
+`SSH_AUTH_SOCK`. It runs while Hoard does.
+
+A command that needs the owner key, or that asks the agent for it, such as
+`info`, starts Hoard if Hoard holds the key and isn't running. That includes commands run from scripts or over ssh whose day
+key has expired, such as `cancel`, `status`, `attach` and `runs`, so such a
+command can open the Hoard app on the Mac. If Hoard can't be started, for
+instance in an ssh session with nobody logged in at the screen, the command
+fails with `Hoard holds the owner key and isn't running; open Hoard and try
+again`. Hoard is not a login item: after a reboot, the first command that
+needs the owner key starts it.
+
+### What the prompt protects
+
+Each signature of the owner key waits for your password, Touch ID or Apple
+Watch, and a password alone is enough, so working with the lid closed and an
+external keyboard works. The key is made this way by a build-time setting of
+Hoard that is on in this build. A key keeps the policy it was made with for
+life: a later build with the setting off changes nothing for a laptop already
+set up. Settings, under Owner Key, says whether the key in Hoard asks and
+whether a new one would.
+
+The key can't be copied off the Mac whether or not it asks. Any process
+running as you can ask the key for a signature, or load its handle and ask
+the Secure Enclave itself; the prompt means you see and answer each request.
+The dialog reads "Hoard is trying to renew allmyram's day key, good until
+14:02 tomorrow." or names the client key being approved or revoked, or
+whether a sink record changes the sink or stops the runners reporting to
+one; one Hoard doesn't recognize says so. The words in the dialog can be
+trusted only when the request came through Hoard's agent, which is what the
+dialog names: a process that loads the handle itself still needs your
+answer, but it writes its own message, and macOS shows the dialog as that
+process's. An unexpected prompt, or one that doesn't name Hoard, is one to
+cancel.
+
 ## If `init` fails
 
-When a check or a Touch ID prompt fails, `init` has written none of the
-owner, client or day key files, so you can fix the problem and run it
-again.
+When a check or an approval fails, `init` has written none of the owner,
+client or day key files, so you can fix the problem and run it again. In
+Hoard, Try Again does that.
 
-- **`the ssh-agent at ... has no key SHA256:...`** The fingerprint isn't
-  one of the keys at that socket. The message lists the keys it does offer.
-  Check that you copied the whole fingerprint and passed `--agent-socket`.
-  Without `--agent-socket`, `init` asks the agent in `$SSH_AUTH_SOCK`,
-  which is usually the system's agent, not Secretive's.
-- **`the ssh-agent at ... holds no keys`** Secretive has no key yet, or the
-  socket is another agent's.
-- **`no ssh-agent for the owner key`** Pass `--agent-socket`.
-- **`reach the ssh-agent: dial unix ...`** Secretive isn't running, or the
-  socket path is wrong.
-- **`the ssh-agent would not sign`** The Touch ID prompt was cancelled or
-  timed out. Run `init` again.
-- **`owner key type ... is not supported`** The owner key must be
-  `ecdsa-sha2-nistp256` or `ssh-ed25519`. `ssh-add -l` shows the type at
-  the end of each line, as `(ECDSA)` or `(ED25519)`.
+- **`Hoard holds the owner key and isn't running; open Hoard and try
+  again`** Hoard couldn't be started: there is no Hoard on this Mac, or
+  nobody is logged in at the screen. Open Hoard, then run `init` again.
+- **`no single owner key from Hoard: Hoard has none; ...`** Hoard hasn't
+  made a key. Open Hoard and choose Set Up, or pass `--owner-key` for a key
+  in another agent.
+- **`... Hoard is replacing its owner key; finish that in Hoard's Settings
+  first`** A replacement in Hoard's Settings is part-way. Finish it, or
+  Cancel it, there.
+- **`the ssh-agent would not sign`** You cancelled the macOS prompt, or it
+  timed out. Run `init` again, or choose Try Again.
+- **`--agent-socket needs --owner-key to say which key in that agent is the
+  owner key`** Another agent holds several keys; name the owner key with
+  `--owner-key`.
 - **`... owner.pub exists: this laptop already has an owner`** The laptop
   is already set up; `allmyram info` shows with which key. To replace the
   owner key, see [The owner key is
@@ -210,12 +267,32 @@ again.
 - **`... has mode 0755; it holds the laptop's keys, so it must be 0700`**
   Run the `chmod 700` it names, then `init` again.
 
+With another agent, these also apply:
+
+- **`the ssh-agent at ... has no key SHA256:...`** The fingerprint isn't
+  one of the keys at that socket. The message lists the keys it does offer.
+  Check that you copied the whole fingerprint and passed `--agent-socket`.
+  Without `--agent-socket`, `init` asks the agent in `$SSH_AUTH_SOCK`,
+  which is usually the system's agent.
+- **`the ssh-agent at ... holds no keys`** The agent has no key yet, or the
+  socket is another agent's.
+- **`no ssh-agent for the owner key`** Pass `--agent-socket`.
+- **`reach the ssh-agent: dial unix ...`** The agent isn't running, or the
+  socket path is wrong.
+- **`owner key type ... is not supported`** The owner key must be
+  `ecdsa-sha2-nistp256` or `ssh-ed25519`. `ssh-add -l` shows the type at
+  the end of each line, as `(ECDSA)` or `(ED25519)`.
+
 ## Day to day
 
 The day key renews itself. A command you run at a terminal renews it once
-it has under 8 hours left, with one Touch ID prompt. A command with no
-terminal, such as one an agent runs, waits until the day key has expired,
-then prompts. If you're about to leave agents running overnight, renew it
+it has under 8 hours left, so the gap between renewals can be as short as 16
+hours. With Hoard's key macOS shows its dialog, about once a day: "Hoard is
+trying to renew allmyram's day key, good until 14:02 tomorrow." Your
+password, Touch ID or Apple Watch answers it, so it works with the lid
+closed. A command with no terminal, such as one an agent runs, waits until
+the day key has expired, then asks (and starts Hoard if it isn't running,
+as [above](#hoard-and-the-owner-key) says). If you're about to leave agents running overnight, renew it
 first, so it lasts the night:
 
 ```sh
@@ -274,26 +351,64 @@ If you installed the [agent skill](#install-the-agent-skill), run
 Settings when it offers it: the skill is a copy, so when the new release's
 skill differs, the old one stays until you do.
 
-## Choosing the unlock mode
-
-Secretive offers two unlock modes that ask for you on every use:
-
-- **Current biometry** (recommended). Only the fingerprints enrolled now
-  unlock the key, so someone who knows your password still can't make a
-  day key. If you add or remove a fingerprint in System Settings, the key
-  stops working for good, and you [set up a new owner
-  key](look-after-keys-and-machines.md#the-owner-key-is-lost) and rejoin
-  each runner. A Mac with its lid closed and no Touch ID keyboard can't
-  make a day key either.
-- **Presence required.** Touch ID or your login password unlocks the key.
-  It survives fingerprint changes, but anyone who has the laptop and knows
-  your password can use the owner key too.
-
 ## Using another ssh-agent
 
 allmyram uses the owner key only through an ssh-agent, so any agent works
-if it holds an `ecdsa-sha2-nistp256` or `ssh-ed25519` key. Pass the agent's
-socket with `--agent-socket`, or leave it out to use `$SSH_AUTH_SOCK`
-whenever a command runs. Pick an agent that asks you before every
-signature: the 24-hour limit on a copied laptop holds only if a new day key
-needs you.
+if it holds an `ecdsa-sha2-nistp256` or `ssh-ed25519` key. A laptop without
+Hoard, such as one set up from the release tarball alone, brings its own
+agent and passes `--owner-key`; nothing changes for it. Hoard's key is not
+used then.
+
+1. Make a key in the agent, one that asks you before every signature: the
+   24-hour limit on a copied laptop holds only if a new day key needs you.
+   In Secretive, for example, choose the "current biometry" unlock mode
+   (only your enrolled fingerprints unlock the key, so if you add or remove
+   one in System Settings the key stops working for good; the owner key is
+   then [lost](look-after-keys-and-machines.md#the-owner-key-is-lost)) or
+   "presence required" (Touch ID or your login password unlocks it).
+
+2. List the keys the agent offers, and copy the fingerprint of the one you
+   made. For Secretive:
+
+    ```sh
+    SECRETIVE=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
+    SSH_AUTH_SOCK="$SECRETIVE" ssh-add -l
+    ```
+
+    Each line shows one key: its size, its fingerprint (`SHA256:...`), its
+    comment and its type. Listing keys doesn't ask for approval. The
+    `SECRETIVE=` line is for zsh and bash, the macOS defaults. In fish, use
+    `set SECRETIVE ~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh`.
+
+3. Run `init` with the agent's socket and that fingerprint. Leave out
+   `--agent-socket` to use `$SSH_AUTH_SOCK`, read each time a command runs.
+
+    ```sh
+    allmyram init --agent-socket "$SECRETIVE" --owner-key SHA256:...
+    ```
+
+    The agent asks you to approve twice: once for the client key, once for
+    the first day key. `init` prints the two fingerprints:
+
+    ```
+    owner key:  SHA256:...
+    client key: SHA256:...
+    ```
+
+    It saves the socket in `client.json`, so later commands don't need
+    `--agent-socket`. Check the result with `allmyram info`, as above.
+
+### A laptop already set up with another agent
+
+It keeps working untouched. Hoard's Settings has an Owner Key section that
+says where the key is: in another ssh-agent, at its socket. To move to
+Hoard's key, choose **Move to Hoard…**. It names the runners and sinks that
+will be dropped and asks you to confirm; Hoard then makes a key and runs
+`allmyram init --new-owner`. Every runner and the sink must rejoin afterwards,
+as after any `--new-owner`: Hoard lists the steps. A Secure Enclave key is
+made in the enclave, so the old key can't be moved in and the runners can't
+be kept.
+
+A second client config (`--config`) that shares Hoard's key is not updated
+when Hoard replaces the key, and can no longer renew: it needs its own
+`allmyram --config PATH init --new-owner`.

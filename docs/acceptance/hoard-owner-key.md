@@ -1,0 +1,198 @@
+# Owner key in Hoard acceptance: setting the laptop up from Hoard alone
+
+**Status: not yet run.** Everything below is the plan for the first trial
+of the owner key in Hoard. Nothing on this page has happened yet; the
+Result lines are empty until it has. The tests (Go, and the app's Swift
+tests with software keys) have checked the agent's protocol, the CLI's
+choices and the Owner Key model, but not the Secure Enclave key under a
+signed build, nor macOS's own dialog, which is why this page exists. The
+design is [the owner key in Hoard
+design](../superpowers/specs/2026-12-21-hoard-owner-key-design.md); the
+steps a user follows are in [How to set up the
+laptop](../how-to/set-up-the-laptop.md).
+
+Run it on the Mac mini, never on the laptop that holds the real owner key
+or the laptop's own runner. The laptop is moved to Hoard's key only when its
+owner says so.
+
+| | |
+|---|---|
+| Build under test | |
+| Hoard (version, signed or not) | |
+| Mac and macOS version | |
+| Date | |
+
+The checks are in order: each leaves the Mac set up for the next. Check 2
+needs a Mac with no `client.json`: move
+`~/.config/allmyram` aside (`mv ~/.config/allmyram ~/.config/allmyram.before`)
+and, to start Hoard clean, `~/Library/Application Support/Hoard` too.
+
+Hoard's socket, in the commands below:
+
+```sh
+HOARD="$HOME/Library/Application Support/Hoard/agent.sock"
+```
+
+(In fish: `set HOARD "$HOME/Library/Application Support/Hoard/agent.sock"`.)
+
+## 1. A laptop set up with Secretive still works untouched
+
+Run this first, on a Mac set up before this build with a Secretive key (the
+mini, after an `allmyram init --agent-socket ... --owner-key ...`), with
+this build of Hoard installed over it and the old `client.json` in place.
+
+1. `allmyram info`. Expect `agent: offers the owner key` and the same owner
+   key as before; nothing was changed by installing Hoard.
+2. `allmyram renew-day-key`. Expect Secretive's prompt, not macOS's dialog
+   from Hoard, and a new day key end on the command line.
+3. Open Hoard and then Settings. Expect the Owner Key section to say `The
+   owner key is in another ssh-agent` with `Its socket is` Secretive's
+   socket, and a **Move to Hoard…** button. The window shows the runs, not
+   the setup screen. Do not choose Move to Hoard… yet.
+4. Quit Hoard if it is running, then `allmyram renew-day-key` again.
+   Expect it to work as in step 2 and Hoard not to start.
+
+Result:
+
+Then, if this Mac is to continue to the other checks, choose **Move to
+Hoard…**: expect the question to name every joined runner and sink and
+ask for confirmation; confirm; expect two macOS prompts, then the rejoin
+steps. Or leave the Mac as it is and run the other checks on another one.
+
+Result:
+
+## 2. A new laptop set up from Hoard alone
+
+On a Mac with no `client.json` and no Hoard directory (see above), with
+Hoard in Applications and no other tool installed or running.
+
+1. Open Hoard. Expect the window to show `Set up this laptop`, with a
+   paragraph that says the key never leaves this Mac and that macOS asks for
+   your password, Touch ID or Apple Watch each time it signs, a **Set Up**
+   button, and `Already keep an owner key in an ssh-agent?` with `Run
+   `allmyram init --owner-key …` in a terminal instead.`
+2. Choose **Set Up** and cancel the first macOS prompt. Expect the screen to
+   show that setup did not finish, with the error text, and a **Try Again**
+   button.
+3. Choose **Try Again** and answer both prompts with the account password.
+   Expect the screen to show `This laptop is set up`, the owner key's and
+   the client key's fingerprints, and `Next, add a runner`.
+4. `ls -ld "$HOME/Library/Application Support/Hoard"` and `ls -l` inside it.
+   Expect the directory `drwx------` and `owner-key` `-rw-------`, with
+   `agent.sock` and `agent.lock`; no `owner-key.new`.
+5. `allmyram info`. Expect `agent: offers the owner key`, `client key:
+   SHA256:... (approval valid, not revoked)`, a day key with about 24 hours
+   left, and the owner key the same as the screen showed.
+6. `grep owner_agent_socket ~/.config/allmyram/client.json`. Expect Hoard's
+   socket.
+
+Result:
+
+## 3. `ssh-add -l` against Hoard's socket
+
+```sh
+SSH_AUTH_SOCK="$HOARD" ssh-add -l
+```
+
+Expect exactly one line: 256 bits, the owner key's fingerprint as `allmyram
+info` shows it, and `(ECDSA)`. No prompt appears: listing does not sign.
+
+Then `SSH_AUTH_SOCK="$HOARD" ssh-add -D`. Expect it to fail, and `ssh-add -l`
+to list the key still: the agent adds, removes and locks nothing.
+
+Result:
+
+## 4. A renewal answered by password, with the lid closed
+
+Set up so the Mac stays awake with the lid closed: an external display or
+keyboard and power attached, and an ssh session or the external keyboard to
+run the command.
+
+1. `allmyram renew-day-key`, run from a terminal on the external display or
+   over ssh from another machine, with Hoard running and its owner logged in.
+2. Expect macOS's dialog to read `Hoard is trying to renew allmyram's day
+   key, good until HH:MM tomorrow.`, with the time 24 hours on, and a
+   password field and a Cancel button. Type the account password on the
+   external keyboard; the closed lid has no Touch ID sensor to use.
+3. Expect the command to print the new day key's end, and `allmyram info`
+   to show a day key with about 24 hours left.
+
+Result:
+
+## 5. A cancelled prompt
+
+1. `allmyram renew-day-key`, and choose Cancel on the dialog.
+2. Expect the command to fail with an error, such as `the ssh-agent would
+   not sign`, and exit non-zero.
+3. `allmyram info`. Expect the day key to be the one from before, and
+   everything else unchanged.
+4. Run `allmyram renew-day-key` again and answer. Expect it to work.
+
+Result:
+
+## 6. Hoard quit, then a command starts it
+
+1. Quit Hoard from its menu. `SSH_AUTH_SOCK="$HOARD" ssh-add -l` now fails
+   to connect.
+2. `allmyram renew-day-key`. Expect Hoard to start (its menu bar item
+   appears), then the dialog of check 4, and the command to finish as
+   there.
+3. Quit Hoard again, and `allmyram info`. Expect `info` to start Hoard too,
+   since it asks the agent whether it holds the owner key, and to print
+   `agent: offers the owner key`. Quit Hoard once more.
+4. With nobody logged in at the screen (log out at the Mac, then ssh in
+   from another machine), `allmyram renew-day-key`. Expect it to fail with
+   `Hoard holds the owner key and isn't running; open Hoard and try
+   again`, and no Hoard window.
+
+Result:
+
+## 7. Make a New Owner Key with a runner joined, then rejoin it
+
+With a runner joined to this laptop (`allmyram info` lists it), and the sink
+if there is one.
+
+1. Hoard's Settings, Owner Key. Expect `The owner key is in Hoard`, the
+   fingerprint, a line saying macOS asks you to approve each signature, a
+   line that a new owner key would ask too, and **Make a New Owner Key…**.
+2. Choose it. Expect a question that names the owner key and says `This
+   laptop will drop the runner NAME` (and the sink, if any) `; rejoin each
+   one afterwards.` Choose Cancel on the question, and `allmyram info`.
+   Expect nothing changed and `ls` of the Hoard directory with no
+   `owner-key.new`.
+3. Choose it again and confirm. Answer both macOS prompts. Expect `Hoard
+   holds the new owner key`, the new fingerprints, and one rejoin step for
+   the runner (and the sink): run `allmyram invite` here, paste the
+   invite into `allmyram-warden install --name NAME --join` on the runner.
+4. `allmyram info`. Expect the new owner key, no runners, and
+   `agent: offers the owner key`. `ls` shows `owner-key` and no
+   `owner-key.new`. `allmyram status --runner NAME` (or `run`) fails: the
+   runner still trusts the old key.
+5. Rejoin the runner as the step says. Expect `NAME joined`, and `allmyram
+   run --runner NAME ...` to work. Add the sink again, if there was one.
+
+Result:
+
+## 8. `owner-key` deleted, then recovery
+
+1. Quit Hoard, then `rm "$HOME/Library/Application Support/Hoard/owner-key"`,
+   and open Hoard.
+2. Expect Settings to show `The owner key is lost` with `Hoard has no key
+   for SHA256:....` and **Make a New Owner Key…**; the window still shows
+   the runs, not the setup screen.
+3. `allmyram info`. Expect `agent: Hoard does not offer the owner key: it
+   is lost (make a new one in Hoard's Settings)`.
+4. `allmyram renew-day-key`. Expect it to fail with the owner key missing
+   from the agent, and `If it is lost, make a new owner key in Hoard's
+   Settings, then rejoin each runner`.
+5. Make a New Owner Key as in check 7, step 3, and rejoin as step 5. Expect
+   `allmyram info` to say `agent: offers the owner key`.
+
+Result:
+
+## Not covered
+
+The wording of the dialog for an approval, a revocation and a sink record
+is tested from the data to be signed, without the enclave; this page checks
+only the day key's. A second client config (`--config`) that shares Hoard's
+key and then needs `init --new-owner` after a replacement is not run here.

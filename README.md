@@ -8,7 +8,7 @@ Runners are Debian 13 hosts and Apple-silicon Macs. A Linux runner keeps job dat
 
 You need:
 
-- An Apple-silicon Mac with Touch ID, as the laptop you run jobs from.
+- An Apple-silicon Mac, as the laptop you run jobs from.
 - A machine to be a runner: a Debian 13 or Bazzite host (amd64) where you
   have `sudo`, or an Apple-silicon Mac, which can be the laptop itself.
 

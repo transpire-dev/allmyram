@@ -21,13 +21,14 @@ shows the client key as `REVOKED`.
 allmyram rotate-client-key
 ```
 
-Touch ID asks twice, or three times if the day key needs renewing too. It
+The owner key asks you to approve twice, or three times if the day key
+needs renewing too. It
 prints `replaced the client key and revoked the old one`, lists the runners
 it reached after `reached: `, and names on stderr any it couldn't reach.
 The new key works at once on every runner.
 
 For any other client key, revoke it everywhere. `KEY` is a `.pub` file or a
-quoted authorized-key line. A new revocation asks for Touch ID once, and
+quoted authorized-key line. A new revocation asks for your approval once, and
 once more if the day key needs renewing. It prints `revoked SHA256:...` and reports the runners
 as `rotate-client-key` does.
 
@@ -42,40 +43,66 @@ run `revoke` again to retry them now.
 
 First check that it is. Run `allmyram info` and read the `agent:` line:
 
-- `cannot be reached` means the agent isn't running, or `client.json` names
-  the wrong socket. Start Secretive and check again.
+- `Hoard isn't running` means Hoard holds the owner key and couldn't be
+  started, as in an ssh session with nobody logged in at the screen. Open
+  Hoard and check again. If it says `Hoard isn't running, and starting it
+  failed:` the cause follows.
+- `Hoard does not offer the owner key: it is lost` means Hoard is running
+  and has no key for the one this laptop trusts. Hoard's Settings shows the
+  Owner Key section as lost. The key works only on the Mac that made it, so
+  a restore onto another Mac, Migration Assistant, or deleting
+  `~/Library/Application Support/Hoard/owner-key` loses it, and nothing can
+  bring it back.
+- `cannot be reached` means a key in another ssh-agent: the agent isn't
+  running, or `client.json` names the wrong socket. Start the agent and
+  check again.
 - `does not offer the owner key` means the agent at the socket in
   `client.json` (`owner_agent_socket`, or `$SSH_AUTH_SOCK` when that is
-  unset) doesn't hold it. List that agent's
-  keys with `SSH_AUTH_SOCK=SOCKET ssh-add -l`. If the socket is not
-  Secretive's, set `owner_agent_socket` to Secretive's and run `info`
-  again. If it is Secretive's and the owner key isn't listed, the key is
-  gone.
+  unset) doesn't hold it. List that agent's keys with
+  `SSH_AUTH_SOCK=SOCKET ssh-add -l`. If the socket is not the agent that
+  holds the key, set `owner_agent_socket` to the right one and run `info`
+  again. If it is, and the owner key isn't listed, the key is gone.
 
-Adding or removing a fingerprint in System Settings makes a key in the
-"current biometry" mode unusable for good. If you did that, and every
-command that needs Touch ID now fails with `the ssh-agent would not sign`,
-treat the key as lost too.
+A key whose agent has an unlock mode that a change on this Mac ends for good
+(Secretive's "current biometry" mode after you add or remove a fingerprint
+in System Settings) is lost too: if every command that needs it now fails
+with `the ssh-agent would not sign`, treat it as lost.
 
-To start again with a new owner key:
+To start again with a new owner key, in Hoard:
 
-1. Make a new key and copy its fingerprint, as in steps 1 and 2 of [How to
-   set up the laptop](set-up-the-laptop.md#steps).
-2. Replace the owner key. Pass `--agent-socket` again, since `init`
-   rewrites `client.json` and forgets the socket you gave before.
+1. Open Hoard's Settings. In the Owner Key section choose **Make a New Owner
+   Key…**. It is there whatever state the key is in, since a working key has
+   to be replaced to change whether it asks.
+2. Hoard names the runners and sinks that will be dropped. Confirm. It makes
+   a key and runs `allmyram init --new-owner`. The new key asks you to
+   approve twice during this. If `init` fails, the sheet offers Try Again
+   and Cancel; Cancel is offered only while the laptop still trusts the old
+   key. Once `init` has written the new key, the way out is Try Again.
+3. Rejoin what Hoard lists. Each runner needs `allmyram invite` on the
+   laptop and the invite pasted into `sudo allmyram-warden install --name
+   NAME --join` on a [Linux](add-a-linux-runner.md#rejoin-a-runner) runner
+   or `allmyram install --name NAME --join` on a
+   [Mac](add-a-mac-runner.md#rejoin-a-mac-runner) runner, and [add the
+   sink](collect-telemetry-with-a-sink.md) again. A join under a new owner
+   key drops the revocations, the sink record and the telemetry kept under
+   the old one.
 
-    ```sh
-    allmyram init --new-owner --agent-socket "$SECRETIVE" --owner-key SHA256:...
-    ```
+A second client config (`--config`) set up from Hoard's key is not updated
+when Hoard replaces it, and can no longer renew: run `allmyram --config PATH
+init --new-owner` for it.
 
-    Touch ID asks twice. Every runner and the sink are dropped, and `init`
-    lists the ones you need to rejoin.
+With a key in another agent, or with no Hoard, make the new key in that
+agent and copy its fingerprint, as in [Using another
+ssh-agent](set-up-the-laptop.md#using-another-ssh-agent), then replace the
+owner key. Pass `--agent-socket` again, since `init` rewrites `client.json`
+and forgets the socket you gave before:
 
-3. Rejoin each [Linux](add-a-linux-runner.md#rejoin-a-runner) and
-   [Mac](add-a-mac-runner.md#rejoin-a-mac-runner) runner with `--join`,
-   and [add the sink](collect-telemetry-with-a-sink.md) again. A join under
-   a new owner key drops the revocations, the sink record and the telemetry
-   kept under the old one.
+```sh
+allmyram init --new-owner --agent-socket "$SECRETIVE" --owner-key SHA256:...
+```
+
+The agent asks you to approve twice. Every runner and the sink are dropped,
+and `init` lists the ones you need to rejoin, which you do as in step 3.
 
 ## You no longer want a runner
 

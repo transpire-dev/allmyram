@@ -13,13 +13,12 @@ for Terminal.
 
 You need an Apple-silicon Mac with macOS 15 or later.
 
-Hoard only watches: it shows runs and runners, and can cancel a run, but
-setting up the laptop and adding runners is done with the `allmyram`
-command. So Hoard has nothing to show until the laptop is
-[set up](set-up-the-laptop.md) with `allmyram init`; then it shows the
-laptop's keys, and runners and runs as you add runners and send jobs. You
-can install Hoard first and use its command-line tool for `allmyram init`
-and the rest of the set-up.
+Hoard shows runs and runners, and can cancel a run. It also sets the laptop
+up: it makes allmyram's owner key in the Mac's Secure Enclave and serves it
+to the `allmyram` command, so the laptop needs no other tool. Until the
+laptop is [set up](set-up-the-laptop.md), Hoard's window shows a setup screen
+with a Set Up button in place of the runs. Adding runners is done with the
+`allmyram` command, which Hoard can install for Terminal.
 
 ## Install
 
@@ -118,6 +117,33 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 `~/Library/Application Support/allmyram/bin`, and a Mac sink under
 `~/Library/Application Support/allmyram-sink/bin`; neither is affected.
 
+## The owner key
+
+Settings' Owner Key section says where the laptop's owner key is: in Hoard,
+in another ssh-agent, or lost. [Set up the laptop](set-up-the-laptop.md)
+covers first setup and what the key's prompt protects. For a key in Hoard
+the section says whether macOS asks you to approve each signature and
+whether a new key would. It offers:
+
+- **Make a New Owner Key…**, whatever state the key is in. A working key
+  has to be replaced to change whether it asks. Hoard names the runners and
+  sinks that will be dropped, asks you to confirm, makes a key, runs
+  `allmyram init --new-owner` and lists how to rejoin each runner and the
+  sink. [The owner key is
+  lost](look-after-keys-and-machines.md#the-owner-key-is-lost) has the
+  steps.
+- **Move to Hoard…**, for a key in another ssh-agent such as Secretive's.
+  It does the same, so each runner and the sink must rejoin.
+
+Hoard's files are in `~/Library/Application Support/Hoard/`: `owner-key`,
+the key's handle, which works only on this Mac, `owner-key.new`, `agent.sock`
+and `agent.lock`. Deleting `owner-key` loses the key, and there is no backup
+to restore.
+
+A command that needs the owner key starts Hoard when Hoard holds the key and
+isn't running, so an `allmyram` command in a script or over ssh can open the
+app on the Mac.
+
 ## Install the agent skill
 
 Hoard releases after v0.1.4 have this section; with an older one, link the
@@ -167,7 +193,12 @@ Agent Skill replaces it.
 
 This leaves the laptop's set-up in `~/.config/allmyram`, which belongs to
 the `allmyram` command, not to Hoard: its config, day key and certificates.
-Your runners are untouched too.
+Your runners are untouched too. It also leaves
+`~/Library/Application Support/Hoard/`, which holds the owner key if Hoard
+made it. Deleting that directory loses the key. A laptop whose owner key
+is in Hoard cannot renew its day key once Hoard is gone; to keep using it
+without Hoard, set it up again with an ssh-agent's key, which means
+`allmyram init --new-owner` and rejoining every runner and the sink.
 
 ## Report a problem
 

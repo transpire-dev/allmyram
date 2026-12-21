@@ -35,13 +35,13 @@ or [Mac](how-to/add-a-mac-runner.md) runner, and [run a job](how-to/run-a-job.md
 On the Mac, [Hoard](how-to/install-hoard.md) is the app that shows your
 runners and runs, and the easiest way to install the `allmyram` command.
 
-The laptop is an Apple-silicon Mac with Touch ID. Runners are Debian 13 or
+The laptop is an Apple-silicon Mac. Runners are Debian 13 or
 Bazzite hosts (amd64) and Apple-silicon Macs.
 
 ## How-to guides
 
-- [How to set up the laptop](how-to/set-up-the-laptop.md): the owner key
-  and `allmyram init`.
+- [How to set up the laptop](how-to/set-up-the-laptop.md): the owner key,
+  which Hoard makes in the Mac's Secure Enclave, and `allmyram init`.
 - [How to install Hoard](how-to/install-hoard.md): the Mac app, and the
   `allmyram` command from its Settings.
 - [How to add a Linux runner](how-to/add-a-linux-runner.md): install,

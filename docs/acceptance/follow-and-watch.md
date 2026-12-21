@@ -312,7 +312,7 @@ reconnection: the first connection and every later one are the same loop
 
 | Event | Time |
 |---|---|
-| `disconnected`, "the day key is in use by another allmyram process, which may be waiting for Touch ID", with `sink.day_key_busy` true | 04:35:40.433 |
+| `disconnected`, "the day key is in use by another allmyram process, which may be waiting for Touch ID" (the text of that build; it now ends "waiting for you to approve a signature"), with `sink.day_key_busy` true | 04:35:40.433 |
 | the owner answers the prompt | between the two |
 | `connected` and a `snapshot` | 04:35:53.497 |
 

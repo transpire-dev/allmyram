@@ -101,9 +101,9 @@ A run from another machine is listed only while it is `running` or
 | `name` | the sink's name in `client.json`, read from the laptop's own files, so it is there with `--no-sink` too; left out when the laptop has no sink or those files cannot name it |
 | `asked` | whether the laptop set out to ask the sink: `false` with `--no-sink` or when the laptop has no sink. It is `true` when the day key was busy, though the query then stopped before it reached the sink |
 | `answered` | whether every query answered |
-| `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for Touch ID; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
+| `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for you to approve a signature; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
 | `too_old` | `true` when the sink is too old for what the laptop asked of it: the `query` command behind `runs` and `hoard`, or `watch`'s `follow`. `asked` is then `true`, `answered` `false`, and `error` says so. Left out otherwise |
-| `error` | why the sink's part is missing, in words, whether the query stopped before it reached the sink or the sink did not answer. Read it as words for a person; test `day_key_busy` to tell a busy day key, and `too_old` to tell a sink too old. Those an owner will meet: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), `the day key is in use by another allmyram process, which may be waiting for Touch ID` (with `day_key_busy` true), or `the sink did not answer within 10s`, each perhaps ending with how many runs were not asked about when an earlier batch was answered; or a fault in the laptop's own files, such as a missing `owner.pub` beside `client.json`. Present only when `asked` is true and `answered` false |
+| `error` | why the sink's part is missing, in words, whether the query stopped before it reached the sink or the sink did not answer. Read it as words for a person; test `day_key_busy` to tell a busy day key, and `too_old` to tell a sink too old. Those an owner will meet: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), `the day key is in use by another allmyram process, which may be waiting for you to approve a signature` (with `day_key_busy` true), or `the sink did not answer within 10s`, each perhaps ending with how many runs were not asked about when an earlier batch was answered; or a fault in the laptop's own files, such as a missing `owner.pub` beside `client.json`. Present only when `asked` is true and `answered` false |
 | `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config. Present only when `asked` is false |
 
 A reader warns only when `asked` is true and `answered` false.
@@ -145,8 +145,8 @@ Show `text` as words and draw by `level`; never parse `text`. Test
 `verdict`, `level` and the fields themselves.
 A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
 the day. Neither are the laptop's day key and client certificate, which last
-a day. A new day key takes the owner key's signature (Touch ID, set up as
-recommended in Secretive), from `allmyram renew-day-key` or a command such
+a day. A new day key takes the owner key's signature (with Hoard's key, a
+macOS prompt for your password, Touch ID or Apple Watch), from `allmyram renew-day-key` or a command such
 as `run`; `hoard`, `watch` and `serve` never get one, though they re-sign
 the client certificate from a day key that is still valid. A
 query stopped by an expired day key shows as the sink not answering, in
