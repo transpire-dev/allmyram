@@ -156,10 +156,9 @@ replace the key:
   over macOS's limit of 103 bytes, which the reason also names.
 - `This copy of Hoard can't hold the owner key`, with `Only Hoard.app keeps
   the owner key, so it can't set up this laptop or replace the key`, for a
-  Hoard with no agent of its own, such as a `just app` developer build,
-  which has no `allmyram` inside it. A release copy run from macOS's
-  temporary location (opened from Downloads) shows it too: move Hoard to
-  Applications and open it from there, as in [Install](#install).
+  Hoard with no agent of its own. A copy run from macOS's temporary
+  location (opened from Downloads) shows it: move Hoard to Applications
+  and open it from there, as in [Install](#install).
 
 It offers:
 
@@ -251,7 +250,8 @@ can be selected and copied.
 
 ## Developing Hoard
 
-`just app` builds the app for yourself, and `just app-test` runs its unit
+`just app` builds the app for yourself, with this checkout's `allmyram`
+inside it, and `just app-test` runs its unit
 tests. `just app-e2e` drives the app with XCUITest, which takes over the
 whole screen, so it runs the tests in a disposable allmyram macOS guest:
 see [Run Hoard UI tests in the VM](add-a-mac-runner.md#run-hoard-ui-tests-in-the-vm).

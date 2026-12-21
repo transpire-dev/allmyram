@@ -17,9 +17,7 @@ owner says so; check 9 decides whether it can be.
 
 Every check but 3 needs someone at the Mac's screen, to answer macOS's
 dialog or to look at Hoard. Check 6's step 4 and check 9 also need an ssh
-session from another machine (Remote Login on), and the optional second half
-of check 14 needs this repository checked out on the Mac, to build Hoard
-with `just app`.
+session from another machine (Remote Login on).
 
 | | |
 |---|---|
@@ -457,17 +455,6 @@ shasum "$HOME/Library/Application Support/Hoard"/owner-key*
 4. Quit the second copy, then open Hoard again once, so a normal open starts
    a new process. Expect `SSH_AUTH_SOCK="$HOARD" ssh-add -l` to list the
    original owner key again.
-
-Result:
-
-Optional, for a different case: a developer copy built with `just app` has
-no `allmyram` inside it, so it starts no agent and never contends for the
-lock. With /Applications/Hoard.app running, `open build/Hoard.app` and its
-Settings. Expect the Owner Key section to show `Could not read this
-laptop's setup` with `Hoard has no allmyram inside it`, and `This copy of
-Hoard can't hold the owner key` with `Only Hoard.app keeps the owner key,
-so it can't set up this laptop or replace the key`; no **Make a New Owner
-Key…** button. Quit the copy and expect the directory as noted.
 
 Result:
 

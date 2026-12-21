@@ -313,7 +313,7 @@ app-test *ARGS:
 # bundle identifier is org.allmyram.hoard.dev: macOS keeps the notification answer under it. app/macos/bundle.sh writes
 # the bundle; the release workflow uses it with the release identifier.
 [group('app')]
-[doc("Build the Mac app into build/Hoard.app, signed ad hoc. Use to run the app: open build/Hoard.app.")]
+[doc("Build the Mac app into build/Hoard.app, with this checkout's allmyram inside it, signed ad hoc. Use to run the app: open build/Hoard.app.")]
 app:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -333,6 +333,11 @@ app:
     [[ -x $bin ]] || { echo "app: no binary at $bin" >&2; exit 1; }
     app=build/Hoard.app
     app/macos/bundle.sh --binary "$bin" --id org.allmyram.hoard.dev --version 0.0.0 --out "$app"
+    # Hoard sets the laptop up, and serves the owner key, only with the
+    # allmyram inside it, where a release has one too. Go's linker signs it
+    # ad hoc, which the app's signature below needs of code inside it.
+    mkdir -p "$app/Contents/Helpers"
+    go build -trimpath -o "$app/Contents/Helpers/allmyram" ./cmd/allmyram
     codesign --force --sign - "$app"
     codesign --verify --strict "$app"
     echo "app: built $app, signed ad hoc"
