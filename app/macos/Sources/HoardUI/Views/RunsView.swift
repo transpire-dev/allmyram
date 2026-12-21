@@ -10,17 +10,23 @@ public struct RunsView: View {
     let warnings: [String]
     /// Why the picture is not live; nil while it is.
     let notice: NoticeLine?
+    /// Renew Day Key beside the notice, when the notice is the ended day key.
+    let renewal: DayKeyRenewal.Status?
+    let renewDayKey: () -> Void
     let live: Bool
     let fixedClock: ViewClock?
     @Binding var inspectorShown: Bool
 
     /// `clock` nil draws for the moment, again as `ClockTicks` says;
     /// previews give a fixed one.
-    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?,
-                inspectorShown: Binding<Bool>) {
+    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?,
+                renewal: DayKeyRenewal.Status? = nil, renewDayKey: @escaping () -> Void = {},
+                live: Bool, clock: ViewClock?, inspectorShown: Binding<Bool>) {
         self.runs = runs
         self.warnings = warnings
         self.notice = notice
+        self.renewal = renewal
+        self.renewDayKey = renewDayKey
         self.live = live
         self.fixedClock = clock
         self._inspectorShown = inspectorShown
@@ -47,7 +53,22 @@ public struct RunsView: View {
             VStack(spacing: 0) {
                 RunFilters(runs: runs)
                 if let notice {
-                    NoticeRow(notice)
+                    HStack(alignment: .firstTextBaseline) {
+                        NoticeRow(notice)
+                        Spacer(minLength: 16)
+                        if let renewal {
+                            Button("Renew Day Key", action: renewDayKey)
+                                .controlSize(.small)
+                                .disabled(!renewal.canRenew)
+                                .accessibilityIdentifier("renewDayKeyRuns")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+                ForEach(renewal?.lines ?? []) { line in
+                    NoticeRow(line)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 8)

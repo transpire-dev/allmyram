@@ -163,6 +163,9 @@ public struct SinkStatus: Codable, Hashable, Sendable {
     public var asked: Bool
     public var answered: Bool
     public var dayKeyBusy: Bool
+    /// The laptop's day key, or the client certificate it signed, has
+    /// ended, so the sink could not be asked; a new day key mends it.
+    @DefaultFalse public var dayKeyEnded: Bool
     @DefaultFalse public var tooOld: Bool
     /// Why the sink's part is missing, for a person to read.
     public var error: String?

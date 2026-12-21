@@ -138,8 +138,9 @@ public final class RunsModel {
 
     /// Said under the filters when the list may be missing something: the
     /// ledger or the sink could not be read whole, or the list could not be
-    /// read at all.
-    public func warnings(runsError: String?) -> [String] {
+    /// read at all. `dayKeyEndedSaid`: the tab already says the day key has
+    /// ended, so a sink not asked for that reason is not said again.
+    public func warnings(runsError: String?, dayKeyEndedSaid: Bool = false) -> [String] {
         var w: [String] = []
         if let e = runsError { w.append("The run list could not be read: \(e)") }
         if let l = store.ledger {
@@ -151,7 +152,7 @@ public final class RunsModel {
                 w.append("Ledger files not read to the end: \(l.unreadFiles.joined(separator: ", ")).")
             }
         }
-        if let s = store.runsSink, s.shouldWarn {
+        if let s = store.runsSink, s.shouldWarn, !(dayKeyEndedSaid && s.dayKeyEnded) {
             w.append("Without the sink's figures: \(s.error ?? "the sink did not answer").")
         }
         return w

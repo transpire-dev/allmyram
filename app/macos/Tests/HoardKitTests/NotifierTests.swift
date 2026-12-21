@@ -123,6 +123,21 @@ import Testing
         #expect(s.verdict == .ok)
     }
 
+    /// serve's words for an ended day key send the owner to a terminal; the
+    /// notice says it in Hoard's, by `day_key_ended`, and keeps the rest.
+    @Test func tellsOfAnEndedDayKeyInHoardsOwnWords() throws {
+        var s = NotifierState()
+        _ = Notifier.notice(forHealth: try health("ok", []), state: &s)
+        let cli = "the sink did not answer: the day key has expired; run an allmyram command at a terminal to renew it (or run `allmyram renew-day-key`)"
+        let ended = try Fixture.decode(Health.self, Fixture.health(verdict: "attention", problems: ["bravo's certificate expires in 3 days", cli])
+            .replacingOccurrences(of: #""answered":true,"day_key_busy":false"#,
+                                  with: #""answered":false,"day_key_busy":false,"day_key_ended":true,"error":"the day key has expired""#))
+        #expect(Notifier.notice(forHealth: ended, state: &s)
+                == .verdictChanged(.attention, problems: attentions("bravo's certificate expires in 3 days",
+                                                                     Notifier.dayKeyEndedProblem)))
+        #expect(!Notifier.dayKeyEndedProblem.contains("terminal") && !Notifier.dayKeyEndedProblem.contains("`"))
+    }
+
     @Test func saysNothingOfTheFirstVerdictItSees() throws {
         // The menu shows the state at start; only a change is told of.
         var s = NotifierState()

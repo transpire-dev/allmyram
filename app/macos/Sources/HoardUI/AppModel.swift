@@ -36,6 +36,8 @@ public final class AppModel {
     public let agentSkill: AgentSkillModel
     /// The owner key: the setup screen and Settings' Owner Key section.
     public let ownerKey: OwnerKeyModel
+    /// Renew Day Key, in the Hoard tab, the menu and the Runs tab.
+    public let dayKeyRenewal: DayKeyRenewal
     /// Which tab the window shows.
     public var tab: WindowTab = .runs
     /// Whether the Runs tab's detail inspector is shown.
@@ -49,10 +51,13 @@ public final class AppModel {
     /// `actions`, when given, stands in for the client of the running
     /// `serve`, as for previews and tests. With no `commandLineTool` or
     /// `agentSkill` that section is not shown; with no `ownerKey` the owner
-    /// key can't be read or made.
+    /// key can't be read or made; with no `dayKeyRenewal` nothing offers to
+    /// renew the day key.
     public init(store: HoardStore, settings: SettingsModel, commandLineTool: CommandLineToolModel? = nil,
                 agentSkill: AgentSkillModel? = nil, ownerKey: OwnerKeyModel? = nil,
+                dayKeyRenewal: DayKeyRenewal? = nil,
                 actions: (@MainActor () -> (any RunActions)?)? = nil) {
+        self.dayKeyRenewal = dayKeyRenewal ?? DayKeyRenewal(renew: nil)
         self.store = store
         self.settings = settings
         self.commandLineTool = commandLineTool ?? CommandLineToolModel(available: false, home: "") { _, _ in
@@ -106,15 +111,30 @@ public final class AppModel {
 
     public var badge: StatusBadge { Verdicts.badge(picture) }
 
-    public func menu(_ clock: ViewClock) -> MenuContent { MenuContent(picture, clock) }
+    public func menu(_ clock: ViewClock) -> MenuContent { MenuContent(picture, clock, renewal: dayKeyRenewal.status) }
 
-    public func overview(_ clock: ViewClock) -> HoardOverview { HoardOverview(picture, clock) }
+    public func overview(_ clock: ViewClock) -> HoardOverview {
+        HoardOverview(picture, clock, renewal: dayKeyRenewal.status)
+    }
 
-    public var runsWarnings: [String] { runs.warnings(runsError: link?.runsError) }
+    public var runsWarnings: [String] {
+        runs.warnings(runsError: link?.runsError, dayKeyEndedSaid: Verdicts.dayKeyEnded(picture) != nil)
+    }
 
     /// Said above the runs while the picture is not live, as the menu says
-    /// it, or that the laptop has no sink; nil while it is live.
-    public var runsNotice: NoticeLine? { Verdicts.notLive(picture) ?? Verdicts.note(picture) }
+    /// it, or that the laptop has no sink; nil while it is live. `clock`
+    /// says when an ended day key ended.
+    public func runsNotice(_ clock: ViewClock) -> NoticeLine? {
+        Verdicts.notLive(picture, clock) ?? Verdicts.note(picture)
+    }
+
+    /// Renew Day Key beside the Runs tab's notice, while that notice is the
+    /// ended day key and Hoard can run a renewal; nil otherwise.
+    public var runsRenewal: DayKeyRenewal.Status? {
+        let status = dayKeyRenewal.status
+        guard status.available, Verdicts.dayKeyEnded(picture) != nil else { return nil }
+        return status
+    }
 
     /// Whether the runs are followed live, so a running run's time grows.
     public var runsLive: Bool { picture.isLive }

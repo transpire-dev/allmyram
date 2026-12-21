@@ -198,15 +198,15 @@ import Testing
         let m = AppModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
                          settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"), actions: { nil })
         m.link = FixedLink.ready
-        #expect(m.runsNotice == nil)
+        #expect(m.runsNotice(Fixtures.clock) == nil)
         #expect(m.runsLive)
         m.store.serveLost("the event stream closed")
-        #expect(m.runsNotice == NoticeLine(Mark(Symbols.stale, .attention), "Not live: lost allmyram serve",
+        #expect(m.runsNotice(Fixtures.clock) == NoticeLine(Mark(Symbols.stale, .attention), "Not live: lost allmyram serve",
                                            detail: "the event stream closed"))
-        #expect(m.runsNotice == Verdicts.notLive(m.picture))
+        #expect(m.runsNotice(Fixtures.clock) == Verdicts.notLive(m.picture))
         #expect(!m.runsLive)
         m.store.apply(Fixtures.event("disconnected", #""error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#))
-        #expect(m.runsNotice?.text == "This laptop has no sink: showing its own runs only")
+        #expect(m.runsNotice(Fixtures.clock)?.text == "This laptop has no sink: showing its own runs only")
     }
 
     @Test func warningsSayWhatTheListMayLack() {

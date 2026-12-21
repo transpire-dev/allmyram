@@ -7,8 +7,13 @@ import SwiftUI
 /// The Hoard tab: what is wrong, each runner, the sink, the laptop's keys.
 public struct HoardView: View {
     let overview: HoardOverview
+    let renewDayKey: () -> Void
 
-    public init(_ overview: HoardOverview) { self.overview = overview }
+    /// `renewDayKey` is Renew Day Key's action.
+    public init(_ overview: HoardOverview, renewDayKey: @escaping () -> Void = {}) {
+        self.overview = overview
+        self.renewDayKey = renewDayKey
+    }
 
     public var body: some View {
         ScrollView {
@@ -70,15 +75,27 @@ public struct HoardView: View {
 
                 if let day = overview.dayKey, let client = overview.clientCert {
                     box("This laptop") {
-                        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
-                            GridRow {
-                                Text("Day key").foregroundStyle(.secondary)
-                                cert(day)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                                GridRow {
+                                    Text("Day key").foregroundStyle(.secondary)
+                                    HStack(alignment: .firstTextBaseline) {
+                                        cert(day)
+                                        Spacer(minLength: 16)
+                                        if overview.renewal.available {
+                                            Button("Renew Day Key", action: renewDayKey)
+                                                .controlSize(.small)
+                                                .disabled(!overview.renewal.canRenew)
+                                                .accessibilityIdentifier("renewDayKey")
+                                        }
+                                    }
+                                }
+                                GridRow {
+                                    Text("Client certificate").foregroundStyle(.secondary)
+                                    cert(client)
+                                }
                             }
-                            GridRow {
-                                Text("Client certificate").foregroundStyle(.secondary)
-                                cert(client)
-                            }
+                            ForEach(overview.renewal.lines) { NoticeRow($0) }
                         }
                     }
                 }
@@ -158,11 +175,12 @@ public struct HoardWindow: View {
         Group {
             switch model.tab {
             case .runs:
-                RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
+                RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice(fixedClock ?? ViewClock()),
+                         renewal: model.runsRenewal, renewDayKey: { model.dayKeyRenewal.start() },
                          live: model.runsLive, clock: fixedClock, inspectorShown: $model.inspectorShown)
             case .hoard:
                 Ticking(fixedClock, every: model.runs.tickInterval(live: model.runsLive)) { clock in
-                    HoardView(model.overview(clock))
+                    HoardView(model.overview(clock), renewDayKey: { model.dayKeyRenewal.start() })
                 }
             }
         }

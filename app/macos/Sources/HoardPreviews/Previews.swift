@@ -81,8 +81,9 @@ struct Previews {
         func picture(_ store: HoardStore, _ serve: ServeCondition = .ready(version: "v0.9.0")) -> HoardPicture {
             HoardPicture(health: store.health, runs: store.runs, freshness: store.freshness, serve: serve)
         }
-        func menu(_ name: String, _ p: HoardPicture, at c: ViewClock = clock) -> Scene {
-            Scene(name: "menu-\(name)", size: nil, view: AnyView(MenuPreview(content: MenuContent(p, c))))
+        func menu(_ name: String, _ p: HoardPicture, at c: ViewClock = clock,
+                  renewal: DayKeyRenewal.Status = .unavailable) -> Scene {
+            Scene(name: "menu-\(name)", size: nil, view: AnyView(MenuPreview(content: MenuContent(p, c, renewal: renewal))))
         }
         // Twelve minutes after the stale picture was last live.
         let later = ViewClock(now: clock.now.addingTimeInterval(720), timeZone: clock.timeZone)
@@ -220,6 +221,31 @@ struct Previews {
             m.tab = .hoard
             scenes.append(Scene(name: name, size: windowSize, view: AnyView(HoardWindow(model: m, clock: clock))))
         }
+
+        // Renew Day Key on the Hoard tab: idle, waiting for the owner key,
+        // and failed; and with the day key ended.
+        for (name, state) in [("idle", RenewalPreview.idle), ("waiting", .waiting), ("failed", .failed)] {
+            let m = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
+                             renewal: dayKeyRenewal(state))
+            m.tab = .hoard
+            scenes.append(Scene(name: "hoard-renew-\(name)", size: windowSize, view: AnyView(HoardWindow(model: m, clock: clock))))
+        }
+        let endedHoard = appModel(Fixtures.storeDayKeyEnded(), renewal: dayKeyRenewal(.idle))
+        endedHoard.tab = .hoard
+        scenes.append(Scene(name: "hoard-day-key-ended", size: windowSize, view: AnyView(HoardWindow(model: endedHoard, clock: clock))))
+
+        // The Runs tab with the day key ended: one notice, with Renew Day Key.
+        scenes.append(Scene(name: "runs-day-key-ended", size: windowSize, view: AnyView(HoardWindow(
+            model: appModel(Fixtures.storeDayKeyEnded(), renewal: dayKeyRenewal(.idle)), clock: clock))))
+        scenes.append(Scene(name: "runs-day-key-ended-renew-failed", size: windowSize, view: AnyView(HoardWindow(
+            model: appModel(Fixtures.storeDayKeyEnded(), renewal: dayKeyRenewal(.failed)), clock: clock))))
+
+        // The menu offers Renew Day Key within 8 hours of the day key's end.
+        let endsSoon = Fixtures.store(health: Fixtures.healthDayKeyEndsSoon, runs: Fixtures.runsAllWell)
+        scenes.append(menu("day-key-ends-soon", picture(endsSoon), renewal: dayKeyRenewal(.idle).status))
+        scenes.append(menu("day-key-renewing", picture(endsSoon), renewal: dayKeyRenewal(.waiting).status))
+        scenes.append(menu("day-key-renew-failed", picture(endsSoon), renewal: dayKeyRenewal(.failed).status))
+        scenes.append(menu("day-key-ended", picture(Fixtures.storeDayKeyEnded()), renewal: dayKeyRenewal(.idle).status))
 
         let none = commandLineTool(nil)
         let noSkill = agentSkill(nil)
@@ -496,9 +522,37 @@ struct Previews {
         return m
     }
 
-    static func appModel(_ store: HoardStore, actions: FixedActions? = nil) -> AppModel {
+    enum RenewalPreview { case idle, waiting, failed }
+
+    /// Renew Day Key with nothing pressed, waiting for an owner key that
+    /// never answers, or after a renewal that failed.
+    static func dayKeyRenewal(_ state: RenewalPreview) -> DayKeyRenewal {
+        switch state {
+        case .idle:
+            return DayKeyRenewal(renew: {})
+        case .waiting:
+            let gate = Gate()
+            let r = DayKeyRenewal(renew: { await gate.wait() })
+            r.start()
+            return r
+        case .failed:
+            let r = DayKeyRenewal(renew: {
+                throw CLILinkError("allmyram renew-day-key: the owner key's agent did not sign: the owner cancelled")
+            })
+            r.start()
+            let deadline = Date().addingTimeInterval(5)
+            while r.isRenewing {
+                guard Date() < deadline else { fatalError("the failed renewal preview did not finish") }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            }
+            return r
+        }
+    }
+
+    static func appModel(_ store: HoardStore, actions: FixedActions? = nil,
+                         renewal: DayKeyRenewal? = nil) -> AppModel {
         let m = AppModel(store: store, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"),
-                         actions: { actions })
+                         dayKeyRenewal: renewal, actions: { actions })
         m.link = FixedLink.ready
         return m
     }

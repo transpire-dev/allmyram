@@ -158,6 +158,15 @@ import Testing
         }
     }
 
+    /// serve says an ended day key stopped the query by `day_key_ended`,
+    /// left out when false.
+    @Test func decodesWhetherAnEndedDayKeyStoppedTheSink() throws {
+        let ended = try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,"error":"the day key has expired"}"#)
+        #expect(ended.dayKeyEnded && ended.shouldWarn && !ended.dayKeyBusy)
+        let other = try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the day key has expired"}"#)
+        #expect(!other.dayKeyEnded)
+    }
+
     @Test func refusesANullOrMissingListThatMustBeThere() {
         #expect(throws: (any Error).self) {
             try Fixture.decode(RunList.self, #"{"runs":null,"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false}}"#)

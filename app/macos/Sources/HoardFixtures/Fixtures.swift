@@ -53,16 +53,42 @@ public enum Fixtures {
         """#
     }
 
+    /// The laptop's day key and client certificate end at `dayKeyEnds`.
     public static func health(verdict: String, problems: [(String, String)], runners: [String],
-                              sinkAnswered: Bool = true, sinkError: String? = nil, sinkCert: String = longCert) -> String {
+                              sinkAnswered: Bool = true, sinkError: String? = nil, sinkCert: String = longCert,
+                              sinkDayKeyEnded: Bool = false, dayKeyEnds: (String, Int) = (t("09:00", day: 16), 0)) -> String {
         let ps = problems.map { #"{"level":"\#($0.0)","text":"\#($0.1)"}"# }.joined(separator: ",")
         let err = sinkError.map { #","error":"\#($0)""# } ?? ""
+        let ended = sinkDayKeyEnded ? #","day_key_ended":true"# : ""
+        let day = cert(dayKeyEnds.0, daysLeft: dayKeyEnds.1)
         return #"""
         {"time":"\#(t("14:07"))","verdict":"\#(verdict)","problems":[\#(ps)],"runners":[\#(runners.joined(separator: ","))],
-         "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false\#(err),"host_cert":\#(sinkCert)},
-         "laptop":{"day_key":\#(cert(t("09:00", day: 16), daysLeft: 0)),"client_cert":\#(cert(t("09:00", day: 16), daysLeft: 0))}}
+         "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false\#(ended)\#(err),"host_cert":\#(sinkCert)},
+         "laptop":{"day_key":\#(day),"client_cert":\#(day)}}
         """#
     }
+
+    /// The words serve gives when the day key has ended: the CLI's, for a
+    /// terminal.
+    public static let dayKeyEndedError = "the day key has expired; run an allmyram command at a terminal to renew it (or run `allmyram renew-day-key`)"
+
+    /// As all well, but the day key ends at 18:00, within the 8 hours in
+    /// which the menu offers to renew it.
+    public static let healthDayKeyEndsSoon = health(verdict: "ok", problems: [], runners: [
+        runner("alpha", state: "up", active: alphaActive),
+        runner("bravo", state: "quiet", lastHeartbeat: t("14:02"), age: 300, hoardable: nil),
+        runner("charlie", state: "up", hoardable: 12 << 30, active: charlieActive),
+    ], dayKeyEnds: (t("18:00"), 0))
+
+    /// The day key ended at 09:00, so serve could not ask the sink: what
+    /// `GET /v1/hoard` gives then.
+    public static let healthDayKeyEnded = health(verdict: "attention", problems: [
+        ("attention", "the sink did not answer: " + dayKeyEndedError),
+    ], runners: [
+        runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil),
+        runner("bravo", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil),
+        runner("charlie", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil),
+    ], sinkAnswered: false, sinkError: dayKeyEndedError, sinkDayKeyEnded: true, dayKeyEnds: (t("09:00"), -1))
 
     // The runs alpha's heartbeat lists in every state but wrong.
     static let alphaActive: [(String, Int64, Double)] = [("r-00000000000000a1", 3_435_973_837, 1520), ("r-00000000000000a2", 512 << 20, 95)]
@@ -192,6 +218,15 @@ public enum Fixtures {
         #"""
         {"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},
          "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false}}
+        """#
+    }
+
+    /// The ledger's runs, without the sink's figures: the day key ended.
+    public static func runListDayKeyEnded(_ runs: [String]) -> String {
+        #"""
+        {"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},
+         "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,
+                 "error":"\#(dayKeyEndedError)"}}
         """#
     }
 
@@ -377,6 +412,18 @@ public enum Fixtures {
                                 buildPrompts: Bool = OwnerKeyBuild.prompts) -> OwnerKeyModel {
         OwnerKeyModel(store: store, agent: agent, agentSocket: agentSocket, buildPrompts: buildPrompts,
                       state: { state }, initLaptop: { _, _ in try initAnswer.get() })
+    }
+
+    /// The store while the day key has ended, as serve tells it: its
+    /// Health, the stream lost to the same cause, and the ledger's runs.
+    @MainActor
+    public static func storeDayKeyEnded(runs: [String] = [runFailed, runPassed]) -> HoardStore {
+        let s = HoardStore()
+        s.applyHealth(decode(Health.self, healthDayKeyEnded), asked: s.beginHealth())
+        s.apply(event("disconnected", #""error":"\#(dayKeyEndedError)","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,"error":"\#(dayKeyEndedError)"}"#))
+        s.beginRunList()
+        s.applyRunList(decode(RunList.self, runListDayKeyEnded(runs)))
+        return s
     }
 
     /// A store that has had a snapshot of `health` and the run list `runs`,

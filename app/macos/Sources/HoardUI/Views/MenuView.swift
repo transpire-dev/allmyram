@@ -8,13 +8,16 @@ public struct MenuActions {
     public var openHoard: () -> Void
     public var openSettings: () -> Void
     public var showRun: (String) -> Void
+    public var renewDayKey: () -> Void
     public var quit: () -> Void
 
     public init(openHoard: @escaping () -> Void, openSettings: @escaping () -> Void,
-                showRun: @escaping (String) -> Void, quit: @escaping () -> Void) {
+                showRun: @escaping (String) -> Void, renewDayKey: @escaping () -> Void = {},
+                quit: @escaping () -> Void) {
         self.openHoard = openHoard
         self.openSettings = openSettings
         self.showRun = showRun
+        self.renewDayKey = renewDayKey
         self.quit = quit
     }
 
@@ -43,6 +46,13 @@ public struct MenuView: View {
                     Button("Open Settings…", action: actions.openSettings)
                         .padding(.leading, 26)
                 }
+                if content.offersDayKeyRenewal {
+                    Button("Renew Day Key", action: actions.renewDayKey)
+                        .disabled(!content.canRenewDayKey)
+                        .padding(.leading, 26)
+                        .accessibilityIdentifier("renewDayKeyMenu")
+                }
+                ForEach(content.renewalLines) { NoticeRow($0) }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)

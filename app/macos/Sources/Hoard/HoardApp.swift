@@ -93,6 +93,7 @@ struct MenuContentView: View {
                 openWindow(id: HoardApp.windowID)
                 NSApplication.shared.activate()
             },
+            renewDayKey: { model.dayKeyRenewal.start() },
             quit: { NSApplication.shared.terminate(nil) }
         ))
     }
@@ -167,11 +168,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return try await SetupCommand.initLaptop(cli, config: place.config, ownerFingerprint: fingerprint,
                                                      agentSocket: socket, newOwner: newOwner, environment: place.environment)
         })
+        // The same allmyram, config and environment as init, so the CLI
+        // reaches the owner key wherever init found it: Hoard's agent, or
+        // another at $SSH_AUTH_SOCK, which Hoard's own environment carries.
+        let dayKeyRenewal = DayKeyRenewal(renew: place.setupCLI.map { cli in
+            { @Sendable in
+                // A candidate key left over is settled first, as for setup-state.
+                await launched?.settled.value
+                try await SetupCommand.renewDayKey(cli, config: place.config, environment: place.environment)
+            }
+        })
         model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill,
-                         ownerKey: ownerKey)
+                         ownerKey: ownerKey, dayKeyRenewal: dayKeyRenewal)
         super.init()
         // init has rewritten client.json: serve starts again on it.
         ownerKey.onChanged = { [weak self] in self?.restart() }
+        // serve's picture holds the old day key's end until it reads the
+        // laptop's files again, which a live stream does only on a runner's
+        // heartbeat; started again, it reads them at once.
+        dayKeyRenewal.onRenewed = { [weak self] in self?.restart() }
         settings.onApply = { [weak self] path in
             UserDefaults.standard.set(path, forKey: Self.pathKey)
             self?.restart()

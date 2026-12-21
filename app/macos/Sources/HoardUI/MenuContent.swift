@@ -79,6 +79,13 @@ public struct MenuContent: Sendable, Hashable {
     public var headline: [NoticeLine]
     /// Whether to offer the button that opens Settings.
     public var offersSettings: Bool
+    /// Whether to offer Renew Day Key: the day key has ended or ends within
+    /// `DayKeyRenewal.earlyRenewal`, and Hoard can run a renewal.
+    public var offersDayKeyRenewal: Bool
+    /// Renew Day Key is offered and no renewal is running.
+    public var canRenewDayKey: Bool
+    /// What the renewal says, under the item while it is offered.
+    public var renewalLines: [NoticeLine]
     public var runners: [RunnerLine]
     /// Said in place of the runners when there are none to show.
     public var runnersEmpty: String?
@@ -86,13 +93,17 @@ public struct MenuContent: Sendable, Hashable {
     /// Said in place of the running runs when there are none.
     public var runningEmpty: String?
 
-    public init(_ p: HoardPicture, _ clock: ViewClock) {
+    public init(_ p: HoardPicture, _ clock: ViewClock, renewal: DayKeyRenewal.Status = .unavailable) {
         badge = Verdicts.badge(p)
-        headline = Verdicts.headline(p)
+        headline = Verdicts.headline(p, clock)
         switch p.serve {
         case .notFound, .failed, .launchFailed: offersSettings = true
         default: offersSettings = false
         }
+        let due = p.dayKeyEnded || p.health.map { DayKeyRenewal.isDue($0.laptop.dayKey, now: clock.now) } ?? false
+        offersDayKeyRenewal = renewal.available && due
+        canRenewDayKey = offersDayKeyRenewal && renewal.canRenew
+        renewalLines = offersDayKeyRenewal ? renewal.lines : []
 
         let live = p.isLive
         // A laptop with no sink has nothing to follow, so nothing is old.
