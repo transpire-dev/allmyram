@@ -301,3 +301,20 @@ func TestConnectOwnerWithinKeepsOtherErrors(t *testing.T) {
 		t.Errorf("err = %v, want the hang-up, not a timeout", err)
 	}
 }
+
+// An agent that answers a request for its keys with a failure is told
+// apart from one that lacks the key: Hoard's does that when it has the
+// owner key but can't use it just now.
+func TestAnAgentThatRefusesToListIsNotMissingTheKey(t *testing.T) {
+	ag := trusttest.StartAgent(t)
+	pub := ag.AddP256Owner(t)
+	ag.RefuseLists()
+	_, err := trust.ConnectOwnerWithin(ag.Socket, pub, 5*time.Second)
+	if !errors.Is(err, trust.ErrAgentRefusedList) || errors.Is(err, trust.ErrOwnerKeyMissing) {
+		t.Errorf("ConnectOwnerWithin = %v, want ErrAgentRefusedList", err)
+	}
+	_, err = trust.AgentKeys(context.Background(), ag.Socket)
+	if !errors.Is(err, trust.ErrAgentRefusedList) {
+		t.Errorf("AgentKeys = %v, want ErrAgentRefusedList", err)
+	}
+}

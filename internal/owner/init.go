@@ -128,7 +128,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 			if hoards && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 				err = hoardDidNotAnswer(socket, err)
 			}
-			return InitResult{}, err
+			return InitResult{}, hoardRefused(opts.HoardSocket, socket, err)
 		}
 	}
 	if err := trust.CheckOwnerKeyType(ownerPub); err != nil {
@@ -300,6 +300,9 @@ const hoardListTimeout = 5 * time.Second
 // nobody answers.
 func HoardKey(ctx context.Context, socket string, setUp bool) (ssh.PublicKey, error) {
 	keys, err := trust.AgentKeys(ctx, socket)
+	if errors.Is(err, trust.ErrAgentRefusedList) {
+		return nil, ErrHoardCanNotUseKey
+	}
 	if err != nil {
 		return nil, fmt.Errorf("the ssh-agent Hoard serves at %s did not answer: %w; %s", socket, err, hoardWayForward(setUp))
 	}

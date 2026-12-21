@@ -337,3 +337,43 @@ func TestReachHoardCancelledDuringLaunch(t *testing.T) {
 		t.Fatalf("err = %v, want the context's error", err)
 	}
 }
+
+// Hoard's agent fails a listing when it has the owner key's file but can't
+// use the key just now, as when the Mac is locked. That is never a lost key.
+func TestHoardThatCanNotUseTheKeyIsNotLost(t *testing.T) {
+	l, hoard := newLaptop(t, time.Hour)
+	l.HoardSocket = hoard.Socket
+	l.StartHoard = func(context.Context) error { t.Error("started a Hoard that answers"); return nil }
+	hoard.RefuseLists()
+	notLost := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrHoardCanNotUseKey) {
+			t.Errorf("%s = %v, want ErrHoardCanNotUseKey", what, err)
+		}
+		if err != nil && (strings.Contains(err.Error(), "lost") || strings.Contains(err.Error(), "new owner key")) {
+			t.Errorf("%s = %v, which reads as a lost key", what, err)
+		}
+	}
+	notLost("RenewDayKey", l.RenewDayKey(ctx))
+	info, err := l.Info(ctx)
+	must(t, err)
+	notLost("Info's AgentErr", info.AgentErr)
+	if got, want := ErrHoardCanNotUseKey.Error(), "Hoard could not use the owner key just now; the Mac may be locked: unlock it and try again (Hoard's Settings says why)"; got != want {
+		t.Errorf("ErrHoardCanNotUseKey = %q, want %q", got, want)
+	}
+}
+
+func TestInitWithAHoardThatCanNotUseTheKey(t *testing.T) {
+	opts, hoard, ownerPub := hoardFixture(t)
+	hoard.RefuseLists()
+	_, err := Init(ctx, opts)
+	if !errors.Is(err, ErrHoardCanNotUseKey) {
+		t.Errorf("Init with Hoard's key = %v, want ErrHoardCanNotUseKey", err)
+	}
+	opts.OwnerFingerprint, opts.AgentSocket = ssh.FingerprintSHA256(ownerPub), hoard.Socket
+	_, err = Init(ctx, opts)
+	if !errors.Is(err, ErrHoardCanNotUseKey) {
+		t.Errorf("Init naming Hoard's key = %v, want ErrHoardCanNotUseKey", err)
+	}
+	wantSigns(t, hoard, 0)
+}

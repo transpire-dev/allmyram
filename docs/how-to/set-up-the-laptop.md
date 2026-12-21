@@ -349,8 +349,11 @@ the access rule "when unlocked, this device only". Making a key while the
 Mac was locked was refused in a test. Using an existing key while the
 screen is locked has not been tried, and is expected to be refused too,
 whatever the prompt setting, so a renewal from an ssh session or a script
-is expected to fail until someone unlocks the Mac. Unlock the Mac and run
-the command again. A key in another ssh-agent follows that agent's rules.
+is expected to fail until someone unlocks the Mac. When Hoard can't load
+the key, the command says `Hoard could not use the owner key just now; the
+Mac may be locked: unlock it and try again`, and Hoard keeps the key: it is
+not lost. Unlock the Mac and run the command again. A key in another
+ssh-agent follows that agent's rules.
 
 ## Install the agent skill
 

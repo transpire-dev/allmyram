@@ -321,6 +321,8 @@ func printInfo(w io.Writer, info owner.Info, configPath string, now time.Time) {
 		} else {
 			fmt.Fprintf(tw, "agent:\tHoard isn't running\n")
 		}
+	case errors.Is(info.AgentErr, owner.ErrHoardCanNotUseKey):
+		fmt.Fprintf(tw, "agent:\t%v\n", info.AgentErr)
 	case info.AgentErr != nil:
 		fmt.Fprintf(tw, "agent:\tcannot be reached: %v\n", info.AgentErr)
 	case info.OwnerInAgent:

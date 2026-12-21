@@ -23,8 +23,27 @@ import (
 // caller that knows which laptop this is adds the way forward.
 var ErrOwnerKeyMissing = errors.New("trust: the ssh-agent does not hold the owner key")
 
+// ErrAgentRefusedList means the ssh-agent answered a request for its keys
+// with a failure, which says nothing about whether it holds the owner key.
+// Hoard's agent does that when it has the key's file but can't use the key
+// just now.
+var ErrAgentRefusedList = errors.New("trust: the ssh-agent refused to list its keys")
+
+// agentFailedList is the error x/crypto's agent client returns when the agent
+// answers a listing with a failure; the package has no sentinel for it.
+const agentFailedList = "agent: failed to list keys"
+
+// refusedList is err, or ErrAgentRefusedList when err is the agent client's
+// failure answer to a listing.
+func refusedList(err error) error {
+	if err != nil && err.Error() == agentFailedList {
+		return ErrAgentRefusedList
+	}
+	return err
+}
+
 // Owner is the owner key, reached through an ssh-agent. The private key stays
-// in the agent (in Secretive, in the Secure Enclave).
+// in the agent, which may keep it in the Secure Enclave (Hoard's does).
 type Owner struct {
 	Pub ssh.PublicKey
 
@@ -91,6 +110,9 @@ func ConnectOwnerWithin(socket string, pub ssh.PublicKey, listWait time.Duration
 	}
 	if err != nil {
 		conn.Close()
+		if err := refusedList(err); errors.Is(err, ErrAgentRefusedList) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)
 	}
 	for _, s := range signers {
@@ -179,6 +201,8 @@ func AgentKeys(ctx context.Context, socket string) ([]ssh.PublicKey, error) {
 			// The connection's deadline can pass a moment before the
 			// context's own timer marks it done.
 			err = context.DeadlineExceeded
+		} else if err := refusedList(err); errors.Is(err, ErrAgentRefusedList) {
+			return nil, err
 		}
 		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)
 	}
@@ -190,7 +214,7 @@ func AgentKeys(ctx context.Context, socket string) ([]ssh.PublicKey, error) {
 }
 
 // AgentHasKey reports whether the ssh-agent at socket holds pub. It lists
-// keys and never signs, so it does not prompt for Touch ID.
+// keys and never signs, so it never asks the owner to approve anything.
 func AgentHasKey(ctx context.Context, socket string, pub ssh.PublicKey) (bool, error) {
 	keys, err := AgentKeys(ctx, socket)
 	if err != nil {

@@ -97,6 +97,7 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 			if info.OwnerAgentIsHoard && errors.Is(info.AgentErr, context.DeadlineExceeded) && ctx.Err() == nil {
 				info.AgentErr = hoardDidNotAnswer(socket, info.AgentErr)
 			}
+			info.AgentErr = hoardRefused(l.HoardSocket, socket, info.AgentErr)
 		}
 	}
 

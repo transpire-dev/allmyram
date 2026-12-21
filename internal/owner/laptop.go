@@ -106,6 +106,7 @@ func (l *Laptop) connectOwner(ctx context.Context, socket string, pub ssh.Public
 	if wait > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
 		err = hoardDidNotAnswer(socket, err)
 	}
+	err = hoardRefused(l.HoardSocket, socket, err)
 	if errors.Is(err, trust.ErrOwnerKeyMissing) {
 		err = fmt.Errorf("%w. If it is lost, %s, then rejoin each runner", err, l.newOwnerSteps(socket))
 	}

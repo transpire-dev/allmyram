@@ -32,6 +32,9 @@ type Agent struct {
 	// refuseFrom, when positive, numbers the first signing request (counting
 	// from 1) that the agent refuses, along with every later one.
 	refuseFrom atomic.Int64
+	// refuseLists makes the agent answer every request for its keys with a
+	// failure.
+	refuseLists atomic.Bool
 }
 
 // StartAgent serves a new empty agent until the test ends.
@@ -117,7 +120,18 @@ func Ed25519Signer(tb testing.TB) ssh.Signer {
 	return s
 }
 
-func (a *Agent) List() ([]*agent.Key, error)    { return a.keyring.List() }
+func (a *Agent) List() ([]*agent.Key, error) {
+	if a.refuseLists.Load() {
+		return nil, errors.New("trusttest: listing refused")
+	}
+	return a.keyring.List()
+}
+
+// RefuseLists makes the agent answer each request for its keys with a
+// failure, as Hoard's does when it has the owner key's file but can't use
+// the key just now.
+func (a *Agent) RefuseLists() { a.refuseLists.Store(true) }
+
 func (a *Agent) Add(k agent.AddedKey) error     { return a.keyring.Add(k) }
 func (a *Agent) Remove(k ssh.PublicKey) error   { return a.keyring.Remove(k) }
 func (a *Agent) RemoveAll() error               { return a.keyring.RemoveAll() }

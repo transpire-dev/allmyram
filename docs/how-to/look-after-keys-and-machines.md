@@ -53,6 +53,12 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   a restore onto another Mac, Migration Assistant, or deleting
   `~/Library/Application Support/Hoard/owner-key` loses it, and nothing can
   bring it back.
+- `Hoard could not use the owner key just now; the Mac may be locked` means
+  Hoard has the owner key's file but macOS would not let it use the key.
+  The key is not lost: Hoard keeps the file. Unlock the Mac and check
+  again. Hoard's Settings shows the Owner Key section as `Hoard can't use
+  the owner key just now`, with the reason, and offers no new key while it
+  does.
 - `Hoard did not answer at ...` means Hoard is running but stuck. Quit
   Hoard, open it again and retry; the line says so too. It can follow
   `cannot be reached:`, as in `agent: cannot be reached: Hoard did not
@@ -73,7 +79,9 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
 
 If a command that needs the owner key fails and the Mac's screen is locked,
 unlock the Mac and try again: the owner key in Hoard is expected to be
-unusable while the Mac is locked, whatever the prompt setting.
+unusable while the Mac is locked, whatever the prompt setting. When Hoard
+can't load the key at all, the command says `Hoard could not use the owner
+key just now; the Mac may be locked: unlock it and try again`.
 
 A key whose agent has an unlock mode that a change on this Mac ends for good
 (Secretive's "current biometry" mode after you add or remove a fingerprint

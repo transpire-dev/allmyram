@@ -21,6 +21,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust"
 )
 
 // HoardStarter launches the Hoard app, and gives up when ctx ends. It returns
@@ -34,6 +35,20 @@ const HoardStartWait = 10 * time.Second
 // ErrHoardNotRunning is reachHoard's error when Hoard's ssh-agent does not
 // answer, and Hoard could not be started or did not bring it up in time.
 var ErrHoardNotRunning = errors.New("Hoard holds the owner key and isn't running; open Hoard and try again")
+
+// ErrHoardCanNotUseKey is the error when Hoard's ssh-agent refuses to list
+// its keys: it has the owner key's file but could not use the key just now.
+// The Secure Enclave refuses its keys while the Mac is locked.
+var ErrHoardCanNotUseKey = errors.New("Hoard could not use the owner key just now; the Mac may be locked: unlock it and try again (Hoard's Settings says why)")
+
+// hoardRefused is err, or ErrHoardCanNotUseKey when socket is Hoard's and its
+// agent refused to list its keys.
+func hoardRefused(hoardSocket, socket string, err error) error {
+	if hoardSocket != "" && socket == hoardSocket && errors.Is(err, trust.ErrAgentRefusedList) {
+		return ErrHoardCanNotUseKey
+	}
+	return err
+}
 
 // hoardBundleID is Hoard's bundle identifier, which `open -b` finds it by.
 const hoardBundleID = "org.allmyram.hoard"

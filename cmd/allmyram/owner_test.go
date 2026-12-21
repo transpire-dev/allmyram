@@ -912,6 +912,9 @@ func TestInfoAgentLineWords(t *testing.T) {
 			[]string{"Hoard isn't running"}, []string{"init", "failed"}},
 		{"Hoard would not start", withHoard(info, fmt.Errorf("%w: %w", owner.ErrHoardNotRunning, errors.New("open: no such app"))),
 			[]string{"Hoard isn't running, and starting it failed: open: no such app"}, []string{"init"}},
+		{"Hoard that can't use the key just now", withHoard(info, owner.ErrHoardCanNotUseKey),
+			[]string{"Hoard could not use the owner key just now; the Mac may be locked: unlock it and try again"},
+			[]string{"lost", "cannot be reached", "new one"}},
 		{"Hoard with the key", func() owner.Info { i := withHoard(info, nil); i.OwnerInAgent = true; return i }(),
 			[]string{"offers the owner key"}, nil},
 	} {
