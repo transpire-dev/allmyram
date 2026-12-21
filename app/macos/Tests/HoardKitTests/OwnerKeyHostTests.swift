@@ -8,7 +8,7 @@ import Testing
 @testable import HoardKit
 
 /// Hoard's launch for the owner key: the private directory, the agent, and
-/// settling a leftover candidate only in the Hoard that serves the key.
+/// settling a leftover candidate.
 @Suite struct OwnerKeyHostTests {
     @Test func theDirectoryIsWhereTheCLILooksForTheSocket() {
         // internal/laptopdir HoardAgentSocket: home + "/Library/Application Support/Hoard/agent.sock".
@@ -20,7 +20,7 @@ import Testing
     @Test func startMakesThePrivateDirectoryAndServesTheStoresKeys() async throws {
         let place = try HostPlace()
         let host = place.host()
-        let started = await host.start(state: { Self.notSetUp })
+        let started = await launch(host, state: { Self.notSetUp })
         defer { host.stop() }
         #expect(started == .serving)
         #expect(try place.mode(place.hoard) == 0o700)
@@ -36,7 +36,7 @@ import Testing
         try FileManager.default.createDirectory(at: place.hoard, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o755])
         let host = place.host()
-        #expect(await host.start(state: { Self.notSetUp }) == .serving)
+        #expect(await launch(host, state: { Self.notSetUp }) == .serving)
         host.stop()
         #expect(try place.mode(place.hoard) == 0o700)
     }
@@ -47,7 +47,7 @@ import Testing
         _ = try host.store.makeOwner(prompts: false)
         let candidate = try host.store.makeCandidate(prompts: false)
         let fp = SSHWire.fingerprint(candidate.publicKeyX963)
-        #expect(await host.start(state: { Self.setUp(owner: fp) }) == .serving)
+        #expect(await launch(host, state: { Self.setUp(owner: fp) }) == .serving)
         host.stop()
         #expect(host.store.candidate == nil)
         #expect(host.store.owner.map { SSHWire.fingerprint($0.publicKeyX963) } == fp)
@@ -59,7 +59,7 @@ import Testing
         let owner = try host.store.makeOwner(prompts: false)
         let ownerFP = SSHWire.fingerprint(owner.publicKeyX963)
         _ = try host.store.makeCandidate(prompts: false)
-        #expect(await host.start(state: { Self.setUp(owner: ownerFP) }) == .serving)
+        #expect(await launch(host, state: { Self.setUp(owner: ownerFP) }) == .serving)
         host.stop()
         #expect(host.store.candidate == nil)
         #expect(host.store.owner.map { SSHWire.fingerprint($0.publicKeyX963) } == ownerFP)
@@ -69,7 +69,7 @@ import Testing
         let place = try HostPlace()
         let host = place.host()
         _ = try host.store.makeCandidate(prompts: false)
-        #expect(await host.start(state: { Self.notSetUp }) == .serving)
+        #expect(await launch(host, state: { Self.notSetUp }) == .serving)
         host.stop()
         #expect(host.store.candidate == nil)
     }
@@ -78,7 +78,7 @@ import Testing
         let place = try HostPlace()
         let host = place.host()
         _ = try host.store.makeCandidate(prompts: false)
-        #expect(await host.start(state: { throw CLILinkError("allmyram setup-state: no") }) == .serving)
+        #expect(await launch(host, state: { throw CLILinkError("allmyram setup-state: no") }) == .serving)
         host.stop()
         #expect(host.store.candidate != nil)
     }
@@ -86,13 +86,13 @@ import Testing
     @Test func asSecondHoardItTouchesNothing() async throws {
         let place = try HostPlace()
         let first = place.host()
-        #expect(await first.start(state: { Self.notSetUp }) == .serving)
+        #expect(await launch(first, state: { Self.notSetUp }) == .serving)
         defer { first.stop() }
 
         let second = place.host()
         _ = try second.store.makeCandidate(prompts: false)
         let asked = Mutex(false)
-        let started = await second.start(state: {
+        let started = await launch(second, state: {
             asked.withLock { $0 = true }
             return Self.notSetUp
         })
@@ -104,10 +104,10 @@ import Testing
     @Test func stopReleasesTheAgentForTheNextHoard() async throws {
         let place = try HostPlace()
         let first = place.host()
-        #expect(await first.start(state: { Self.notSetUp }) == .serving)
+        #expect(await launch(first, state: { Self.notSetUp }) == .serving)
         first.stop()
         let second = place.host()
-        #expect(await second.start(state: { Self.notSetUp }) == .serving)
+        #expect(await launch(second, state: { Self.notSetUp }) == .serving)
         second.stop()
     }
 
@@ -116,7 +116,7 @@ import Testing
         let long = place.hoard.appendingPathComponent(String(repeating: "x", count: 120), isDirectory: true)
         let host = OwnerKeyHost(directory: long, maker: SoftwareKeyMaker())
         let asked = Mutex(false)
-        let started = await host.start(state: {
+        let started = await launch(host, state: {
             asked.withLock { $0 = true }
             return Self.notSetUp
         })
@@ -126,6 +126,13 @@ import Testing
         }
         #expect(why.contains("over macOS's limit"))
         #expect(!asked.withLock { $0 })
+    }
+
+    /// The app's launch: settles only when this Hoard serves the key.
+    func launch(_ host: OwnerKeyHost, state: @Sendable () async throws -> SetupState) async -> OwnerKeyHost.Started {
+        let started = host.startAgent()
+        if started == .serving { await host.settleLeftover(state: state) }
+        return started
     }
 
     static let notSetUp = SetupState(setUp: false, ownerFingerprint: "", ownerAgentSocket: "", runners: [], sinks: [])

@@ -66,9 +66,12 @@ extension View {
     }
 }
 
-/// A replacement under way, and how it ended: Try Again and, while the
-/// laptop surely doesn't trust the new key, Cancel after a failure; after
-/// success, how to rejoin each runner and sink.
+/// A replacement under way, and how it ended: until it is done, Try Again
+/// and, while the laptop surely doesn't trust the new key, Cancel; after
+/// success, how to rejoin each runner and sink. Try Again may ask the
+/// question again, which clears the last failure; if the owner dismisses
+/// it, Try Again and Cancel stay, so the new key can still be finished or
+/// removed.
 public struct ReplaceOwnerKeySheet: View {
     let model: OwnerKeyModel
     let close: () -> Void
@@ -78,14 +81,9 @@ public struct ReplaceOwnerKeySheet: View {
         self.close = close
     }
 
-    private enum Ending { case none, done, failed }
-
-    private var ending: Ending {
-        switch model.outcome {
-        case .done?: .done
-        case .failed?: .failed
-        case nil: .none
-        }
+    private var isDone: Bool {
+        if case .done? = model.outcome { return true }
+        return false
     }
 
     public var body: some View {
@@ -96,24 +94,33 @@ public struct ReplaceOwnerKeySheet: View {
                     Text(working)
                 }
             }
-            if !model.outcomeLines.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(model.outcomeLines) { NoticeRow($0) }
-                }
-                .textSelection(.enabled)
-            }
-            if !model.rejoinSteps.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(model.rejoinSteps, id: \.self) { step in
-                        Text(step)
-                            .font(.callout)
-                            .fixedSize(horizontal: false, vertical: true)
+            // Many dropped runners make many steps: they scroll, and the
+            // buttons stay below them.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if !model.outcomeLines.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            ForEach(model.outcomeLines) { NoticeRow($0) }
+                        }
+                    }
+                    if !model.rejoinSteps.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(model.rejoinSteps, id: \.self) { step in
+                                Text(step)
+                                    .font(.callout)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
             }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(maxHeight: 420)
+            .fixedSize(horizontal: false, vertical: true)
             HStack {
-                if ending == .failed && model.canCancelReplace {
+                if model.canCancelReplace {
                     Button("Cancel") {
                         Task {
                             await model.cancelReplace()
@@ -122,20 +129,19 @@ public struct ReplaceOwnerKeySheet: View {
                     }
                 }
                 Spacer()
-                if ending == .done {
+                if isDone {
                     Button("Done", action: close)
                         .keyboardShortcut(.defaultAction)
                 } else {
-                    if !model.canCancelReplace || ending != .failed {
+                    if !model.canCancelReplace {
                         Button("Close", action: close)
                             .disabled(model.isWorking)
                     }
-                    if ending == .failed {
+                    if !model.isWorking {
                         Button("Try Again") {
                             Task { await model.replace() }
                         }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(model.isWorking)
                     }
                 }
             }

@@ -7,10 +7,9 @@ import Foundation
 /// order they start in at launch. The app builds one for the whole of its
 /// life; tests build one over a temporary directory with software keys.
 public final class OwnerKeyHost: Sendable {
-    /// What `start` found.
+    /// What `startAgent` found.
     public enum Started: Equatable, Sendable {
-        /// This Hoard serves the owner key, and has settled any candidate
-        /// an interrupted replacement left.
+        /// This Hoard serves the owner key, and alone may change its files.
         case serving
         /// Another Hoard holds the agent's lock and serves the key; nothing
         /// here was touched.
@@ -42,22 +41,27 @@ public final class OwnerKeyHost: Sendable {
     /// The agent's socket, as given to `allmyram init --agent-socket`.
     public var socket: URL { directory.appendingPathComponent("agent.sock") }
 
-    /// Makes the directory private, starts the agent, and only when this
-    /// Hoard now serves the key reads the laptop with `state` and settles a
-    /// candidate left by a Hoard that quit mid-replacement: promoted when
-    /// the laptop trusts it, discarded when it doesn't. When `state` fails
-    /// the candidate is left for the next launch.
-    public func start(state: @Sendable () async throws -> SetupState) async -> Started {
+    /// Makes the directory private and starts the agent. Only a Hoard for
+    /// which this answers `serving` may change the store: another Hoard
+    /// serving the key, or no agent at all, leaves it to be read only.
+    public func startAgent() -> Started {
         do {
             try Self.makePrivate(directory)
-            guard try agent.start() else { return .anotherHoard }
+            return try agent.start() ? .serving : .anotherHoard
         } catch {
             return .failed(String(describing: error))
         }
+    }
+
+    /// Settles a candidate left by a Hoard that quit mid-replacement,
+    /// after reading the laptop with `state`: promoted when the laptop
+    /// trusts it, discarded when it doesn't. When `state` fails the
+    /// candidate is left for the next launch. Call it only once
+    /// `startAgent()` answered `serving`.
+    public func settleLeftover(state: @Sendable () async throws -> SetupState) async {
         if let s = try? await state() {
             store.settleLeftover(ownerFingerprint: s.setUp ? s.ownerFingerprint : nil)
         }
-        return .serving
     }
 
     /// Stops the agent: a signature waiting on a prompt fails, and the

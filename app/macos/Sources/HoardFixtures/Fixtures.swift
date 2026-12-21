@@ -346,11 +346,12 @@ public enum Fixtures {
         }
     }
 
-    /// A store of software keys in a new temporary directory, holding the
-    /// fixed owner key when `owner` is given and the fixed candidate when
-    /// `candidate` is, each with that prompt policy.
-    public static func ownerKeyStore(owner: Bool? = nil, candidate: Bool? = nil) -> OwnerKeyStore {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hoard-fixtures-\(UUID().uuidString)")
+    /// A store of software keys in a new directory inside `parent`, holding
+    /// the fixed owner key when `owner` is given and the fixed candidate
+    /// when `candidate` is, each with that prompt policy. The caller removes
+    /// `parent` when done with it.
+    public static func ownerKeyStore(in parent: URL, owner: Bool? = nil, candidate: Bool? = nil) -> OwnerKeyStore {
+        let dir = parent.appendingPathComponent(UUID().uuidString)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])

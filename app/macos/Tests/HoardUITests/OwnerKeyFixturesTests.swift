@@ -8,12 +8,18 @@ import Testing
 
 /// The previews' fixed owner keys load from the store's own file format.
 @Suite struct OwnerKeyFixturesTests {
+    final class Dir {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hoard-fixtures-\(UUID().uuidString)")
+        deinit { try? FileManager.default.removeItem(at: url) }
+    }
+
     func fingerprint(_ key: (any OwnerKeySigner)?) -> String? {
         key.map { SSHWire.fingerprint($0.publicKeyX963) }
     }
 
     @Test func theFixedKeysLoadWithTheirPolicies() {
-        let store = Fixtures.ownerKeyStore(owner: true, candidate: false)
+        let dir = Dir()
+        let store = Fixtures.ownerKeyStore(in: dir.url, owner: true, candidate: false)
         #expect(fingerprint(store.owner) == Fixtures.ownerKeyFingerprint)
         #expect(store.owner?.prompts == true)
         #expect(fingerprint(store.candidate) == Fixtures.candidateKeyFingerprint)
@@ -22,7 +28,8 @@ import Testing
     }
 
     @Test func anEmptyStoreHoldsNothing() {
-        let store = Fixtures.ownerKeyStore()
+        let dir = Dir()
+        let store = Fixtures.ownerKeyStore(in: dir.url)
         #expect(store.owner == nil)
         #expect(!store.ownerFileExists)
         #expect(store.candidate == nil)

@@ -63,6 +63,7 @@ struct Previews {
                 }
             }
         }
+        try? FileManager.default.removeItem(at: ownerKeyStores)
         print("HoardPreviews: wrote \(written.count) files to \(out.path)")
     }
 
@@ -291,6 +292,7 @@ struct Previews {
     /// directory stand in for the Secure Enclave.
     static func ownerKeyScenes(settings: SettingsModel, commandLineTool: CommandLineToolModel,
                                agentSkill: AgentSkillModel) -> [Scene] {
+        let keys = ownerKeyStores
         let owner = Fixtures.ownerKeyFingerprint
         let inHoard = Fixtures.setupState(owner: owner)
         var scenes: [Scene] = []
@@ -304,25 +306,25 @@ struct Previews {
             scenes.append(Scene(name: name, size: windowSize, view: AnyView(HoardWindow(model: m, clock: Fixtures.clock))))
         }
         let notSetUp = Fixtures.setupState(setUp: false)
-        let idle = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: notSetUp)
+        let idle = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: notSetUp)
         settle(idle) { await idle.refresh() }
         window("setup", idle)
 
-        let working = OwnerKeyModel(store: Fixtures.ownerKeyStore(), agentSocket: Fixtures.agentSocket,
+        let working = OwnerKeyModel(store: Fixtures.ownerKeyStore(in: keys), agentSocket: Fixtures.agentSocket,
                                     state: { notSetUp }, initLaptop: { _, _ in try await never() })
         settle(working) { await working.refresh() }
         Task { await working.setUp() }
         settle(working, until: { working.workingText != nil })
         window("setup-working", working)
 
-        let failed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: notSetUp, initAnswer: .failure(CLILinkError(
+        let failed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: notSetUp, initAnswer: .failure(CLILinkError(
             "allmyram init: the owner key did not sign: the agent refused (was the macOS prompt cancelled?)")))
         settle(failed) { await failed.refresh() }
         settle(failed) { await failed.setUp() }
         window("setup-failed", failed)
 
         let laptop = Laptop(notSetUp)
-        let done = OwnerKeyModel(store: Fixtures.ownerKeyStore(), agentSocket: Fixtures.agentSocket, state: { laptop.state },
+        let done = OwnerKeyModel(store: Fixtures.ownerKeyStore(in: keys), agentSocket: Fixtures.agentSocket, state: { laptop.state },
                                  initLaptop: { fp, _ in
             laptop.state = Fixtures.setupState(owner: fp)
             return InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:Q0mV7c2s1Rk0p3Xr9wqgG4aZ8m1eVtYb6nHdLjUo2fA",
@@ -341,20 +343,20 @@ struct Previews {
                     .frame(width: 540)
                     .fixedSize(horizontal: false, vertical: true))))
         }
-        section("unknown", OwnerKeyModel(store: Fixtures.ownerKeyStore(), agentSocket: Fixtures.agentSocket, state: {
+        section("unknown", OwnerKeyModel(store: Fixtures.ownerKeyStore(in: keys), agentSocket: Fixtures.agentSocket, state: {
             throw CLILinkError("allmyram setup-state: open /Users/someone/.config/allmyram/client.json: permission denied")
         }, initLaptop: { _, _ in throw CLILinkError("unused") }))
-        section("not-set-up", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: notSetUp))
-        section("in-hoard", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: true), state: inHoard))
-        section("in-hoard-silent", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: false), state: inHoard))
-        section("lost", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: inHoard))
-        section("other-agent", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: Fixtures.setupState(
+        section("not-set-up", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: notSetUp))
+        section("in-hoard", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys, owner: true), state: inHoard))
+        section("in-hoard-silent", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys, owner: false), state: inHoard))
+        section("lost", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: inHoard))
+        section("other-agent", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: Fixtures.setupState(
             socket: "/Users/someone/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh")))
-        section("ssh-auth-sock", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(), state: Fixtures.setupState(socket: "")))
+        section("ssh-auth-sock", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: Fixtures.setupState(socket: "")))
         section("no-store", Fixtures.ownerKey(store: nil, state: inHoard))
 
         // The whole of Settings, with the section after the path.
-        let full = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: true), state: inHoard)
+        let full = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys, owner: true), state: inHoard)
         settle(full) { await full.refresh() }
         scenes.append(Scene(name: "settings-with-owner-key", size: nil, view: AnyView(
             SettingsView(settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill, ownerKey: full))))
@@ -369,14 +371,14 @@ struct Previews {
             settle(m) { await m.confirmReplace().value }
         }
         let refused = CLILinkError("allmyram init: the new owner key did not sign: the agent refused (was the macOS prompt cancelled?)")
-        let replaceFailed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(owner: true), state: inHoard,
+        let replaceFailed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys, owner: true), state: inHoard,
                                               initAnswer: .failure(refused))
         confirmed(replaceFailed)
         sheet("failed", replaceFailed)
 
         // init recorded the new key, then failed: Try Again is the way out.
         let trusting = Laptop(inHoard)
-        let trusted = OwnerKeyModel(store: Fixtures.ownerKeyStore(owner: true), agentSocket: Fixtures.agentSocket,
+        let trusted = OwnerKeyModel(store: Fixtures.ownerKeyStore(in: keys, owner: true), agentSocket: Fixtures.agentSocket,
                                     state: { trusting.state }, initLaptop: { fp, _ in
             trusting.state = Fixtures.setupState(owner: fp)
             throw CLILinkError("allmyram init: the day key did not sign: the agent refused (was the macOS prompt cancelled?)")
@@ -385,7 +387,7 @@ struct Previews {
         sheet("failed-trusted", trusted)
 
         let replaced = Laptop(inHoard)
-        let replacedModel = OwnerKeyModel(store: Fixtures.ownerKeyStore(owner: true), agentSocket: Fixtures.agentSocket,
+        let replacedModel = OwnerKeyModel(store: Fixtures.ownerKeyStore(in: keys, owner: true), agentSocket: Fixtures.agentSocket,
                                           state: { replaced.state }, initLaptop: { fp, _ in
             let old = replaced.state
             replaced.state = SetupState(setUp: true, ownerFingerprint: fp, ownerAgentSocket: Fixtures.agentSocket,
@@ -396,7 +398,7 @@ struct Previews {
         confirmed(replacedModel)
         sheet("done", replacedModel)
 
-        let replacing = OwnerKeyModel(store: Fixtures.ownerKeyStore(owner: true), agentSocket: Fixtures.agentSocket,
+        let replacing = OwnerKeyModel(store: Fixtures.ownerKeyStore(in: keys, owner: true), agentSocket: Fixtures.agentSocket,
                                       state: { inHoard }, initLaptop: { _, _ in try await never() })
         settle(replacing) { await replacing.askToReplace() }
         replacing.confirmReplace()
@@ -404,6 +406,10 @@ struct Previews {
         sheet("working", replacing)
         return scenes
     }
+
+    /// Where the previews' key stores are; removed once the files are written.
+    static let ownerKeyStores = FileManager.default.temporaryDirectory
+        .appendingPathComponent("hoard-previews-\(UUID().uuidString)")
 
     /// The laptop's setup as a preview's `init` leaves it.
     final class Laptop: Sendable {
