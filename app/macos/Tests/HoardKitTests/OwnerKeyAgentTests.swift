@@ -268,6 +268,22 @@ import Testing
         next.stop()
     }
 
+    /// A process being spawned holds a copy of the lock's open file until its
+    /// exec; a duplicate descriptor held across stop() stands in for it.
+    @Test func aCopyOfTheLockDescriptorDoesNotHoldTheLock() throws {
+        let place = try AgentPlace()
+        let agent = place.agent([])
+        #expect(try agent.start())
+        let copy = dup(try #require(agent.lockDescriptorForTesting()))
+        try #require(copy >= 0)
+        defer { close(copy) }
+        agent.stop()
+
+        let next = place.agent([])
+        #expect(try next.start())
+        next.stop()
+    }
+
     /// Hoard stops and restarts its agent when a key is made or replaced,
     /// while it may be spawning allmyram. A process being spawned briefly
     /// shares every open file of Hoard's, the lock's included, so the lock

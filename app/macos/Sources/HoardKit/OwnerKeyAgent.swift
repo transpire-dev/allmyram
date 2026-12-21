@@ -213,6 +213,12 @@ public final class OwnerKeyAgent: Sendable {
         }
     }
 
+    /// The lock's descriptor while listening, so a test can hold a copy of it
+    /// as a process being spawned would.
+    func lockDescriptorForTesting() -> Int32? {
+        state.withLock { $0.listening?.lockFD }
+    }
+
     /// Called by a broken listener's release once it has claimed the
     /// listening and before it releases anything, so a test can hold it there.
     let beforeBrokenReleaseForTesting = Mutex<(@Sendable () -> Void)?>(nil)
@@ -231,7 +237,10 @@ public final class OwnerKeyAgent: Sendable {
         beforeBrokenReleaseForTesting.withLock { $0 }?()
         Self.log.error("The owner key agent stopped listening: \(failure, privacy: .public)")
         release(listening)
-        state.withLock { $0.releasing = nil }
+        // Only this listening's record: a newer one may have broken since the lock was dropped.
+        state.withLock { state in
+            if state.releasing?.acceptEnded === listening.acceptEnded { state.releasing = nil }
+        }
     }
 
     private func release(_ listening: Listening) {
