@@ -37,15 +37,26 @@ public final class OwnerKeyStore: Sendable {
 
     private func read(_ url: URL) -> Loaded {
         let data: Data
-        do { data = try Data(contentsOf: url) } catch CocoaError.fileReadNoSuchFile {
-            return .missing
-        } catch {
-            return FileManager.default.fileExists(atPath: url.path) ? .unreadable(error) : .missing
+        do { data = try Data(contentsOf: url) } catch {
+            // Missing only when the filesystem says the entry is absent; a
+            // failed lookup (say, a directory that can't be searched) says
+            // nothing about whether the key is there.
+            return Self.isNoSuchFile(error) ? .missing : .unreadable(error)
         }
         guard let file = try? JSONDecoder().decode(KeyFile.self, from: data),
               let key = try? maker.load(handle: file.handle, prompts: file.prompts)
         else { return .unusable }
         return .key(key)
+    }
+
+    private static func isNoSuchFile(_ error: any Error) -> Bool {
+        let e = error as NSError
+        if e.domain == NSCocoaErrorDomain && e.code == CocoaError.fileReadNoSuchFile.rawValue { return true }
+        if e.domain == NSPOSIXErrorDomain && e.code == Int(ENOENT) { return true }
+        if let underlying = e.userInfo[NSUnderlyingErrorKey] as? NSError {
+            return underlying.domain == NSPOSIXErrorDomain && underlying.code == Int(ENOENT)
+        }
+        return false
     }
 
     /// The key in `url`, or nil when the file isn't there, can't be read or
@@ -88,7 +99,10 @@ public final class OwnerKeyStore: Sendable {
     public var owner: (any OwnerKeySigner)? { load(ownerURL) }
 
     /// True with `owner` nil means the key is lost.
-    public var ownerFileExists: Bool { FileManager.default.fileExists(atPath: ownerURL.path) }
+    public var ownerFileExists: Bool {
+        if case .missing = read(ownerURL) { return false }
+        return true
+    }
 
     public var candidate: (any OwnerKeySigner)? { load(candidateURL) }
 

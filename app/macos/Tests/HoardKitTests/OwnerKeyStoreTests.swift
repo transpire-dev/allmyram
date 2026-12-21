@@ -175,6 +175,22 @@ import Testing
         #expect(try Data(contentsOf: dir.owner) == before)
     }
 
+    @Test func makeOwnerLeavesKeyAloneWhenItsDirectoryCannotBeSearched() throws {
+        let dir = Dir()
+        let s = store(dir)
+        _ = try s.makeOwner(prompts: true)
+        let before = try Data(contentsOf: dir.owner)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: dir.url.path)
+        let unlock = { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.url.path) }
+        defer { unlock() }
+        #expect(s.owner == nil)
+        #expect(s.ownerFileExists)
+        #expect(throws: (any Error).self) { try s.makeOwner(prompts: true) }
+        s.settleLeftover(ownerFingerprint: nil)
+        unlock()
+        #expect(try Data(contentsOf: dir.owner) == before)
+    }
+
     @Test func settleLeftoverKeepsAnUnreadableCandidate() throws {
         let dir = Dir()
         let s = store(dir)
