@@ -33,7 +33,7 @@ func stoppedHoard(t *testing.T, a *trusttest.Agent) (starter HoardStarter, calls
 		t.Fatal(err)
 	}
 	calls = new(atomic.Int32)
-	starter = func() error {
+	starter = func(context.Context) error {
 		calls.Add(1)
 		return os.Rename(away, a.Socket)
 	}
@@ -42,7 +42,7 @@ func stoppedHoard(t *testing.T, a *trusttest.Agent) (starter HoardStarter, calls
 
 func TestReachHoardOtherAgent(t *testing.T) {
 	var called atomic.Int32
-	start := func() error { called.Add(1); return nil }
+	start := func(context.Context) error { called.Add(1); return nil }
 	for _, hoardSocket := range []string{filepath.Join(t.TempDir(), "hoard"), ""} {
 		if err := reachHoard(ctx, filepath.Join(t.TempDir(), "other"), hoardSocket, start, time.Second); err != nil {
 			t.Errorf("reachHoard for another agent (hoard socket %q) = %v", hoardSocket, err)
@@ -56,7 +56,7 @@ func TestReachHoardOtherAgent(t *testing.T) {
 func TestReachHoardRunning(t *testing.T) {
 	a := trusttest.StartAgent(t)
 	var called atomic.Int32
-	if err := reachHoard(ctx, a.Socket, a.Socket, func() error { called.Add(1); return nil }, time.Second); err != nil {
+	if err := reachHoard(ctx, a.Socket, a.Socket, func(context.Context) error { called.Add(1); return nil }, time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if called.Load() != 0 {
@@ -78,7 +78,7 @@ func TestReachHoardStartsIt(t *testing.T) {
 func TestReachHoardGivesUp(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "hoard")
 	began := time.Now()
-	err := reachHoard(ctx, socket, socket, func() error { return nil }, 300*time.Millisecond)
+	err := reachHoard(ctx, socket, socket, func(context.Context) error { return nil }, 300*time.Millisecond)
 	if !errors.Is(err, ErrHoardNotRunning) {
 		t.Fatalf("err = %v, want ErrHoardNotRunning", err)
 	}
@@ -90,7 +90,7 @@ func TestReachHoardGivesUp(t *testing.T) {
 func TestReachHoardStartFails(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "hoard")
 	boom := errors.New("open: no such app")
-	err := reachHoard(ctx, socket, socket, func() error { return boom }, time.Second)
+	err := reachHoard(ctx, socket, socket, func(context.Context) error { return boom }, time.Second)
 	if !errors.Is(err, ErrHoardNotRunning) || !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want ErrHoardNotRunning wrapping the starter's error", err)
 	}
@@ -100,7 +100,7 @@ func TestReachHoardEndsWithContext(t *testing.T) {
 	socket := filepath.Join(t.TempDir(), "hoard")
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	err := reachHoard(cancelled, socket, socket, func() error { return nil }, time.Minute)
+	err := reachHoard(cancelled, socket, socket, func(context.Context) error { return nil }, time.Minute)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
@@ -111,7 +111,7 @@ func TestReachHoardCancelledNeverStarts(t *testing.T) {
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
 	var called atomic.Int32
-	err := reachHoard(cancelled, socket, socket, func() error { called.Add(1); return nil }, time.Minute)
+	err := reachHoard(cancelled, socket, socket, func(context.Context) error { called.Add(1); return nil }, time.Minute)
 	if !errors.Is(err, context.Canceled) || called.Load() != 0 {
 		t.Fatalf("err = %v, starter ran %d times; want context.Canceled and no launch", err, called.Load())
 	}
@@ -139,7 +139,7 @@ func TestRenewStartsHoard(t *testing.T) {
 func TestRenewDoesNotStartOtherAgents(t *testing.T) {
 	l, agent := newLaptop(t, time.Hour)
 	l.HoardSocket = filepath.Join(t.TempDir(), "hoard.sock")
-	l.StartHoard = func() error { t.Error("started Hoard for an agent that is not Hoard's"); return nil }
+	l.StartHoard = func(context.Context) error { t.Error("started Hoard for an agent that is not Hoard's"); return nil }
 	must(t, l.RenewDayKey(ctx))
 	if agent.Signs() != 1 {
 		t.Errorf("agent signed %d times, want 1", agent.Signs())
@@ -150,7 +150,7 @@ func TestRenewHoardNeverComesUp(t *testing.T) {
 	l, _ := newLaptop(t, time.Hour)
 	socket := filepath.Join(t.TempDir(), "hoard.sock")
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
-	l.HoardSocket, l.StartHoard, l.HoardWait = socket, func() error { return nil }, 200*time.Millisecond
+	l.HoardSocket, l.StartHoard, l.HoardWait = socket, func(context.Context) error { return nil }, 200*time.Millisecond
 	err := l.RenewDayKey(ctx)
 	if !errors.Is(err, ErrHoardNotRunning) {
 		t.Fatalf("RenewDayKey = %v, want ErrHoardNotRunning", err)
@@ -264,9 +264,9 @@ func TestRenewHoardThatNeverAnswers(t *testing.T) {
 	socket := silentHoard(t)
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
 	l.HoardSocket, l.HoardListWait = socket, 200*time.Millisecond
-	l.StartHoard = func() error { t.Error("started a Hoard that accepts connections"); return nil }
+	l.StartHoard = func(context.Context) error { t.Error("started a Hoard that accepts connections"); return nil }
 	began := time.Now()
-	err := l.RenewDayKey(ctx)
+	err := within(t, 10*time.Second, func() error { return l.RenewDayKey(ctx) })
 	if err == nil || !strings.Contains(err.Error(), "Hoard did not answer") {
 		t.Fatalf("RenewDayKey = %v, want it to say Hoard did not answer", err)
 	}
@@ -281,12 +281,59 @@ func TestInfoHoardThatNeverAnswers(t *testing.T) {
 	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
 	l.HoardSocket, l.HoardListWait = socket, 200*time.Millisecond
 	began := time.Now()
-	info, err := l.Info(ctx)
+	type result struct {
+		info Info
+		err  error
+	}
+	r := within(t, 10*time.Second, func() result { i, err := l.Info(ctx); return result{i, err} })
+	info, err := r.info, r.err
 	must(t, err)
 	if info.AgentErr == nil || !strings.Contains(info.AgentErr.Error(), "Hoard did not answer") {
 		t.Fatalf("AgentErr = %v, want it to say Hoard did not answer", info.AgentErr)
 	}
 	if took := time.Since(began); took > 5*time.Second {
 		t.Errorf("took %v", took)
+	}
+}
+
+// within runs f and fails the test if it has not returned in limit, so that a
+// regressed deadline fails the test instead of hanging it.
+func within[T any](t *testing.T, limit time.Duration, f func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- f() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(limit):
+		t.Fatalf("still waiting after %v", limit)
+		panic("unreachable")
+	}
+}
+
+// A Hoard that starts listening before the wait ends, between polls, is
+// found by the last look at the deadline.
+func TestReachHoardFindsItAtTheDeadline(t *testing.T) {
+	a := trusttest.StartAgent(t)
+	start, calls := stoppedHoard(t, a)
+	// The wait is shorter than the poll interval: no poll happens.
+	if err := reachHoard(ctx, a.Socket, a.Socket, start, hoardPollEvery/4); err != nil {
+		t.Fatalf("reachHoard = %v, want nil: the socket was up at the deadline", err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("the starter ran %d times", calls.Load())
+	}
+}
+
+// Cancelling while the launch runs is the caller's cancellation, not a
+// failure to start Hoard.
+func TestReachHoardCancelledDuringLaunch(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "hoard")
+	limited, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	block := func(c context.Context) error { <-c.Done(); return errors.New("signal: killed") }
+	err := within(t, 5*time.Second, func() error { return reachHoard(limited, socket, socket, block, time.Minute) })
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrHoardNotRunning) {
+		t.Fatalf("err = %v, want the context's error", err)
 	}
 }

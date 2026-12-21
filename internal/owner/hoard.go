@@ -23,9 +23,9 @@ import (
 	"allmyram.org/internal/laptopdir"
 )
 
-// HoardStarter launches the Hoard app. It returns once the launch has been
-// asked for, not once Hoard's ssh-agent answers.
-type HoardStarter func() error
+// HoardStarter launches the Hoard app, and gives up when ctx ends. It returns
+// once the launch has been asked for, not once Hoard's ssh-agent answers.
+type HoardStarter func(ctx context.Context) error
 
 // HoardStartWait is how long a command waits for Hoard's ssh-agent to answer
 // after launching Hoard.
@@ -57,7 +57,7 @@ func hoardSocketFor(home string) string {
 // binary is the one inside Hoard.app it opens that app, so the Hoard that
 // shipped with this allmyram is the one that starts; otherwise it opens
 // whichever Hoard macOS finds by bundle identifier.
-func StartHoard() error {
+func StartHoard(ctx context.Context) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -66,7 +66,10 @@ func StartHoard() error {
 		exe = resolved
 	}
 	args := hoardLaunchArgs(exe)
-	if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput(); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -104,7 +107,11 @@ func reachHoard(ctx context.Context, socket, hoardSocket string, start HoardStar
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := start(); err != nil {
+	if err := start(ctx); err != nil {
+		// The caller's own cancellation is not a failure to start Hoard.
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		return fmt.Errorf("%w: %w", ErrHoardNotRunning, err)
 	}
 	deadline := time.NewTimer(wait)
@@ -116,6 +123,10 @@ func reachHoard(ctx context.Context, socket, hoardSocket string, start HoardStar
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline.C:
+			// Hoard may have come up since the last poll.
+			if hoardAnswers(ctx, socket) {
+				return nil
+			}
 			return ErrHoardNotRunning
 		case <-tick.C:
 			if hoardAnswers(ctx, socket) {
