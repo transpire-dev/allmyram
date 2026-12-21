@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -820,8 +821,15 @@ func TestInitCommandWithoutKeyNeedsHoard(t *testing.T) {
 	scratchHome(t)
 	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
 	code, _, errs := runCmd(t, "init", "--config", configPath)
-	if code != 1 || !strings.Contains(errs, "Hoard") && !strings.Contains(errs, "--owner-key") {
-		t.Errorf("init without a key: code=%d stderr=%q, want 1 pointing at Hoard or --owner-key", code, errs)
+	if code != 1 {
+		t.Errorf("init without a key: code=%d stderr=%q, want 1", code, errs)
+	}
+	// Off a Mac there is no Hoard to name; the other text holds there too.
+	if runtime.GOOS == "darwin" && !strings.Contains(errs, "open Hoard and choose Set Up, or pass --owner-key") {
+		t.Errorf("stderr %q lacks the way forward", errs)
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("init wrote files after a refusal (stat: %v)", err)
 	}
 }
 

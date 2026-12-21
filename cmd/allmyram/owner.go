@@ -64,8 +64,8 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	opts := owner.InitOptions{
 		ConfigPath: path, AgentSocket: *agentSocket, OwnerFingerprint: *ownerKey, NewOwner: *newOwner,
 	}
-	// Hoard is a Mac app; elsewhere the owner key is always named.
-	if runtime.GOOS == "darwin" {
+	// Hoard is a Mac app, and its key is used only when none is named.
+	if *ownerKey == "" && runtime.GOOS == "darwin" {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			fmt.Fprintf(stderr, "allmyram init: %v\n", err)

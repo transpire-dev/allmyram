@@ -126,9 +126,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	hasOwnerPub := err == nil
 	// An owner.pub without a client.json is a first setup that stopped
-	// before the end; it may be finished.
-	if hasOwnerPub && configExists && !opts.NewOwner {
-		return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", ownerPubPath)
+	// before the end; it may be finished, but only with the key it holds.
+	if hasOwnerPub && !opts.NewOwner {
+		held, _, _, _, parseErr := ssh.ParseAuthorizedKey(heldPub)
+		if configExists || parseErr != nil || !bytes.Equal(held.Marshal(), ownerPub.Marshal()) {
+			return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", ownerPubPath)
+		}
 	}
 	// Replacing the owner with the key it already has would only drop the
 	// runners. When the key was not named, that is likely a slip; naming the
@@ -240,7 +243,7 @@ const hoardListTimeout = 5 * time.Second
 func HoardKey(ctx context.Context, socket string) (ssh.PublicKey, error) {
 	keys, err := trust.AgentKeys(ctx, socket)
 	if err != nil {
-		return nil, fmt.Errorf("Hoard's ssh-agent at %s did not answer (is Hoard running?): %w", socket, err)
+		return nil, fmt.Errorf("the ssh-agent Hoard serves at %s did not answer: %w; open Hoard and choose Set Up, or pass --owner-key", socket, err)
 	}
 	switch len(keys) {
 	case 1:

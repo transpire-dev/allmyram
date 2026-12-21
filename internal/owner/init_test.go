@@ -463,8 +463,11 @@ func TestInitHoardNobodyAnswers(t *testing.T) {
 	opts, _, _ := hoardFixture(t)
 	opts.HoardSocket = filepath.Join(t.TempDir(), "nobody")
 	_, err := Init(ctx, opts)
-	if err == nil || !strings.Contains(err.Error(), "Hoard") || errors.Is(err, ErrNoHoardKey) {
-		t.Fatalf("err = %v, want a dial error naming Hoard", err)
+	if err == nil || !strings.Contains(err.Error(), "open Hoard and choose Set Up, or pass --owner-key") || errors.Is(err, ErrNoHoardKey) {
+		t.Fatalf("err = %v, want a dial error with the way forward", err)
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, want the dial error wrapped", err)
 	}
 }
 
@@ -545,4 +548,34 @@ func TestInitExistingOwnerStillRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	wantSigns(t, hoard, 2)
+}
+
+// An owner.pub left by a stopped setup is finished only with the key it
+// holds; another key, or a file that is no key, is another owner's.
+func TestInitRefusesOwnerPubOfAnotherKey(t *testing.T) {
+	for name, content := range map[string]func(t *testing.T) []byte{
+		"another key": func(t *testing.T) []byte {
+			return ssh.MarshalAuthorizedKey(trusttest.StartAgent(t).AddP256Owner(t))
+		},
+		"not a key": func(t *testing.T) []byte { return []byte("garbage\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			opts, hoard, _ := hoardFixture(t)
+			dir := filepath.Dir(opts.ConfigPath)
+			must(t, os.Mkdir(dir, 0o700))
+			pubPath := filepath.Join(dir, laptopdir.OwnerPubFile)
+			held := content(t)
+			must(t, laptopdir.WriteSecret(pubPath, held))
+			_, err := Init(ctx, opts)
+			if err == nil || !strings.Contains(err.Error(), "already has an owner") {
+				t.Fatalf("err = %v", err)
+			}
+			got, err := os.ReadFile(pubPath)
+			must(t, err)
+			if string(got) != string(held) {
+				t.Error("owner.pub was overwritten")
+			}
+			wantSigns(t, hoard, 0)
+		})
+	}
 }
