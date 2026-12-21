@@ -460,10 +460,10 @@ import Testing
 
     @Test func replaceQuestionNamesRunnersAndSinks() async throws {
         let dir = Dir()
-        let (cli, _) = try inHoard(dir)
+        let (cli, fp) = try inHoard(dir)
         let m = model(dir, cli)
         await m.refresh()
-        #expect(m.replaceQuestion == "Hoard will make a new owner key and set this laptop up with it. This laptop will drop the runners smaug and onyx, and the sink smaug-sink; rejoin each one afterwards.")
+        #expect(m.replaceQuestion == "Hoard will make a new owner key and set this laptop up with it, in place of the owner key \(fp). This laptop will drop the runners smaug and onyx, and the sink smaug-sink; rejoin each one afterwards.")
         #expect(m.replaceConfirmTitle == "Make New Key")
 
         cli.change { $0.state.runners = ["smaug", "onyx", "alpha"]; $0.state.sinks = [] }
@@ -472,14 +472,70 @@ import Testing
 
         cli.change { $0.state.runners = []; $0.state.sinks = [] }
         await m.refresh()
-        #expect(m.replaceQuestion == "Hoard will make a new owner key and set this laptop up with it. No runners or sinks have joined, so nothing will be dropped.")
+        #expect(m.replaceQuestion == "Hoard will make a new owner key and set this laptop up with it, in place of the owner key \(fp). No runners or sinks have joined, so nothing will be dropped.")
     }
 
     @Test func moveToHoardQuestion() async {
         let m = model(Dir(), FakeCLI(Self.state(socket: Self.otherSocket, runners: ["smaug"], sinks: [])))
         await m.refresh()
-        #expect(m.replaceQuestion == "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key in the other ssh-agent. This laptop will drop the runner smaug; rejoin each one afterwards.")
+        #expect(m.replaceQuestion == "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key SHA256:old in the other ssh-agent. This laptop will drop the runner smaug; rejoin each one afterwards.")
         #expect(m.replaceConfirmTitle == "Move to Hoard")
+    }
+
+    /// The question names the owner key it covers from the same snapshot as
+    /// its lists, so a later read changes none of them.
+    @Test func theQuestionNamesTheOwnerKeyItWasAskedFor() async throws {
+        let dir = Dir()
+        let (cli, fp) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        cli.change { $0.state.ownerFingerprint = "SHA256:someone-else" }
+        await m.refresh()
+        #expect(m.replaceQuestion.contains("in place of the owner key \(fp)."))
+    }
+
+    @Test func dismissingTheQuestionThenConfirmingRunsNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        m.isAskingToReplace = false
+        await m.confirmReplace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == nil)
+        // Nothing was agreed: Try Again only asks.
+        await m.replace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.isAskingToReplace)
+    }
+
+    /// The owner key became a leftover candidate behind Hoard's back, and
+    /// the question named it: that is what the owner agreed to.
+    @Test func aCandidateTheQuestionNamedAsOwnerIsAgreedTo() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let candidateFP = fingerprint(try dir.store.makeCandidate(prompts: true))
+        cli.change { $0.state.ownerFingerprint = candidateFP }
+        let m = model(dir, cli)
+        await confirm(m)
+        #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true)])
+    }
+
+    /// The question named the original owner and the laptop moved to the
+    /// candidate before the first init: nothing runs, and it asks again.
+    @Test func theFirstInitNeedsTheOwnerTheQuestionNamed() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let candidateFP = fingerprint(try dir.store.makeCandidate(prompts: true))
+        let m = model(dir, cli)
+        await m.askToReplace()
+        cli.change { $0.state.ownerFingerprint = candidateFP }
+        await m.confirmReplace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
+        await m.replace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.isAskingToReplace)
     }
 
     @Test func replacePromotesOnSuccess() async throws {

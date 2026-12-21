@@ -54,7 +54,12 @@ public final class OwnerKeyModel {
     /// After a replacement: one line per dropped runner and sink.
     public private(set) var rejoinSteps: [String] = []
     /// Whether the question before a replacement is up.
-    public var isAskingToReplace = false
+    /// Whether the question before a replacement is up. Putting it down,
+    /// by any route, drops what it asked: only an open question can be
+    /// confirmed.
+    public var isAskingToReplace = false {
+        didSet { if !isAskingToReplace { asked = nil } }
+    }
 
     /// The last state `setup-state` gave.
     private var lastState: SetupState?
@@ -86,6 +91,9 @@ public final class OwnerKeyModel {
         var runners: [String]
         var sinks: [String]
         var fromAnotherAgent: Bool
+        /// An `init` has run under this agreement, so the laptop may name
+        /// the candidate as its owner because of it.
+        var initRan = false
     }
 
     /// `store` is nil when Hoard can't keep a key, as outside its bundle.
@@ -322,9 +330,15 @@ public final class OwnerKeyModel {
     /// Asked before a replacement: every runner and sink it drops.
     public var replaceQuestion: String {
         let question = toAsk
-        let lead = question.fromAnotherAgent
-            ? "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key in the other ssh-agent."
-            : "Hoard will make a new owner key and set this laptop up with it."
+        let owner = question.ownerFingerprint
+        let lead: String
+        if question.fromAnotherAgent {
+            lead = "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key "
+                + (owner.isEmpty ? "" : owner + " ") + "in the other ssh-agent."
+        } else {
+            lead = "Hoard will make a new owner key and set this laptop up with it"
+                + (owner.isEmpty ? "." : ", in place of the owner key \(owner).")
+        }
         let runners = question.runners
         let sinks = question.sinks
         var dropped: [String] = []
@@ -360,7 +374,6 @@ public final class OwnerKeyModel {
     /// question it does nothing.
     public func confirmReplace() async {
         guard store != nil, !isWorking, let question = asked else { return }
-        asked = nil
         confirmed = question
         isAskingToReplace = false
         await replace()
@@ -431,6 +444,7 @@ public final class OwnerKeyModel {
             // fails, Try Again may run init again while the laptop still
             // matches what the owner agreed to.
             do {
+                confirmed?.initRan = true
                 result = try await initLaptop(fingerprint, true)
                 confirmed = nil
             } catch {
@@ -463,10 +477,11 @@ public final class OwnerKeyModel {
 
     /// Whether `init --new-owner` would drop only what the owner confirmed:
     /// no runner or sink beyond those named, and the owner key the one
-    /// confirmed or the candidate (an earlier `init` got that far).
+    /// confirmed, or the candidate once an `init` under this agreement could
+    /// have made it so.
     private func matches(_ s: SetupState, _ c: Asked, candidate: String) -> Bool {
         Set(s.runners).isSubset(of: Set(c.runners)) && Set(s.sinks).isSubset(of: Set(c.sinks))
-            && (s.ownerFingerprint == c.ownerFingerprint || s.ownerFingerprint == candidate)
+            && (s.ownerFingerprint == c.ownerFingerprint || (c.initRan && s.ownerFingerprint == candidate))
     }
 
     /// Whether the laptop may already trust the candidate: `setup-state`
