@@ -723,8 +723,6 @@ import Testing
         #expect(cli.calls.count == 1)
     }
 
-    /// Opening the replacement question while the setup screen still shows
-    /// its result leaves that result for Done.
     /// Asking to replace while the setup screen still shows its result
     /// finishes that result, so the replacement's outcome never lands there.
     @Test func askingToReplaceFinishesTheSetupResult() async throws {
@@ -769,6 +767,37 @@ import Testing
         let work = m.confirmReplace()
         await work.value
         await m.pendingDismissal?.value
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    /// Try Again while a question is open, and the laptop can't be read:
+    /// the stale question closes and the error shows.
+    @Test func askingAgainThatFailsClosesTheOpenQuestion() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        #expect(m.isAskingToReplace)
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.replace()
+        #expect(!m.isAskingToReplace)
+        #expect(m.outcome == .failed("allmyram setup-state: boom"))
+        await m.confirmReplace().value
+        #expect(cli.calls.isEmpty)
+    }
+
+    /// Confirming takes the model at once: a Try Again in the same turn does
+    /// nothing, and the returned task ends with the replacement's outcome.
+    @Test func confirmingReservesTheReplacement() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        let work = m.confirmReplace()
+        #expect(m.isWorking)
+        await m.replace()
+        await work.value
         #expect(cli.calls.count == 1)
         #expect(m.outcome?.isDone == true)
     }

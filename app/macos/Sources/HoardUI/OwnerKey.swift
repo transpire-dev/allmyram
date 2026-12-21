@@ -394,9 +394,11 @@ public final class OwnerKeyModel {
         outcome = nil
         lastAction = nil
         rejoinSteps = []
-        // A new question withdraws any agreement to an older one.
+        // A new question withdraws any agreement to an older one, and
+        // closes one still open.
         asked = nil
         confirmed = nil
+        isAskingToReplace = false
         questionNumber += 1
         guard case .success(let s) = await read(), replaceButtonTitle != nil else { return }
         asked = Asked(ownerFingerprint: s.ownerFingerprint, runners: s.runners, sinks: s.sinks,
@@ -416,7 +418,11 @@ public final class OwnerKeyModel {
         asked = nil
         confirmed = question
         isAskingToReplace = false
-        return Task { await self.replace() }
+        // Taken now, so nothing else starts before the task runs, and
+        // awaiting the task sees the replacement's outcome.
+        work = .replacing
+        isWorking = true
+        return Task { await self.runReplacement() }
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
@@ -435,7 +441,7 @@ public final class OwnerKeyModel {
     /// or once the laptop no longer matches what was, it runs nothing and
     /// puts the question again.
     public func replace() async {
-        guard let store, !isWorking else { return }
+        guard store != nil, !isWorking else { return }
         // A promotion left over from an init that worked needs no
         // confirmation; anything that would run init does.
         guard confirmed != nil || initDoneForCandidate != nil else {
@@ -451,6 +457,15 @@ public final class OwnerKeyModel {
         }
         work = .replacing
         isWorking = true
+        await runReplacement()
+    }
+
+    /// The replacement itself, with `isWorking` already taken for it.
+    private func runReplacement() async {
+        guard let store else {
+            isWorking = false
+            return
+        }
         defer { isWorking = false }
         outcome = nil
         rejoinSteps = []
