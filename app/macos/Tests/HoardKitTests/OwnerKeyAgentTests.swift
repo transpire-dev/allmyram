@@ -131,10 +131,11 @@ import Testing
         defer { key.release() }
         let agent = place.agent([key])
         #expect(try agent.start())
+        defer { agent.stop() }
 
         let client = try AgentClient(place.socket, timeout: 1)
         client.write(framed(signRequest(key, Data("x".utf8))))
-        key.waitUntilAsked()
+        try #require(key.waitUntilAsked())
         let stopped = ContinuousClock.now
         agent.stop()
         #expect(client.readToEnd() == Data())
@@ -169,6 +170,20 @@ import Testing
         #expect(run.status == 0)
     }
 
+    @Test func aFileAtTheSocketPathIsLeftAlone() throws {
+        let place = try AgentPlace()
+        try Data("not a socket".utf8).write(to: place.socket)
+
+        let agent = place.agent([])
+        #expect(throws: OwnerKeyAgent.SocketPathTaken.self) { try agent.start() }
+        #expect(try Data(contentsOf: place.socket) == Data("not a socket".utf8))
+        // The failed start leaves the lock free for the next one.
+        try FileManager.default.removeItem(at: place.socket)
+        let next = place.agent([])
+        #expect(try next.start())
+        next.stop()
+    }
+
     @Test func listingWhileSigningWaits() throws {
         let place = try AgentPlace()
         let key = BlockingKey()
@@ -179,7 +194,12 @@ import Testing
 
         let signer = try AgentClient(place.socket)
         signer.write(framed(signRequest(key, Data("x".utf8))))
-        key.waitUntilAsked()
+        try #require(key.waitUntilAsked())
+
+        // A raw listing first, whose read has a deadline: if a waiting
+        // signature held up listings, ssh-add would hang the suite.
+        let lister = try AgentClient(place.socket)
+        #expect(try lister.ask(Data([11]))?.first == 12)
 
         let run = try place.run("/usr/bin/ssh-add", ["-l"])
         #expect(run.status == 0)
@@ -388,6 +408,7 @@ private final class BlockingKey: OwnerKeySigner {
         throw Refused()
     }
 
-    func waitUntilAsked() { asked.wait() }
+    /// False if the agent never called the signer.
+    func waitUntilAsked() -> Bool { asked.wait(timeout: .now() + 10) == .success }
     func release() { answered.signal() }
 }

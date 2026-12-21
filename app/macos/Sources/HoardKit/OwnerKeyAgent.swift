@@ -25,6 +25,13 @@ public final class OwnerKeyAgent: Sendable {
         }
     }
 
+    /// Something other than a socket is at the socket's path; the agent
+    /// leaves it alone rather than delete what it didn't make.
+    public struct SocketPathTaken: Error, CustomStringConvertible {
+        public let path: String
+        public var description: String { "something other than a socket is at the agent's socket path: \(path)" }
+    }
+
     /// The longest request body the agent reads; a longer one closes the connection.
     static let maxMessage = 262_144
     static let comment = "allmyram owner key"
@@ -87,13 +94,21 @@ public final class OwnerKeyAgent: Sendable {
                 throw Self.posixError(error)
             }
 
-            // Holding the lock means any socket file here is a dead agent's.
-            unlink(path)
+            // Holding the lock means a socket here is a dead agent's.
+            var existing = Darwin.stat()
+            if lstat(path, &existing) == 0 {
+                guard existing.st_mode & S_IFMT == S_IFSOCK else {
+                    close(lockFD)
+                    throw SocketPathTaken(path: path)
+                }
+                unlink(path)
+            }
             let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
             var pipeFDs: [Int32] = [-1, -1]
+            var bound: Int32 = -1
             func undo() {
                 for fd in [listener] + pipeFDs where fd >= 0 { close(fd) }
-                unlink(path)
+                if bound == 0 { unlink(path) }
                 close(lockFD)
             }
             guard listener >= 0 else {
@@ -102,7 +117,7 @@ public final class OwnerKeyAgent: Sendable {
                 throw Self.posixError(error)
             }
             _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
-            let bound = withUnsafePointer(to: &address) {
+            bound = withUnsafePointer(to: &address) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
                 }
