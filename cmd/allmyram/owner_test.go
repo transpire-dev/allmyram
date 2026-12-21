@@ -908,8 +908,10 @@ func TestInfoAgentLineWords(t *testing.T) {
 			[]string{"does not offer the owner key", "--owner-key SHA256:...", "--agent-socket"}, []string{"Secretive", "Hoard"}},
 		{"Hoard without the key", withHoard(info, nil),
 			[]string{"Hoard does not offer the owner key: it is lost (make a new one in Hoard's Settings)"}, []string{"init", "Secretive"}},
-		{"Hoard not running", withHoard(info, fmt.Errorf("x: %w", owner.ErrHoardNotRunning)),
-			[]string{"Hoard isn't running"}, []string{"init"}},
+		{"Hoard not running", withHoard(info, owner.ErrHoardNotRunning),
+			[]string{"Hoard isn't running"}, []string{"init", "failed"}},
+		{"Hoard would not start", withHoard(info, fmt.Errorf("%w: %w", owner.ErrHoardNotRunning, errors.New("open: no such app"))),
+			[]string{"Hoard isn't running, and starting it failed: open: no such app"}, []string{"init"}},
 		{"Hoard with the key", func() owner.Info { i := withHoard(info, nil); i.OwnerInAgent = true; return i }(),
 			[]string{"offers the owner key"}, nil},
 	} {

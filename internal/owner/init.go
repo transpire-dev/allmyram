@@ -81,9 +81,20 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		if opts.HoardSocket == "" {
 			return InitResult{}, errors.New("no owner key named: pass --owner-key")
 		}
-		// A Hoard that will not start is reported by HoardKey's own dial
-		// error, which says how to go on without it.
-		_ = (&Laptop{HoardSocket: opts.HoardSocket, StartHoard: opts.StartHoard, HoardWait: opts.HoardWait}).reachHoard(ctx, opts.HoardSocket)
+		start, wait := opts.StartHoard, opts.HoardWait
+		if start == nil {
+			start = StartHoard
+		}
+		if wait == 0 {
+			wait = HoardStartWait
+		}
+		if err := reachHoard(ctx, opts.HoardSocket, opts.HoardSocket, start, wait); err != nil {
+			if errors.Is(err, ErrHoardNotRunning) {
+				// A Mac with no Hoard installed lands here too.
+				err = fmt.Errorf("%w; open Hoard and choose Set Up, or pass --owner-key", err)
+			}
+			return InitResult{}, err
+		}
 		listing, cancel := context.WithTimeout(ctx, hoardListTimeout)
 		ownerPub, err = HoardKey(listing, opts.HoardSocket)
 		cancel()

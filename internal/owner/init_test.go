@@ -491,11 +491,33 @@ func TestInitHoardNobodyAnswers(t *testing.T) {
 	opts, _, _ := hoardFixture(t)
 	opts.HoardSocket = filepath.Join(t.TempDir(), "nobody")
 	_, err := Init(ctx, opts)
-	if err == nil || !strings.Contains(err.Error(), "open Hoard and choose Set Up, or pass --owner-key") || errors.Is(err, ErrNoHoardKey) {
-		t.Fatalf("err = %v, want a dial error with the way forward", err)
+	wantHoardWontStart(t, opts, err)
+}
+
+func TestInitHoardStartFails(t *testing.T) {
+	opts, _, _ := hoardFixture(t)
+	opts.HoardSocket = filepath.Join(t.TempDir(), "nobody")
+	boom := errors.New("open: no such app")
+	opts.StartHoard = func() error { return boom }
+	_, err := Init(ctx, opts)
+	wantHoardWontStart(t, opts, err)
+	if !errors.Is(err, boom) {
+		t.Errorf("err = %v, want the starter's error wrapped", err)
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("err = %v, want the dial error wrapped", err)
+}
+
+// wantHoardWontStart checks Init's refusal when Hoard could not be started:
+// ErrHoardNotRunning, the two ways forward, and nothing written.
+func wantHoardWontStart(t *testing.T, opts InitOptions, err error) {
+	t.Helper()
+	if !errors.Is(err, ErrHoardNotRunning) || errors.Is(err, ErrNoHoardKey) {
+		t.Fatalf("err = %v, want ErrHoardNotRunning", err)
+	}
+	if !strings.HasSuffix(err.Error(), "open Hoard and choose Set Up, or pass --owner-key") {
+		t.Errorf("err = %v, want it to end with the way forward", err)
+	}
+	if _, err := os.Stat(filepath.Dir(opts.ConfigPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the config directory exists after a refusal (stat: %v)", err)
 	}
 }
 

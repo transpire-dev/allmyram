@@ -103,6 +103,17 @@ func TestReachHoardEndsWithContext(t *testing.T) {
 	}
 }
 
+func TestReachHoardCancelledNeverStarts(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "hoard")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	var called atomic.Int32
+	err := reachHoard(cancelled, socket, socket, func() error { called.Add(1); return nil }, time.Minute)
+	if !errors.Is(err, context.Canceled) || called.Load() != 0 {
+		t.Fatalf("err = %v, starter ran %d times; want context.Canceled and no launch", err, called.Load())
+	}
+}
+
 func TestErrHoardNotRunningText(t *testing.T) {
 	if got, want := ErrHoardNotRunning.Error(), "Hoard holds the owner key and isn't running; open Hoard and try again"; got != want {
 		t.Errorf("ErrHoardNotRunning = %q, want %q", got, want)

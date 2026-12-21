@@ -313,7 +313,12 @@ func printInfo(w io.Writer, info owner.Info, configPath string, now time.Time) {
 	fmt.Fprintf(tw, "owner key:\t%s\n", info.OwnerFingerprint)
 	switch {
 	case errors.Is(info.AgentErr, owner.ErrHoardNotRunning):
-		fmt.Fprintf(tw, "agent:\tHoard isn't running\n")
+		// A failed launch wraps its error after ErrHoardNotRunning's text.
+		if cause, ok := strings.CutPrefix(info.AgentErr.Error(), owner.ErrHoardNotRunning.Error()+": "); ok {
+			fmt.Fprintf(tw, "agent:\tHoard isn't running, and starting it failed: %s\n", cause)
+		} else {
+			fmt.Fprintf(tw, "agent:\tHoard isn't running\n")
+		}
 	case info.AgentErr != nil:
 		fmt.Fprintf(tw, "agent:\tcannot be reached: %v\n", info.AgentErr)
 	case info.OwnerInAgent:

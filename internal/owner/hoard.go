@@ -95,11 +95,14 @@ func hoardAnswers(ctx context.Context, socket string) bool {
 // reachHoard makes sure that, when socket is Hoard's (hoardSocket), Hoard's
 // ssh-agent answers: if it does not, it runs start and polls for up to wait.
 // Any other agent is none of its business and gets nil at once. It fails with
-// ErrHoardNotRunning, wrapping start's error if that is why, and with ctx's
-// error when ctx ends first.
+// ErrHoardNotRunning, wrapping start's error if that is why (as "<ErrHoardNotRunning>: <start's error>"),
+// and with ctx's error, without launching anything, when ctx has ended.
 func reachHoard(ctx context.Context, socket, hoardSocket string, start HoardStarter, wait time.Duration) error {
 	if hoardSocket == "" || socket != hoardSocket || hoardAnswers(ctx, socket) {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	if err := start(); err != nil {
 		return fmt.Errorf("%w: %w", ErrHoardNotRunning, err)
