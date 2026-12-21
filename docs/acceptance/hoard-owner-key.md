@@ -303,7 +303,8 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
    output, exactly. Do not conclude from a command still running that Hoard
    raised a dialog; step 5 says what to look for.
 5. Unlock the screen at the Mac. Record whether a macOS dialog was on screen
-   and, if so, which app it names and what it says; cancel it. If the renewal was still
+   and, if so, which app it names and what it says; cancel it only if it names
+   Hoard and the day-key renewal under test. If the renewal was still
    waiting, record what it prints now and its exit status.
 6. Quit Hoard. Lock the screen again, and from the ssh session run
    `allmyram info`, which starts Hoard. Record what it prints.
