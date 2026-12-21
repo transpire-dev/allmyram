@@ -283,6 +283,23 @@ final class HoardE2ETests: XCTestCase {
         _ = setUp(app, window)
         XCTAssertTrue(runsTable(window).waitForExistence(timeout: 10), "The runs did not appear after Done")
         XCTAssertFalse(window.staticTexts["Set up this laptop"].exists)
+
+        // Renew Day Key runs the real renew-day-key on the scratch laptop.
+        // The row's expiry is fakeserve's, so what is checked here is that
+        // the renewal finished without a failure and serve came back.
+        window.toolbars.radioButtons["Hoard"].click()
+        let renew = window.buttons["renewDayKey"]
+        XCTAssertTrue(renew.waitForExistence(timeout: 10), "The Hoard tab has no Renew Day Key: \(said(window))")
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: renew)], timeout: 15)
+        renew.click()
+        let waiting = window.descendants(matching: .any).matching(shows("Waiting for the owner key")).firstMatch
+        let finished = NSPredicate { _, _ in renew.exists && renew.isEnabled && !waiting.exists }
+        wait(for: [expectation(for: finished, evaluatedWith: renew)], timeout: 120)
+        XCTAssertFalse(window.descendants(matching: .any).matching(shows("The day key was not renewed")).firstMatch.exists,
+                       "The renewal failed: \(said(window))")
+        XCTAssertTrue(window.staticTexts["All well"].waitForExistence(timeout: 30),
+                      "serve did not come back after the renewal: \(said(window))")
+        XCTAssertTrue(window.staticTexts["Day key"].exists, "The day key's row is gone: \(said(window))")
     }
 
     /// The question's two answers through the real dialog: Cancel changes
