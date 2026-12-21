@@ -178,10 +178,7 @@ import Testing
         #expect(throws: OwnerKeyAgent.SocketPathTaken.self) { try agent.start() }
         #expect(try Data(contentsOf: place.socket) == Data("not a socket".utf8))
         // The failed start leaves the lock free for the next one.
-        try FileManager.default.removeItem(at: place.socket)
-        let next = place.agent([])
-        #expect(try next.start())
-        next.stop()
+        #expect(place.lockIsFree())
     }
 
     @Test func listingWhileSigningWaits() throws {
@@ -216,9 +213,41 @@ import Testing
         #expect(try next.start())
         next.stop()
     }
+
+    @Test func aBrokenListenerReleasesTheSocketAndLock() throws {
+        let place = try AgentPlace()
+        let agent = place.agent([])
+        #expect(try agent.start())
+        defer { agent.stop() }
+
+        try #require(agent.breakListeningForTesting(timeout: .now() + 10))
+
+        #expect(!FileManager.default.fileExists(atPath: place.socket.path))
+        #expect(place.lockIsFree())
+    }
+
+    /// The deadline the other tests rely on to fail rather than hang when the
+    /// agent stops answering.
+    @Test func aSilentAgentTimesOutTheTool() throws {
+        let place = try AgentPlace()
+        let fd = try place.listenWithoutAnswering()
+        defer { close(fd) }
+        #expect(throws: ToolTimedOut.self) {
+            try place.run("/usr/bin/ssh-add", ["-l"], deadline: .milliseconds(500))
+        }
+    }
+
+    @Test func helperAddressRefusesALongPath() {
+        #expect(throws: POSIXError.self) { try unixAddress(String(repeating: "s", count: 104)) }
+    }
 }
 
 // MARK: - Helpers
+
+private struct ToolTimedOut: Error, CustomStringConvertible {
+    let tool: String
+    var description: String { "\(tool) did not finish before its deadline" }
+}
 
 /// A short temp directory for the socket and lock: macOS caps a unix
 /// socket's path at 104 bytes, which NSTemporaryDirectory's path eats.
@@ -239,21 +268,60 @@ private final class AgentPlace {
         OwnerKeyAgent(socket: socket, lock: lock, keys: { keys })
     }
 
+    /// Whether the lock can be taken within a few seconds. The wait is a
+    /// blocking flock, not a single try: a child process another test is
+    /// spawning at that moment briefly shares every open file, the agent's
+    /// lock included, until its exec closes them, so a single try can lose.
+    func lockIsFree() -> Bool {
+        let path = lock.path
+        let taken = DispatchSemaphore(value: 0)
+        Thread {
+            let fd = open(path, O_RDWR | O_CLOEXEC)
+            guard fd >= 0 else { return }
+            if flock(fd, LOCK_EX) == 0 { taken.signal() }
+            close(fd)
+        }.start()
+        return taken.wait(timeout: .now() + 5) == .success
+    }
+
     /// A socket file nobody listens on, as a crashed Hoard leaves it.
     func leaveStaleSocket() throws {
+        close(try bound())
+    }
+
+    /// A socket that takes connections and never answers them; the caller closes it.
+    func listenWithoutAnswering() throws -> Int32 {
+        let fd = try bound()
+        guard listen(fd, 4) == 0 else {
+            close(fd)
+            throw POSIXError(POSIXErrorCode(rawValue: errno)!)
+        }
+        return fd
+    }
+
+    private func bound() throws -> Int32 {
         let fd = socket_unix()
-        defer { close(fd) }
-        var address = unixAddress(socket.path)
+        var address = try unixAddress(socket.path)
         let bound = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard bound == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
+        guard bound == 0 else {
+            close(fd)
+            throw POSIXError(POSIXErrorCode(rawValue: errno)!)
+        }
+        return fd
     }
 
     /// Runs an OpenSSH tool against the agent; stdout and stderr together.
-    func run(_ tool: String, _ arguments: [String], input: URL? = nil) throws -> (status: Int32, output: String) {
+    /// OpenSSH has no deadline of its own for an agent that doesn't answer,
+    /// so a tool still running at `deadline` is killed and the test fails.
+    /// The tools print a few lines, well under a pipe's buffer, so reading
+    /// after the exit can't block them.
+    func run(_ tool: String, _ arguments: [String], input: URL? = nil, deadline: Duration = .seconds(10))
+        throws -> (status: Int32, output: String)
+    {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: tool)
         p.arguments = arguments
@@ -262,9 +330,17 @@ private final class AgentPlace {
         p.standardOutput = out
         p.standardError = out
         p.standardInput = try input.map { try FileHandle(forReadingFrom: $0) } ?? FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         try p.run()
+        let (seconds, attoseconds) = deadline.components
+        let nanoseconds = Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
+        if exited.wait(timeout: .now() + .nanoseconds(nanoseconds)) == .timedOut {
+            p.terminate()
+            exited.wait()
+            throw ToolTimedOut(tool: tool)
+        }
         let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        p.waitUntilExit()
         return (p.terminationStatus, text)
     }
 }
@@ -276,13 +352,12 @@ private func socket_unix() -> Int32 {
     return fd
 }
 
-private func unixAddress(_ path: String) -> sockaddr_un {
+private func unixAddress(_ path: String) throws -> sockaddr_un {
     var address = sockaddr_un()
+    let bytes = Array(path.utf8)
+    guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { throw POSIXError(.ENAMETOOLONG) }
     address.sun_family = sa_family_t(AF_UNIX)
-    withUnsafeMutableBytes(of: &address.sun_path) { raw in
-        let bytes = Array(path.utf8)
-        raw.copyBytes(from: bytes.prefix(raw.count - 1))
-    }
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
     return address
 }
 
@@ -291,11 +366,11 @@ private final class AgentClient {
     let fd: Int32
 
     init(_ socket: URL, timeout: Int = 10) throws {
+        var address = try unixAddress(socket.path)
         fd = socket_unix()
         // A bounded read, so a test that the agent fails ends instead of hanging.
         var limit = timeval(tv_sec: timeout, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
-        var address = unixAddress(socket.path)
         let connected = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))

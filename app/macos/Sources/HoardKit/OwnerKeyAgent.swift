@@ -3,6 +3,7 @@
 
 import Darwin
 import Foundation
+import os
 import Synchronization
 
 /// An ssh-agent (draft-miller-ssh-agent) on a unix socket that serves only
@@ -44,6 +45,11 @@ public final class OwnerKeyAgent: Sendable {
         static let signResponse: UInt8 = 14
     }
 
+    private static let wakeToStop: UInt8 = 1
+    private static let wakeAsBroken: UInt8 = 2
+
+    private static let log = Logger(subsystem: "org.allmyram.hoard", category: "agent")
+
     private let socket: URL
     private let lock: URL
     private let keys: @Sendable () -> [any OwnerKeySigner]
@@ -51,7 +57,8 @@ public final class OwnerKeyAgent: Sendable {
     private struct Listening {
         let listener: Int32
         let lockFD: Int32
-        /// Written to by `stop()` to end the accept loop's poll.
+        /// Written to by `stop()` to end the accept loop's poll: `Self.wakeToStop`,
+        /// or `Self.wakeAsBroken` from a test standing in for a failed listener.
         let wakeRead: Int32
         let wakeWrite: Int32
         let acceptEnded: DispatchSemaphore
@@ -134,7 +141,9 @@ public final class OwnerKeyAgent: Sendable {
                 acceptEnded: DispatchSemaphore(value: 0))
             state.listening = listening
             let thread = Thread { [self] in
-                acceptLoop(listening)
+                if let failure = acceptLoop(listening) {
+                    endBrokenListening(listening, failure)
+                }
                 listening.acceptEnded.signal()
             }
             thread.name = "Hoard agent listener"
@@ -151,9 +160,42 @@ public final class OwnerKeyAgent: Sendable {
             return state.listening
         }) else { return }
 
-        var wake: UInt8 = 1
+        var wake = Self.wakeToStop
         _ = write(listening.wakeWrite, &wake, 1)
         listening.acceptEnded.wait()
+        release(listening)
+    }
+
+    /// Ends the accept loop as a failed listener would, which a test can't
+    /// provoke for real: macOS's poll doesn't wake for a listening socket
+    /// shut down under it, and running out of file descriptors would take
+    /// the test process with it. Returns whether the loop ended within `timeout`.
+    func breakListeningForTesting(timeout: DispatchTime) -> Bool {
+        guard let listening = state.withLock({ $0.listening }) else { return false }
+        var wake = Self.wakeAsBroken
+        _ = write(listening.wakeWrite, &wake, 1)
+        guard listening.acceptEnded.wait(timeout: timeout) == .success else { return false }
+        // Put the signal back, so a stop() that still finds this listening
+        // (if the release failed to take it) doesn't wait forever.
+        listening.acceptEnded.signal()
+        return true
+    }
+
+    /// Releases what `stop()` would when the listener fails on its own, so a
+    /// socket nobody answers doesn't hold the lock against the next Hoard.
+    /// A `stop()` that got here first does the release itself.
+    private func endBrokenListening(_ listening: Listening, _ failure: String) {
+        let ours = state.withLock { state in
+            guard state.listening?.acceptEnded === listening.acceptEnded else { return false }
+            state.listening = nil
+            return true
+        }
+        guard ours else { return }
+        Self.log.error("The owner key agent stopped listening: \(failure, privacy: .public)")
+        release(listening)
+    }
+
+    private func release(_ listening: Listening) {
         close(listening.listener)
         close(listening.wakeRead)
         close(listening.wakeWrite)
@@ -168,20 +210,45 @@ public final class OwnerKeyAgent: Sendable {
         }
     }
 
-    private func acceptLoop(_ listening: Listening) {
+    /// Accepts connections until `stop()` wakes it, returning nil, or the
+    /// listener fails, returning why.
+    private func acceptLoop(_ listening: Listening) -> String? {
         var fds = [
             pollfd(fd: listening.listener, events: Int16(POLLIN), revents: 0),
             pollfd(fd: listening.wakeRead, events: Int16(POLLIN), revents: 0),
         ]
         while true {
             guard poll(&fds, 2, -1) >= 0 else {
-                if errno == EINTR { continue }
-                return
+                let error = errno
+                if error == EINTR { continue }
+                return "poll failed: \(String(cString: strerror(error)))"
             }
-            if fds[1].revents != 0 { return }
+            if fds[1].revents != 0 {
+                var wake: UInt8 = 0
+                _ = Darwin.read(listening.wakeRead, &wake, 1)
+                return wake == Self.wakeAsBroken ? "broken by a test" : nil
+            }
+            if fds[0].revents & Int16(POLLERR | POLLHUP | POLLNVAL) != 0 {
+                return "the listening socket reported an error (poll revents \(fds[0].revents))"
+            }
             guard fds[0].revents & Int16(POLLIN) != 0 else { continue }
             let connection = accept(listening.listener, nil, nil)
-            guard connection >= 0 else { continue }
+            guard connection >= 0 else {
+                let error = errno
+                switch error {
+                case EINTR, ECONNABORTED:
+                    continue
+                case EMFILE, ENFILE, ENOBUFS, ENOMEM:
+                    // The listener stays readable while the connection waits,
+                    // so retrying at once would spin. Wait a little, or until
+                    // the wake pipe has something for the loop's next poll.
+                    var wake = [pollfd(fd: listening.wakeRead, events: Int16(POLLIN), revents: 0)]
+                    _ = poll(&wake, 1, 100)
+                    continue
+                default:
+                    return "accept failed: \(String(cString: strerror(error)))"
+                }
+            }
             _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
             // A client that hangs up mid-answer must not kill Hoard with SIGPIPE.
             var on: Int32 = 1
