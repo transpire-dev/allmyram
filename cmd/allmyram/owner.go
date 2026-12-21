@@ -406,15 +406,20 @@ func runRenewDayKey(args []string, stdout, stderr io.Writer) int {
 	if err == nil {
 		err = laptop.RenewDayKey(context.Background())
 	}
-	if err == nil {
-		var info owner.Info
-		if info, err = laptop.Info(context.Background()); err == nil {
-			fmt.Fprintf(stdout, "day key: %s\n", describeExpiry(info.DayKeyExpires, time.Now()))
-			return 0
-		}
+	if err != nil {
+		fmt.Fprintf(stderr, "allmyram renew-day-key: %v\n", err)
+		return 1
 	}
-	fmt.Fprintf(stderr, "allmyram renew-day-key: %v\n", err)
-	return 1
+	// The exit status says whether the renewal worked, which Hoard goes by;
+	// a read back that fails after it is only a warning.
+	ex, err := laptop.Expiries()
+	if err != nil {
+		fmt.Fprintln(stdout, "day key: renewed")
+		fmt.Fprintf(stderr, "allmyram renew-day-key: warning: the new day key's end could not be read: %v\n", err)
+		return 0
+	}
+	fmt.Fprintf(stdout, "day key: %s\n", describeExpiry(ex.DayKey, time.Now()))
+	return 0
 }
 
 func runRenew(args []string, stdout, stderr io.Writer) int {

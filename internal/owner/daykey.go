@@ -36,6 +36,9 @@ func (e brokenDayKeyError) Error() string {
 }
 func (e brokenDayKeyError) Unwrap() error { return e.err }
 
+// DayKeyProblem names it for laptopdir.DayKeyProblemOf, so serve reports it.
+func (e brokenDayKeyError) DayKeyProblem() laptopdir.DayKeyProblem { return laptopdir.DayKeyBroken }
+
 // loadDayKey reads the saved day key and checks its certificate at now. It
 // returns errNoDayKey if there is none and errDayKeyExpired if it has ended.
 // A brokenDayKeyError means the files are wrong; other errors (permissions,

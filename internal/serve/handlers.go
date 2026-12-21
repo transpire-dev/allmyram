@@ -192,7 +192,7 @@ func writeHoardError(w http.ResponseWriter, err error, words string) {
 	case errors.Is(err, hoard.ErrLaptopFiles):
 		status = http.StatusInternalServerError
 	}
-	writeJSON(w, status, ErrorBody{Error: words, DayKeyEnded: errors.Is(err, laptopdir.ErrDayKeyEnded)})
+	writeJSON(w, status, ErrorBody{Error: words, DayKeyProblem: laptopdir.DayKeyProblemOf(err)})
 }
 
 // writeError answers status with an ErrorBody of words.

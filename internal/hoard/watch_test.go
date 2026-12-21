@@ -1418,6 +1418,14 @@ func TestWatchDisconnectedCarriesTheSinkStatus(t *testing.T) {
 			SinkStatus{Name: "collector", Asked: true, TooOld: true}},
 		{"unreachable", "collector", errors.New(`lost the connection to sink "collector"`),
 			SinkStatus{Name: "collector", Asked: true}},
+		// The laptop's errors for these, as owner.Laptop gives them from
+		// FollowSink and QuerySink (TestFollowSinkNeverAsksTheAgent).
+		{"day key ended", "collector", fmt.Errorf("%w (or run `allmyram renew-day-key`)", laptopdir.DayKeyError(laptopdir.DayKeyEnded, "the day key has expired; run an allmyram command at a terminal to renew it")),
+			SinkStatus{Name: "collector", Asked: true, DayKeyProblem: laptopdir.DayKeyEnded}},
+		{"no day key", "collector", fmt.Errorf("%w (or run `allmyram renew-day-key`)", laptopdir.DayKeyError(laptopdir.NoDayKey, "the laptop has no day key yet; run an allmyram command at a terminal to make one")),
+			SinkStatus{Name: "collector", Asked: true, DayKeyProblem: laptopdir.NoDayKey}},
+		{"day key broken", "collector", fmt.Errorf("%w (or run `allmyram renew-day-key`)", laptopdir.DayKeyError(laptopdir.DayKeyBroken, "day-key-cert.pub is missing; run `allmyram renew-day-key` to replace the day key")),
+			SinkStatus{Name: "collector", Asked: true, DayKeyProblem: laptopdir.DayKeyBroken}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeLaptop{sink: c.sink, expiries: pictureEx(),
@@ -1437,7 +1445,8 @@ func TestWatchDisconnectedCarriesTheSinkStatus(t *testing.T) {
 				t.Errorf("disconnected's sink = %s; want Health's, %s", got, want)
 			}
 			// What tells the causes apart is in the status itself.
-			if e.Sink.DayKeyBusy != c.want.DayKeyBusy || e.Sink.TooOld != c.want.TooOld || e.Sink.Skipped != c.want.Skipped || e.Sink.Name != c.want.Name ||
+			if e.Sink.DayKeyBusy != c.want.DayKeyBusy || e.Sink.DayKeyProblem != c.want.DayKeyProblem || e.Sink.TooOld != c.want.TooOld ||
+				e.Sink.Skipped != c.want.Skipped || e.Sink.Name != c.want.Name ||
 				e.Sink.Asked != c.want.Asked || e.Sink.Answered {
 				t.Errorf("disconnected's sink = %+v; want %+v", *e.Sink, c.want)
 			}

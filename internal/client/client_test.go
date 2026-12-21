@@ -1630,8 +1630,8 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 		t.Errorf("expired client certificate: %v, want a refusal naming renew-day-key with the config", err)
 	}
 	// A new day key is the remedy, so serve can tell Hoard by this.
-	if _, err := Load(g.configPath, runnerName, Options{}); !errors.Is(err, laptopdir.ErrDayKeyEnded) {
-		t.Errorf("expired client certificate: %v, want ErrDayKeyEnded", err)
+	if _, err := Load(g.configPath, runnerName, Options{}); laptopdir.DayKeyProblemOf(err) != laptopdir.DayKeyEnded {
+		t.Errorf("expired client certificate: %v, want the day key problem ended", err)
 	}
 }
 

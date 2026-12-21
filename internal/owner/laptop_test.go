@@ -222,14 +222,14 @@ func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
 		t.Fatalf("RefreshClientCert = %v, want an error naming %q", err, want)
 	}
 	// serve tells Hoard so by this, never by the words.
-	if !errors.Is(err, laptopdir.ErrDayKeyEnded) {
-		t.Errorf("RefreshClientCert = %v, want ErrDayKeyEnded", err)
+	if got := laptopdir.DayKeyProblemOf(err); got != laptopdir.DayKeyEnded {
+		t.Errorf("RefreshClientCert = %v, day key problem %q, want ended", err, got)
 	}
 	if want := "the day key has expired; run an allmyram command at a terminal to renew it"; !strings.HasPrefix(err.Error(), want) {
 		t.Errorf("RefreshClientCert = %q, want it to start %q, for a terminal", err, want)
 	}
-	if _, err := l.CurrentDayKey(); !errors.Is(err, laptopdir.ErrDayKeyEnded) {
-		t.Errorf("CurrentDayKey = %v, want ErrDayKeyEnded", err)
+	if _, err := l.CurrentDayKey(); laptopdir.DayKeyProblemOf(err) != laptopdir.DayKeyEnded {
+		t.Errorf("CurrentDayKey = %v, want the day key problem ended", err)
 	}
 	wantSigns(t, agent, 0)
 }
@@ -366,6 +366,10 @@ func TestRenewDayKeyReplacesBrokenPair(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "`"+cmdFor(l, "renew-day-key")+"`") {
 				t.Fatalf("EnsureClientCert error %v, want one naming renew-day-key with the config", err)
 			}
+			// serve tells Hoard so by this, as day_key_problem.
+			if got := laptopdir.DayKeyProblemOf(l.RefreshClientCert(ctx)); got != laptopdir.DayKeyBroken {
+				t.Errorf("RefreshClientCert's day key problem is %q, want broken", got)
+			}
 			wantSigns(t, agent, 0)
 			must(t, l.RenewDayKey(ctx))
 			wantSigns(t, agent, 1)
@@ -381,6 +385,25 @@ func TestRenewDayKeyStillRefusesLoosePermissions(t *testing.T) {
 	must(t, os.Chmod(l.Dir.File(laptopdir.DayKeyFile), 0o644))
 	if err := l.RenewDayKey(ctx); err == nil || !strings.Contains(err.Error(), laptopdir.DayKeyFile) {
 		t.Fatalf("got %v, want a refusal naming the day-key file", err)
+	}
+	// A renewal does not mend it, so serve names no day key problem.
+	if got := laptopdir.DayKeyProblemOf(l.RefreshClientCert(ctx)); got != "" {
+		t.Errorf("RefreshClientCert's day key problem is %q, want none", got)
+	}
+	wantSigns(t, agent, 0)
+}
+
+// With no day key, RefreshClientCert fails in a terminal's words, and names
+// the problem for serve, so Hoard offers the renewal that makes one.
+func TestRefreshClientCertWithNoDayKey(t *testing.T) {
+	l, agent := newLaptop(t, 20*time.Hour)
+	must(t, os.Remove(l.Dir.File(laptopdir.DayKeyFile)))
+	err := l.RefreshClientCert(ctx)
+	if want := "the laptop has no day key yet; run an allmyram command at a terminal to make one"; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("RefreshClientCert = %v, want it to start %q", err, want)
+	}
+	if got := laptopdir.DayKeyProblemOf(err); got != laptopdir.NoDayKey {
+		t.Errorf("RefreshClientCert's day key problem is %q, want missing", got)
 	}
 	wantSigns(t, agent, 0)
 }

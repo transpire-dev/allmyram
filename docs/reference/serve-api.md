@@ -44,10 +44,12 @@ allmyram serve [--config FILE] [--listen ADDR]
   {"error":"run \"k9\": no such run in this laptop's ledger"}
   ```
 
-  with one of these statuses. A run's, its output's or a cancel's `502`
-  carries `"day_key_ended":true` too when the laptop's day key has ended,
-  so a new one (`allmyram renew-day-key`) mends it; it is left out
-  otherwise. Read it, never `error`'s words.
+  with one of these statuses. An output's or a cancel's `502` carries
+  `day_key_problem` too when the laptop's day key stopped it, so a new one
+  (`allmyram renew-day-key`) mends it: `ended`, `missing` or `broken`, as
+  in [`hoard --json`'s sink](hoard-json.md); it is left out otherwise. Read
+  it, never `error`'s words. A run's own answer is a `200` whose `sink`
+  says so instead.
 
 | Status | When |
 |---|---|

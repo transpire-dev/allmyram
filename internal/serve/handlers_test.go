@@ -131,7 +131,8 @@ func TestErrorStatuses(t *testing.T) {
 		{"no sink", hoard.ErrNoSink, http.StatusBadGateway},
 		{"day key busy", fmt.Errorf("sink: %w", laptopdir.ErrDayKeyBusy), http.StatusBadGateway},
 		{"runner", errors.New(`runner "alpha": connection refused`), http.StatusBadGateway},
-		{"day key ended", fmt.Errorf("%w (or run that)", laptopdir.DayKeyEnded("the day key has expired")), http.StatusBadGateway},
+		{"day key ended", fmt.Errorf("%w (or run that)", laptopdir.DayKeyError(laptopdir.DayKeyEnded, "the day key has expired")), http.StatusBadGateway},
+		{"no day key", fmt.Errorf("%w (or run that)", laptopdir.DayKeyError(laptopdir.NoDayKey, "the laptop has no day key yet")), http.StatusBadGateway},
 	} {
 		f := &fakeBackend{runErr: c.err, outputErr: c.err, cancelErr: c.err}
 		sv := serveFor(t, f)
@@ -141,17 +142,21 @@ func TestErrorStatuses(t *testing.T) {
 			{http.MethodPost, "/v1/runs/k1/cancel"},
 		} {
 			want := c.want
-			if req.path == "/v1/runs/k1" && want == http.StatusConflict {
-				continue // Run never refuses so
+			if req.path == "/v1/runs/k1" && (want == http.StatusConflict || laptopdir.DayKeyProblemOf(c.err) != "") {
+				// Run never refuses so: a day key that stops the sink
+				// query is in its answer's sink status, with a 200.
+				continue
 			}
 			status, _, body := sv.do(req.method, req.path, nil)
 			if status != want || errorWords(t, body) != c.err.Error() {
 				t.Errorf("%s %s, %s: %d %s; want %d with the error's words", req.method, req.path, c.name, status, body, want)
 			}
-			// day_key_ended tells a viewer a new day key mends it, never
+			// day_key_problem tells a viewer a new day key mends it, never
 			// the words; it is left out for any other error.
-			if ended := strings.Contains(body, `"day_key_ended":true`); ended != errors.Is(c.err, laptopdir.ErrDayKeyEnded) {
-				t.Errorf("%s %s, %s: %s; want day_key_ended only for an ended day key", req.method, req.path, c.name, body)
+			problem := laptopdir.DayKeyProblemOf(c.err)
+			if problem != "" && !strings.Contains(body, `"day_key_problem":"`+string(problem)+`"`) ||
+				problem == "" && strings.Contains(body, "day_key_problem") {
+				t.Errorf("%s %s, %s: %s; want day_key_problem only for a day key problem, naming it", req.method, req.path, c.name, body)
 			}
 		}
 	}

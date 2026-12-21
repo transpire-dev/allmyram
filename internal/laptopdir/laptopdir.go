@@ -393,21 +393,42 @@ type dayKeyBusy struct{ ctxErr error }
 func (e dayKeyBusy) Error() string   { return ErrDayKeyBusy.Error() }
 func (e dayKeyBusy) Unwrap() []error { return []error{ErrDayKeyBusy, e.ctxErr} }
 
-// ErrDayKeyEnded is in every error that stops a command because the day key,
-// or the client certificate it signed, has ended, so that only a new day key
-// (`allmyram renew-day-key`) mends it. serve reports it as
-// hoard.SinkStatus.DayKeyEnded, so Hoard can offer the renewal without
-// reading the error's words.
-var ErrDayKeyEnded = errors.New("the day key has ended")
+// DayKeyProblem says why a command could not use the day key, when only a
+// new day key (`allmyram renew-day-key`) mends it. serve reports it as
+// day_key_problem, so Hoard can offer the renewal without reading the
+// error's words, which are for a terminal.
+type DayKeyProblem string
 
-// DayKeyEnded is an error that says text, for a person at a terminal, and
-// is ErrDayKeyEnded.
-func DayKeyEnded(text string) error { return dayKeyEnded(text) }
+const (
+	// DayKeyEnded: the day key, or the client certificate it signed, has ended.
+	DayKeyEnded DayKeyProblem = "ended"
+	// NoDayKey: the laptop has no day key yet.
+	NoDayKey DayKeyProblem = "missing"
+	// DayKeyBroken: the day key's files can't be used as they are.
+	DayKeyBroken DayKeyProblem = "broken"
+)
 
-type dayKeyEnded string
+// DayKeyError is an error that says text, for a person at a terminal, and
+// carries problem for DayKeyProblemOf.
+func DayKeyError(problem DayKeyProblem, text string) error { return dayKeyError{problem, text} }
 
-func (e dayKeyEnded) Error() string { return string(e) }
-func (e dayKeyEnded) Unwrap() error { return ErrDayKeyEnded }
+type dayKeyError struct {
+	problem DayKeyProblem
+	text    string
+}
+
+func (e dayKeyError) Error() string                { return e.text }
+func (e dayKeyError) DayKeyProblem() DayKeyProblem { return e.problem }
+
+// DayKeyProblemOf is the day key problem anywhere in err's chain: an error
+// with a DayKeyProblem method, as DayKeyError makes. "" when there is none.
+func DayKeyProblemOf(err error) DayKeyProblem {
+	var p interface{ DayKeyProblem() DayKeyProblem }
+	if errors.As(err, &p) {
+		return p.DayKeyProblem()
+	}
+	return ""
+}
 
 // dayKeyLockPoll is how often LockDayKey tries the lock again.
 const dayKeyLockPoll = 50 * time.Millisecond

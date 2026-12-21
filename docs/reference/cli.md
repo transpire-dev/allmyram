@@ -502,7 +502,7 @@ instead. The reasons an owner will meet:
 |---|---|
 | `sink "NAME": the sink is too old to answer queries; upgrade it` | upgrade the sink |
 | `sink "NAME": query: DuckDB is not installed where the sink can run it ...` | put the DuckDB CLI on the sink (see [Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md#let-the-laptop-ask-the-sink)) |
-| `the day key has expired; ...`, naming `allmyram renew-day-key` | run `allmyram renew-day-key` at a terminal, or press Renew Day Key in Hoard; `runs` never prompts for it. The query stopped before it reached the sink; in JSON, `asked` is `true` and `day_key_ended` is `true` |
+| `the day key has expired; ...`, naming `allmyram renew-day-key` | run `allmyram renew-day-key` at a terminal, or press Renew Day Key in Hoard; `runs` never prompts for it. The query stopped before it reached the sink; in JSON, `asked` is `true` and `day_key_problem` is `ended` |
 | `sink "NAME": query: the sink is busy with other queries; try again` | other queries hold every slot on the sink; try again in a moment |
 | `the day key is in use by another allmyram process, which may be waiting for you to approve a signature` | another `allmyram` command holds the day key, as while it waits for you to approve a signature; answer or end it, then try again. The query stopped before it reached the sink; in JSON, `asked` is `true` and `day_key_busy` is `true` |
 | `the sink did not answer within 10s` | the sink is asleep, off or out of reach; try again later |

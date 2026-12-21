@@ -115,18 +115,20 @@ func TestSinkStatus(t *testing.T) {
 	if b := mustJSON(t, h.sinkStatus("collector", unsupported)); !strings.Contains(b, `"too_old":true`) {
 		t.Errorf("a too old sink's status is %s; want too_old true", b)
 	}
-	// An ended day key stopped the query: the words stay serve's, and
-	// day_key_ended says so for a reader that offers the renewal.
-	ended := fmt.Errorf("%w (or run `allmyram renew-day-key`)", laptopdir.DayKeyEnded("the day key has expired"))
-	want = SinkStatus{Name: "collector", Asked: true, DayKeyEnded: true, Error: ended.Error()}
-	if got := h.sinkStatus("collector", ended); got != want {
-		t.Errorf("sinkStatus(day key ended) = %+v; want %+v", got, want)
+	// A day key problem stopped the query: the words stay serve's, and
+	// day_key_problem names it for a reader that offers the renewal.
+	for _, problem := range []laptopdir.DayKeyProblem{laptopdir.DayKeyEnded, laptopdir.NoDayKey, laptopdir.DayKeyBroken} {
+		stopped := fmt.Errorf("%w (or run `allmyram renew-day-key`)", laptopdir.DayKeyError(problem, "the day key has expired"))
+		want = SinkStatus{Name: "collector", Asked: true, DayKeyProblem: problem, Error: stopped.Error()}
+		if got := h.sinkStatus("collector", stopped); got != want {
+			t.Errorf("sinkStatus(day key %s) = %+v; want %+v", problem, got, want)
+		}
+		if b := mustJSON(t, h.sinkStatus("collector", stopped)); !strings.Contains(b, `"day_key_problem":"`+string(problem)+`"`) {
+			t.Errorf("a day key %s status is %s; want day_key_problem %q", problem, b, problem)
+		}
 	}
-	if b := mustJSON(t, h.sinkStatus("collector", ended)); !strings.Contains(b, `"day_key_ended":true`) {
-		t.Errorf("an ended day key's status is %s; want day_key_ended true", b)
-	}
-	if b := mustJSON(t, h.sinkStatus("collector", errors.New("the day key has expired"))); strings.Contains(b, "day_key_ended") {
-		t.Errorf("a failure that only says the words is %s; want no day_key_ended", b)
+	if b := mustJSON(t, h.sinkStatus("collector", errors.New("the day key has expired"))); strings.Contains(b, "day_key_problem") {
+		t.Errorf("a failure that only says the words is %s; want no day_key_problem", b)
 	}
 	// A deadline with no busy day key in it is the sink being late.
 	if got := h.sinkStatus("collector", context.DeadlineExceeded); got.DayKeyBusy {

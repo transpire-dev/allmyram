@@ -855,17 +855,22 @@ func TestHoardAgentSocket(t *testing.T) {
 	}
 }
 
-// An ended day key's error says its own words, for a terminal, and is
-// ErrDayKeyEnded, so serve can say so without reading them.
-func TestDayKeyEndedKeepsItsWords(t *testing.T) {
-	err := DayKeyEnded("the day key has expired; renew it")
-	if err.Error() != "the day key has expired; renew it" {
-		t.Errorf("Error() = %q, want the words given", err.Error())
+// A day key's error says its own words, for a terminal, and names its
+// problem, so serve can say so without reading them.
+func TestDayKeyErrorKeepsItsWords(t *testing.T) {
+	for _, problem := range []DayKeyProblem{DayKeyEnded, NoDayKey, DayKeyBroken} {
+		err := DayKeyError(problem, "the day key has expired; renew it")
+		if err.Error() != "the day key has expired; renew it" {
+			t.Errorf("Error() = %q, want the words given", err.Error())
+		}
+		if got := DayKeyProblemOf(fmt.Errorf("%w (or run that)", err)); got != problem {
+			t.Errorf("DayKeyProblemOf(wrapped %s) = %q", problem, got)
+		}
 	}
-	if wrapped := fmt.Errorf("%w (or run that)", err); !errors.Is(wrapped, ErrDayKeyEnded) {
-		t.Errorf("%v is not ErrDayKeyEnded", wrapped)
+	if got := DayKeyProblemOf(errors.New("the day key has expired; renew it")); got != "" {
+		t.Errorf("an error with the same words but not made by DayKeyError has problem %q", got)
 	}
-	if errors.Is(errors.New("the day key has expired; renew it"), ErrDayKeyEnded) {
-		t.Error("an error with the same words but not made by DayKeyEnded is ErrDayKeyEnded")
+	if got := DayKeyProblemOf(nil); got != "" {
+		t.Errorf("DayKeyProblemOf(nil) = %q", got)
 	}
 }
