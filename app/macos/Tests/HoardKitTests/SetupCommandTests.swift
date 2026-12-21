@@ -84,6 +84,38 @@ import Testing
         #expect(state.ownerAgentSocket == host.socket.path)
     }
 
+    /// `renew-day-key` gets a new day key from the owner key whatever is
+    /// left of the current one; with the owner key's agent gone, the CLI's
+    /// own line is the error.
+    @Test func renewDayKeyReplacesTheDayKeyAndSaysWhyWhenItCannot() async throws {
+        let place = try SetupPlace()
+        let key = SoftwareOwnerKey(prompts: false)
+        let agent = OwnerKeyAgent(socket: place.socket, lock: place.lock, keys: { [key] })
+        #expect(try agent.start())
+        defer { agent.stop() }
+        _ = try await SetupCommand.initLaptop(
+            place.cli, config: place.config, ownerFingerprint: SSHWire.fingerprint(key.publicKeyX963),
+            agentSocket: place.socket.path, newOwner: false, timeout: .seconds(60), environment: place.environment)
+        let dayCert = URL(fileURLWithPath: place.config).deletingLastPathComponent().appendingPathComponent("day-key-cert.pub")
+        let before = try Data(contentsOf: dayCert)
+
+        try await SetupCommand.renewDayKey(place.cli, config: place.config, timeout: .seconds(60),
+                                           environment: place.environment)
+        let after = try Data(contentsOf: dayCert)
+        #expect(after != before, "the day key's certificate is unchanged")
+
+        agent.stop()
+        do {
+            try await SetupCommand.renewDayKey(place.cli, config: place.config, timeout: .seconds(60),
+                                               environment: place.environment)
+            Issue.record("renew-day-key succeeded with the owner key's agent gone")
+        } catch let error as CLILinkError {
+            #expect(error.description.hasPrefix("allmyram renew-day-key: "), "\(error)")
+            #expect(error.description.contains(place.socket.path), "\(error)")
+        }
+        #expect(try Data(contentsOf: dayCert) == after, "a failed renewal changed the day key's certificate")
+    }
+
     @Test func timeoutsReadAsTheOwnerWouldSayThem() {
         #expect(LinkCommand.words(.seconds(300)) == "5 minutes")
         #expect(LinkCommand.words(.seconds(60)) == "1 minute")

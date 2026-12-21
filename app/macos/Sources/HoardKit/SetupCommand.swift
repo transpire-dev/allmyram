@@ -37,7 +37,8 @@ public struct InitOutcome: Decodable, Sendable, Equatable {
     }
 }
 
-/// Asks the bundled `allmyram` whether the laptop is set up, and sets it up.
+/// Asks the bundled `allmyram` whether the laptop is set up, sets it up, and
+/// renews its day key.
 /// Failures are `CLILinkError` with the last line the command wrote on stderr.
 public enum SetupCommand {
     /// Runs `allmyram setup-state`. It reads files only, so ten seconds is
@@ -55,6 +56,21 @@ public enum SetupCommand {
         try await initLaptop(cli, config: config, ownerFingerprint: ownerFingerprint,
                              agentSocket: agentSocket, newOwner: newOwner, timeout: .seconds(300),
                              environment: environment)
+    }
+
+    /// Runs `allmyram renew-day-key`: a new day key from the owner key now,
+    /// whatever is left of the current one. The owner key's agent may ask
+    /// the owner to approve, so it is given five minutes, as `init` is.
+    /// `environment` nil runs it with this process's, so the CLI reaches
+    /// `$SSH_AUTH_SOCK` when the owner key is in an agent there.
+    public static func renewDayKey(_ cli: URL, config: String?, environment: [String: String]? = nil) async throws {
+        try await renewDayKey(cli, config: config, timeout: .seconds(300), environment: environment)
+    }
+
+    static func renewDayKey(_ cli: URL, config: String?, timeout: Duration,
+                            environment: [String: String]? = nil) async throws {
+        try await LinkCommand.runForStatus(cli, command: "renew-day-key", arguments: configArguments(config),
+                                           environment: environment, timeout: timeout)
     }
 
     static func state(_ cli: URL, config: String?, timeout: Duration,
