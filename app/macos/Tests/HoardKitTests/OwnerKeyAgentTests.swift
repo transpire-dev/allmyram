@@ -199,7 +199,7 @@ import Testing
         // A raw listing first, whose read has a deadline: if a waiting
         // signature held up listings, ssh-add would hang the suite.
         let lister = try AgentClient(place.socket)
-        #expect(try lister.ask(Data([11]))?.first == 12)
+        try #require(try lister.ask(Data([11]))?.first == 12)
 
         let run = try place.run("/usr/bin/ssh-add", ["-l"])
         #expect(run.status == 0)
