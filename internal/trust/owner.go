@@ -37,12 +37,21 @@ func newOwner(pub ssh.PublicKey, signer ssh.Signer, closer io.Closer) *Owner {
 }
 
 func dialAgent(ctx context.Context, socket string) (agent.ExtendedAgent, net.Conn, error) {
+	conn, err := dialConn(ctx, socket)
+	if err != nil {
+		return nil, nil, err
+	}
+	return agent.NewClient(conn), conn, nil
+}
+
+// dialConn connects to the ssh-agent at socket.
+func dialConn(ctx context.Context, socket string) (net.Conn, error) {
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "unix", socket)
 	if err != nil {
-		return nil, nil, fmt.Errorf("trust: reach the ssh-agent: %w", err)
+		return nil, fmt.Errorf("trust: reach the ssh-agent: %w", err)
 	}
-	return agent.NewClient(conn), conn, nil
+	return conn, nil
 }
 
 // ConnectOwner connects to the ssh-agent at socket and finds the key pub in
@@ -61,19 +70,22 @@ func ConnectOwnerWithin(socket string, pub ssh.PublicKey, listWait time.Duration
 	if err := CheckOwnerKeyType(pub); err != nil {
 		return nil, err
 	}
-	client, conn, err := dialAgent(context.Background(), socket)
+	conn, err := dialConn(context.Background(), socket)
 	if err != nil {
 		return nil, err
 	}
-	began := time.Now()
+	// The agent client turns the connection's errors into text, so the
+	// connection notes the first one for telling a timeout from a hang-up.
+	watched := &errConn{Conn: conn}
+	client := agent.NewClient(watched)
 	if listWait > 0 {
-		conn.SetDeadline(began.Add(listWait))
+		conn.SetDeadline(time.Now().Add(listWait))
 	}
 	signers, err := client.Signers()
+	watched.stop()
 	if listWait > 0 {
 		conn.SetDeadline(time.Time{})
-		// The agent client flattens the connection's timeout into text.
-		if err != nil && time.Since(began) >= listWait {
+		if err != nil && errors.Is(watched.err, os.ErrDeadlineExceeded) {
 			err = fmt.Errorf("no answer in %v: %w", listWait, os.ErrDeadlineExceeded)
 		}
 	}
@@ -88,6 +100,34 @@ func ConnectOwnerWithin(socket string, pub ssh.PublicKey, listWait time.Duration
 	}
 	conn.Close()
 	return nil, ErrOwnerKeyMissing
+}
+
+// errConn is a net.Conn that keeps the first error of a Read or Write until
+// stop is called.
+type errConn struct {
+	net.Conn
+	err     error
+	stopped bool
+}
+
+func (c *errConn) note(err error) {
+	if err != nil && !c.stopped && c.err == nil {
+		c.err = err
+	}
+}
+
+func (c *errConn) stop() { c.stopped = true }
+
+func (c *errConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	c.note(err)
+	return n, err
+}
+
+func (c *errConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	c.note(err)
+	return n, err
 }
 
 // Signer returns a signer that signs through the agent and checks every

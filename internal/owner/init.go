@@ -46,6 +46,9 @@ type InitOptions struct {
 	// HoardWait is how long to wait for Hoard's agent after launching it;
 	// zero means HoardStartWait.
 	HoardWait time.Duration
+	// HoardListWait is how long Hoard may take to list its keys; zero means
+	// hoardListTimeout. Tests shorten it.
+	HoardListWait time.Duration
 	// NewOwner replaces an existing owner: the runners and revocations of the
 	// old owner are dropped and the client key is replaced.
 	NewOwner bool
@@ -113,7 +116,18 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		if err := opts.reachHoard(ctx, socket); err != nil {
 			return InitResult{}, err
 		}
-		if ownerPub, err = findAgentKey(ctx, socket, opts.OwnerFingerprint); err != nil {
+		lookup := ctx
+		hoards := opts.HoardSocket != "" && socket == opts.HoardSocket
+		if hoards {
+			// Hoard answers within moments or is stuck.
+			var cancel context.CancelFunc
+			lookup, cancel = context.WithTimeout(ctx, (&Laptop{HoardListWait: opts.HoardListWait}).hoardListWait())
+			defer cancel()
+		}
+		if ownerPub, err = findAgentKey(lookup, socket, opts.OwnerFingerprint); err != nil {
+			if hoards && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				err = hoardDidNotAnswer(socket, err)
+			}
 			return InitResult{}, err
 		}
 	}
@@ -151,6 +165,10 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	heldPubPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.OwnerPublicKey, laptopdir.OwnerPubFile)
 	var heldPub []byte
 	hasOwnerPub := false
+	// Every init leaves the owner's approval of the client key; a stopped
+	// first setup has no client.json yet.
+	_, approvalErr := os.Stat(dir.File(laptopdir.ApprovalFile))
+	wasSetUp := configExists && approvalErr == nil
 	if !opts.NewOwner || opts.OwnerFingerprint == "" {
 		heldPub, err = os.ReadFile(heldPubPath)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -160,11 +178,12 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	// An owner.pub without a client.json is a first setup that stopped
 	// before the end; it may be finished, but only with the key it holds. A
-	// client.json that names an owner key whose file is gone still has an
-	// owner: it is not reset without --new-owner.
-	if !opts.NewOwner && (hasOwnerPub || old.OwnerPublicKey != "") {
+	// client.json that names an owner key whose file is gone, or a laptop that
+	// was set up and lost its owner.pub, still has an owner: it is not reset
+	// without --new-owner.
+	if !opts.NewOwner && (hasOwnerPub || old.OwnerPublicKey != "" || wasSetUp) {
 		if !hasOwnerPub {
-			return InitResult{}, fmt.Errorf("%s names this laptop's owner key as %s, which is missing; this laptop already has an owner; use --new-owner to replace it, which drops all runners", opts.ConfigPath, old.OwnerPublicKey)
+			return InitResult{}, fmt.Errorf("the owner key file %s is missing; this laptop already has an owner; use --new-owner to replace it, which drops all runners", heldPubPath)
 		}
 		held, _, _, _, parseErr := ssh.ParseAuthorizedKey(heldPub)
 		if configExists || parseErr != nil || !bytes.Equal(held.Marshal(), ownerPub.Marshal()) {

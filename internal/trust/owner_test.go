@@ -208,7 +208,17 @@ func TestConnectOwnerWithinGivesUpOnASilentAgent(t *testing.T) {
 	socket, _ := silentAgent(t)
 	pub := trusttest.Ed25519Signer(t).PublicKey()
 	began := time.Now()
-	_, err := trust.ConnectOwnerWithin(socket, pub, 200*time.Millisecond)
+	done := make(chan error, 1)
+	go func() {
+		_, err := trust.ConnectOwnerWithin(socket, pub, 200*time.Millisecond)
+		done <- err
+	}()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("still waiting after 10s: the listing has no deadline")
+	}
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("err = %v, want a timeout", err)
 	}
@@ -264,5 +274,30 @@ func TestConnectOwnerWithinDoesNotBoundSigning(t *testing.T) {
 	defer o.Close()
 	if _, err := o.Signer().Sign(nil, []byte("data")); err != nil {
 		t.Fatalf("signing after the listing wait: %v", err)
+	}
+}
+
+// An agent that hangs up is not a timeout, however late the caller looks.
+func TestConnectOwnerWithinKeepsOtherErrors(t *testing.T) {
+	dir, err := os.MkdirTemp("", "agent")
+	must(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", socket)
+	must(t, err)
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	pub := trusttest.Ed25519Signer(t).PublicKey()
+	_, err = trust.ConnectOwnerWithin(socket, pub, 5*time.Second)
+	if err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("err = %v, want the hang-up, not a timeout", err)
 	}
 }

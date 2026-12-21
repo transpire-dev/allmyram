@@ -1004,7 +1004,7 @@ func TestInitNamedKeyInHoardsAgentStartsHoard(t *testing.T) {
 	old := startHoard
 	t.Cleanup(func() { startHoard = old })
 	// Launching Hoard brings its socket up.
-	startHoard = func() error { starts++; return os.Symlink(hoard.Socket, socket) }
+	startHoard = func(context.Context) error { starts++; return os.Symlink(hoard.Socket, socket) }
 	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
 	code, _, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
 	if code != 0 || starts != 1 {
@@ -1019,7 +1019,7 @@ func TestInitNamedKeyOtherAgentWithoutHome(t *testing.T) {
 	ownerPub := agent.AddP256Owner(t)
 	old := startHoard
 	t.Cleanup(func() { startHoard = old })
-	startHoard = func() error { t.Error("started Hoard for another agent"); return nil }
+	startHoard = func(context.Context) error { t.Error("started Hoard for another agent"); return nil }
 	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
 	code, _, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
 	if code != 0 {

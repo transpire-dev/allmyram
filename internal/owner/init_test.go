@@ -4,6 +4,7 @@
 package owner
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -416,7 +417,7 @@ func hoardFixture(t *testing.T) (opts InitOptions, hoard *trusttest.Agent, owner
 		ConfigPath:  filepath.Join(t.TempDir(), "allmyram", "client.json"),
 		HoardSocket: hoard.Socket,
 		// Nothing launches Hoard in a test.
-		StartHoard: func() error { return nil },
+		StartHoard: func(context.Context) error { return nil },
 		HoardWait:  200 * time.Millisecond,
 	}
 	return opts, hoard, ownerPub
@@ -442,7 +443,7 @@ func TestInitNamedKeyNeverStartsHoard(t *testing.T) {
 	opts, hoard, ownerPub := hoardFixture(t)
 	opts.OwnerFingerprint, opts.AgentSocket = ssh.FingerprintSHA256(ownerPub), hoard.Socket
 	opts.HoardSocket = ""
-	opts.StartHoard = func() error { t.Error("started Hoard"); return nil }
+	opts.StartHoard = func(context.Context) error { t.Error("started Hoard"); return nil }
 	_, err := Init(ctx, opts)
 	must(t, err)
 }
@@ -499,7 +500,7 @@ func TestInitHoardStartFails(t *testing.T) {
 	opts, _, _ := hoardFixture(t)
 	opts.HoardSocket = filepath.Join(filepath.Dir(opts.HoardSocket), "unused")
 	boom := errors.New("open: no such app")
-	opts.StartHoard = func() error { return boom }
+	opts.StartHoard = func(context.Context) error { return boom }
 	_, err := Init(ctx, opts)
 	wantHoardWontStart(t, opts, err)
 	if !errors.Is(err, boom) {
@@ -723,7 +724,7 @@ func TestInitExternalAgentNeverStartsHoard(t *testing.T) {
 	external := trusttest.StartAgent(t)
 	pub := external.AddP256Owner(t)
 	opts.HoardSocket = filepath.Join(filepath.Dir(external.Socket), "unused")
-	opts.StartHoard = func() error { t.Error("started Hoard for another agent"); return nil }
+	opts.StartHoard = func(context.Context) error { t.Error("started Hoard for another agent"); return nil }
 	opts.OwnerFingerprint, opts.AgentSocket = ssh.FingerprintSHA256(pub), external.Socket
 	_, err := Init(ctx, opts)
 	must(t, err)
@@ -749,15 +750,61 @@ func TestInitRefusesWhenTheNamedOwnerKeyFileIsMissing(t *testing.T) {
 	wantSigns(t, agent, 0)
 }
 
-// An older config with neither an owner override nor an owner.pub is set up
-// again by plain init.
-func TestInitOlderConfigWithoutOwnerPub(t *testing.T) {
+// A config with no owner key file and nothing an init leaves behind has no
+// owner to lose: plain init sets it up.
+func TestInitOwnerlessConfig(t *testing.T) {
 	l, agent := newLaptop(t, time.Hour)
 	must(t, os.Remove(l.Dir.File(laptopdir.OwnerPubFile)))
+	must(t, os.Remove(l.Dir.File(laptopdir.ApprovalFile)))
 	keys, err := agent.List()
 	must(t, err)
 	_, err = Init(ctx, InitOptions{ConfigPath: l.Dir.ConfigPath, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(keys[0])})
 	must(t, err)
+}
+
+// An init always leaves the owner's approval of the client key. A laptop
+// that has it was set up, so losing owner.pub does not make it ownerless.
+func TestInitRefusesAfterOwnerPubIsDeleted(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	setRunner(t, l, "smaug", laptopdir.RunnerEntry{Address: "a", HostKey: "k"})
+	must(t, os.Remove(l.Dir.File(laptopdir.OwnerPubFile)))
+	keys, err := agent.List()
+	must(t, err)
+	_, err = Init(ctx, InitOptions{ConfigPath: l.Dir.ConfigPath, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(keys[0])})
+	if err == nil || !strings.Contains(err.Error(), "--new-owner") {
+		t.Fatalf("Init = %v, want a refusal naming --new-owner", err)
+	}
+	cfg, err := l.Dir.ReadConfig()
+	must(t, err)
+	if _, ok := cfg.Runners["smaug"]; !ok {
+		t.Errorf("the runner was dropped: %+v", cfg)
+	}
+	wantSigns(t, agent, 0)
+}
+
+// A first setup that stopped before client.json is finished by plain init.
+func TestInitFinishesAStoppedFirstSetup(t *testing.T) {
+	opts, hoard, _ := hoardFixture(t)
+	_, err := Init(ctx, opts)
+	must(t, err)
+	must(t, os.Remove(opts.ConfigPath))
+	_, err = Init(ctx, opts)
+	must(t, err)
+	_ = hoard
+}
+
+// A lookup in Hoard's agent carries the listing deadline; one in another
+// agent keeps the caller's context.
+func TestInitNamedKeyHoardThatNeverAnswers(t *testing.T) {
+	opts, _, ownerPub := hoardFixture(t)
+	socket := silentHoard(t)
+	opts.HoardSocket, opts.HoardListWait = socket, 200*time.Millisecond
+	opts.StartHoard = func(context.Context) error { t.Error("started a Hoard that accepts connections"); return nil }
+	opts.OwnerFingerprint, opts.AgentSocket = ssh.FingerprintSHA256(ownerPub), socket
+	err := within(t, 10*time.Second, func() error { _, err := Init(ctx, opts); return err })
+	if err == nil || !strings.Contains(err.Error(), "Hoard did not answer") {
+		t.Fatalf("Init = %v, want it to say Hoard did not answer", err)
+	}
 }
 
 // Replacing the owner with a named key does not read the old owner key.
@@ -766,12 +813,14 @@ func TestInitNewOwnerNamedKeyIgnoresUnreadableOldOwnerKey(t *testing.T) {
 		t.Skip("root reads anything")
 	}
 	l, agent := newLaptop(t, time.Hour)
+	// The absolute path, so the old key is looked for where it is, in a
+	// directory that cannot be searched.
 	sub := filepath.Join(filepath.Dir(l.Dir.ConfigPath), "elsewhere")
 	must(t, os.Mkdir(sub, 0o700))
 	old, err := os.ReadFile(l.Dir.File(laptopdir.OwnerPubFile))
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(sub, "owner.pub"), old, 0o600))
-	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerPublicKey = "elsewhere/owner.pub"; return nil }))
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerPublicKey = filepath.Join(sub, "owner.pub"); return nil }))
 	must(t, os.Chmod(sub, 0))
 	t.Cleanup(func() { os.Chmod(sub, 0o700) })
 	other := agent.AddEd25519Owner(t)

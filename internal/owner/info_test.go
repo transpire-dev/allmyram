@@ -4,6 +4,7 @@
 package owner
 
 import (
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -332,7 +333,7 @@ func TestInfoStartsHoard(t *testing.T) {
 func TestInfoHoardWontStart(t *testing.T) {
 	l, hoard := newLaptop(t, 10*time.Hour)
 	_, _ = stoppedHoard(t, hoard)
-	l.HoardSocket, l.StartHoard, l.HoardWait = hoard.Socket, func() error { return nil }, 200*time.Millisecond
+	l.HoardSocket, l.StartHoard, l.HoardWait = hoard.Socket, func(context.Context) error { return nil }, 200*time.Millisecond
 	info, err := l.Info(ctx)
 	must(t, err)
 	if !errors.Is(info.AgentErr, ErrHoardNotRunning) || info.OwnerInAgent {

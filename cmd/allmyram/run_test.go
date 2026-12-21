@@ -1309,5 +1309,5 @@ func TestArtifactsCommandSaysTheLedgerWasNotReadWhole(t *testing.T) {
 
 // No test launches Hoard: a command that would is told Hoard cannot start.
 func init() {
-	startHoard = func() error { return errors.New("tests never launch Hoard") }
+	startHoard = func(context.Context) error { return errors.New("tests never launch Hoard") }
 }
