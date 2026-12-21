@@ -73,7 +73,7 @@ public enum Notifier {
     /// What a notice says in place of serve's words when the sink could not
     /// be asked because of the day key.
     public static func dayKeyProblemText(_ problem: DayKeyProblem) -> String {
-        "\(problem.words), so the sink could not be asked; renew it from Hoard's menu"
+        "\(problem.words), so the sink could not be asked; Hoard's window says how to renew it"
     }
 
     /// Whether `time` is before `cutoff`, by `time`'s exact nanoseconds: a

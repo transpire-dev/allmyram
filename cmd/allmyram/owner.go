@@ -410,15 +410,23 @@ func runRenewDayKey(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram renew-day-key: %v\n", err)
 		return 1
 	}
-	// The exit status says whether the renewal worked, which Hoard goes by;
-	// a read back that fails after it is only a warning.
-	ex, err := laptop.Expiries()
-	if err != nil {
+	// The day key alone, read from its files: nothing else the laptop
+	// holds can stop its end being said.
+	day, err := laptop.CurrentDayKey()
+	return sayRenewed(stdout, stderr, time.Unix(int64(day.Cert.ValidBefore), 0), err)
+}
+
+// sayRenewed says a renewal that worked, with the new day key's end, read
+// back as end or failing with readErr. The exit status is 0 either way: it
+// says whether the renewal worked, which Hoard goes by, and a read back
+// that fails is only a warning.
+func sayRenewed(stdout, stderr io.Writer, end time.Time, readErr error) int {
+	if readErr != nil {
 		fmt.Fprintln(stdout, "day key: renewed")
-		fmt.Fprintf(stderr, "allmyram renew-day-key: warning: the new day key's end could not be read: %v\n", err)
+		fmt.Fprintf(stderr, "allmyram renew-day-key: warning: the new day key's end could not be read: %v\n", readErr)
 		return 0
 	}
-	fmt.Fprintf(stdout, "day key: %s\n", describeExpiry(ex.DayKey, time.Now()))
+	fmt.Fprintf(stdout, "day key: %s\n", describeExpiry(end, time.Now()))
 	return 0
 }
 

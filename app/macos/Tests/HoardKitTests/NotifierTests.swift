@@ -132,10 +132,10 @@ import Testing
         let ended = try Fixture.decode(Health.self, Fixture.health(verdict: "attention", problems: ["bravo's certificate expires in 3 days", cli])
             .replacingOccurrences(of: #""answered":true,"day_key_busy":false"#,
                                   with: #""answered":false,"day_key_busy":false,"day_key_problem":"ended","error":"the day key has expired""#))
-        let said = "the day key has ended, so the sink could not be asked; renew it from Hoard's menu"
+        let said = "the day key has ended, so the sink could not be asked; Hoard's window says how to renew it"
         #expect(Notifier.notice(forHealth: ended, state: &s)
                 == .verdictChanged(.attention, problems: attentions("bravo's certificate expires in 3 days", said)))
-        #expect(Notifier.dayKeyProblemText(.missing) == "this laptop has no day key yet, so the sink could not be asked; renew it from Hoard's menu")
+        #expect(Notifier.dayKeyProblemText(.missing) == "this laptop has no day key yet, so the sink could not be asked; Hoard's window says how to renew it")
     }
 
     @Test func saysNothingOfTheFirstVerdictItSees() throws {

@@ -407,6 +407,16 @@ import Testing
                                                               "Not live: lost allmyram serve"])
     }
 
+    /// The kept line names the command when Hoard has no allmyram of its
+    /// own, so there is no Renew Day Key to press.
+    @Test func aKeptDayKeyProblemNamesTheCommandWhenHoardCannotRenew() {
+        let live = Fixtures.store(health: Fixtures.healthDayKeyEnded, runs: Fixtures.runsAllWell)
+        #expect(Verdicts.lines(picture(live), clock, hoardRenews: false)
+            == [NoticeLine(Mark(Symbols.attention, .attention), "the day key has ended, so the sink could not be asked",
+                           commands: CodeText([.words("Renew it by running "), .command("allmyram renew-day-key"),
+                                               .words(" in a terminal.")]))])
+    }
+
     /// With serve lost, the Runs tab says so; the run list's sink, not
     /// asked for the ended day key, is the line Renew Day Key goes beside.
     @Test func withServeLostTheRunListsEndedDayKeyIsSaidWithTheRenewal() {

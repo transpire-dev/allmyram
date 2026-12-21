@@ -474,34 +474,36 @@ func TestRenewDayKeyCommand(t *testing.T) {
 	}
 }
 
-// A renewal that worked exits 0 even when the new day key's end can't be
-// read back afterwards, so a caller such as Hoard doesn't take it for a
-// failure; it says so on stderr.
-func TestRenewDayKeyCommandWhenTheEndCannotBeReadBack(t *testing.T) {
+// A renewal reads back the day key alone: a fault elsewhere in the
+// laptop's files, such as an unreadable host-expiry.json, doesn't hide its
+// new end.
+func TestRenewDayKeyCommandSaysTheEndWhateverElseCannotBeRead(t *testing.T) {
 	configPath, agent := laptopWithDayKey(t, 2*time.Hour)
-	dayCert := filepath.Join(filepath.Dir(configPath), laptopdir.DayCertFile)
-	old, err := os.ReadFile(dayCert)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// host-expiry.json is read only for the read back, and a directory
-	// there can't be read.
 	if err := os.Mkdir(filepath.Join(filepath.Dir(configPath), laptopdir.HostExpiryFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	before := agent.Signs()
 	code, out, errs := runCmd(t, "renew-day-key", "--config", configPath)
-	if code != 0 || out != "day key: renewed\n" {
-		t.Errorf("renew-day-key: code=%d stdout=%q, want 0 and %q", code, out, "day key: renewed\n")
-	}
-	if !strings.HasPrefix(errs, "allmyram renew-day-key: warning: the new day key's end could not be read: ") {
-		t.Errorf("renew-day-key: stderr=%q, want a warning that the end could not be read", errs)
+	if code != 0 || !strings.Contains(out, "23h") || errs != "" {
+		t.Errorf("renew-day-key: code=%d stdout=%q stderr=%q, want 0 with about 24h left and no warning", code, out, errs)
 	}
 	if agent.Signs()-before != 1 {
 		t.Errorf("renew-day-key asked for %d signatures, want 1", agent.Signs()-before)
 	}
-	if now, err := os.ReadFile(dayCert); err != nil || bytes.Equal(now, old) {
-		t.Errorf("the day key's certificate was not replaced (err %v)", err)
+}
+
+// A renewal that worked exits 0 even when its end can't be read back, so a
+// caller such as Hoard doesn't take it for a failure; it says so on stderr.
+func TestSayRenewedWhenTheEndCannotBeRead(t *testing.T) {
+	var out, errs bytes.Buffer
+	if code := sayRenewed(&out, &errs, time.Time{}, errors.New("day-key-cert.pub: no key found")); code != 0 {
+		t.Errorf("sayRenewed = %d, want 0", code)
+	}
+	if out.String() != "day key: renewed\n" {
+		t.Errorf("stdout = %q, want %q", out.String(), "day key: renewed\n")
+	}
+	if want := "allmyram renew-day-key: warning: the new day key's end could not be read: day-key-cert.pub: no key found\n"; errs.String() != want {
+		t.Errorf("stderr = %q, want %q", errs.String(), want)
 	}
 }
 

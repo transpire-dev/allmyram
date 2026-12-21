@@ -167,6 +167,7 @@ public enum Verdicts {
         // serve lists the sink not answering last of all, as hoard-json.md
         // says, and only when it was asked and did not answer.
         let sinkProblem = problems.lastIndex(where: { $0.level == .attention })
+        var keptDayKeyProblem: Int?
         if let st = p.health?.sink.status, st.shouldWarn, let i = sinkProblem {
             if let problem = st.dayKeyProblem {
                 if dayKey != nil {
@@ -177,6 +178,7 @@ public enum Verdicts {
                     // is live again; this Health's still holds. serve's
                     // words send the owner to a terminal.
                     problems[i].text = "\(problem.words), so the sink could not be asked"
+                    keptDayKeyProblem = i
                 }
             } else if case .sinkLost(_, let lost?) = p.freshness, st.error == lost.error {
                 // "Not live: lost the sink" says it already, for the same
@@ -187,6 +189,10 @@ public enum Verdicts {
         var lines = problems.map { problem in
             NoticeLine(problem.level == .wrong ? Mark(Symbols.wrong, .wrong) : Mark(Symbols.attention, .attention),
                        problem.text)
+        }
+        if let i = keptDayKeyProblem, !hoardRenews {
+            // Nothing in Hoard offers the renewal, so the line says how.
+            lines[i] = NoticeLine(lines[i].mark, lines[i].text, commands: renewAtATerminal())
         }
         if let why = dayKey ?? notLive(p) { lines.append(why) }
         return lines

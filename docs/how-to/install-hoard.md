@@ -57,8 +57,9 @@ with a Set Up button in place of the runs. Adding runners is done with the
 
     The menu offers Renew Day Key too once the day key has under 8 hours
     left or has ended. When it has ended, Hoard can't ask the laptop's sink
-    anything: if the laptop has a sink, the Runs tab says the day key has
-    ended, with the same button, and what it shows is not live. The owner
+    anything: when that stops Hoard asking or following the laptop's sink,
+    the Runs tab says the day key has ended, with the same button, and what
+    it shows is not live. The owner
     key may ask you to approve the new day key; see [Set up the
     laptop](set-up-the-laptop.md#day-to-day).
 
