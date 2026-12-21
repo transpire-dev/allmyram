@@ -142,10 +142,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ownerKeyPlace = place
         let host = place.setupCLI.map { _ in OwnerKeyHost(directory: place.directory, maker: place.maker) }
         ownerKeyHost = host
+        let state: @Sendable () async throws -> SetupState = {
+            guard let cli = place.setupCLI else { throw CLILinkError("Hoard has no allmyram inside it") }
+            return try await SetupCommand.state(cli, config: place.config, environment: place.environment)
+        }
         // The agent runs for the app's whole life. Only the Hoard serving
-        // it changes the key files; any other shows where the key is.
-        let started = host?.startAgent()
-        switch started {
+        // it gets the store and settles a leftover candidate; any other
+        // shows where the key is and why it can't change it.
+        let launched = host?.launch(state: state)
+        switch launched?.started {
         case .anotherHoard?:
             Self.log.notice("Another Hoard serves the owner key; this one leaves the key alone")
         case .failed(let why)?:
@@ -153,20 +158,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .serving?, nil:
             break
         }
-        let store = started == .serving ? host?.store : nil
-        let state: @Sendable () async throws -> SetupState = {
-            guard let cli = place.setupCLI else { throw CLILinkError("Hoard has no allmyram inside it") }
-            return try await SetupCommand.state(cli, config: place.config, environment: place.environment)
-        }
-        // A candidate a quit replacement left is settled before anything
-        // reads the laptop for the model, so no action works on it first.
-        let leftover = Task {
-            guard let host, started == .serving else { return }
-            await host.settleLeftover(state: state)
-        }
         let socket = place.socket.path
-        let ownerKey = OwnerKeyModel(store: store, agentSocket: socket, state: {
-            await leftover.value
+        let ownerKey = OwnerKeyModel(store: launched?.store, agent: launched?.started, agentSocket: socket, state: {
+            await launched?.settled.value
             return try await state()
         }, initLaptop: { fingerprint, newOwner in
             guard let cli = place.setupCLI else { throw CLILinkError("Hoard has no allmyram inside it") }
@@ -201,6 +195,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         notifications.setUp()
         restart()
+        // Read once at launch even with the window closed, so a window
+        // opened later shows the setup screen at once, not the runs until
+        // its own read answers.
         Task { await model.ownerKey.refresh() }
     }
 

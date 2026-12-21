@@ -456,6 +456,44 @@ import Testing
         #expect(other.outcome == nil)
     }
 
+    /// A second Hoard, whose agent found the first serving the key, says
+    /// so in place of "can't hold the owner key", and offers nothing.
+    @Test func aSecondHoardSaysAnotherServesTheKey() async {
+        let why = NoticeLine(Mark(Symbols.attention, .attention), "Another copy of Hoard is serving the owner key",
+                             detail: "Only that copy can set up this laptop or replace the key. Quit this one and use it.")
+        let fresh = OwnerKeyModel(store: nil, agent: .anotherHoard, agentSocket: Self.socket,
+                                  state: { Self.notSetUp }, initLaptop: { _, _ in throw CLILinkError("unused") })
+        await fresh.refresh()
+        #expect(!fresh.canSetUp)
+        #expect(fresh.setupLines == [why])
+
+        let held = OwnerKeyModel(store: nil, agent: .anotherHoard, agentSocket: Self.socket,
+                                 state: { Self.state(owner: "SHA256:owner") }, initLaptop: { _, _ in throw CLILinkError("unused") })
+        await held.refresh()
+        #expect(held.replaceButtonTitle == nil)
+        #expect(held.lines == [why])
+    }
+
+    /// An agent that could not start gives its reason, as a sentence.
+    @Test func aFailedAgentSaysWhy() async {
+        let why = NoticeLine(Mark(Symbols.wrong, .wrong), "Hoard could not serve the owner key",
+                             detail: "The agent socket's path is 130 bytes, over macOS's limit of 103: /x. "
+                                 + "Hoard can't set up this laptop or replace the key until it is opened again.")
+        let m = OwnerKeyModel(store: nil, agent: .failed("the agent socket's path is 130 bytes, over macOS's limit of 103: /x"),
+                              agentSocket: Self.socket, state: { Self.state(owner: "SHA256:owner") },
+                              initLaptop: { _, _ in throw CLILinkError("unused") })
+        await m.refresh()
+        #expect(m.replaceButtonTitle == nil)
+        #expect(m.lines == [why])
+        #expect(m.setupLines == [why])
+
+        // A reason that is already a sentence keeps its one full stop.
+        let denied = OwnerKeyModel(store: nil, agent: .failed("Permission denied."), agentSocket: Self.socket,
+                                   state: { Self.notSetUp }, initLaptop: { _, _ in throw CLILinkError("unused") })
+        #expect(denied.setupLines.first?.detail
+            == "Permission denied. Hoard can't set up this laptop or replace the key until it is opened again.")
+    }
+
     // MARK: replacement
 
     @Test func replaceQuestionNamesRunnersAndSinks() async throws {
@@ -1292,6 +1330,7 @@ import Testing
         let holdReads = Mutex(false)
         let reads = Mutex(0)
         let inits = Mutex(0)
+        let failInit = Mutex(false)
         let laptop = Mutex(Self.notSetUp)
         let m = OwnerKeyModel(store: dir.store, agentSocket: Self.socket, state: {
             reads.withLock { $0 += 1 }
@@ -1300,6 +1339,7 @@ import Testing
         }, initLaptop: { fp, _ in
             inits.withLock { $0 += 1 }
             for await _ in initGate.stream { break }
+            if failInit.withLock({ $0 }) { throw CLILinkError("allmyram init: no") }
             laptop.withLock { $0 = Self.state(owner: fp) }
             return InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:client", droppedRunners: [], droppedSinks: [])
         })
@@ -1331,6 +1371,24 @@ import Testing
         await replace.value
         #expect(m.workingText == nil)
         #expect(m.outcome?.isDone == true)
+
+        // A replacement whose init fails leaves a candidate to cancel.
+        failInit.withLock { $0 = true }
+        await m.askToReplace()
+        let failing = m.confirmReplace()
+        initGate.continuation.yield()
+        await failing.value
+        #expect(m.canCancelReplace)
+        holdReads.withLock { $0 = true }
+        let readsBeforeCancel = reads.withLock { $0 }
+        let cancel = Task { await m.cancelReplace() }
+        while reads.withLock({ $0 }) == readsBeforeCancel { await Task.yield() }
+        #expect(m.workingText == "Removing the new key…")
+        holdReads.withLock { $0 = false }
+        readGate.continuation.yield()
+        await cancel.value
+        #expect(m.workingText == nil)
+        #expect(dir.store.candidate == nil)
     }
 
     /// Two reads that answer out of order: only the later one counts.

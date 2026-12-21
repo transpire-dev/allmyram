@@ -334,6 +334,10 @@ struct Previews {
         settle(done) { await done.setUp() }
         window("setup-done", done)
 
+        let second = Fixtures.ownerKey(store: nil, agent: .anotherHoard, state: notSetUp)
+        settle(second) { await second.refresh() }
+        window("setup-another-hoard", second)
+
         // Settings' section, in each place.
         func section(_ name: String, _ m: OwnerKeyModel) {
             settle(m) { await m.refresh() }
@@ -354,6 +358,10 @@ struct Previews {
             socket: "/Users/someone/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh")))
         section("ssh-auth-sock", Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys), state: Fixtures.setupState(socket: "")))
         section("no-store", Fixtures.ownerKey(store: nil, state: inHoard))
+        section("another-hoard", Fixtures.ownerKey(store: nil, agent: .anotherHoard, state: inHoard))
+        section("agent-failed", Fixtures.ownerKey(store: nil, agent: .failed(
+            "the agent socket's path is 110 bytes, over macOS's limit of 103: /Users/someone/Library/Application Support/Hoard/agent.sock"),
+            state: inHoard))
 
         // The whole of Settings, with the section after the path.
         let full = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys, owner: true), state: inHoard)

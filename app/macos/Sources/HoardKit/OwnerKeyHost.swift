@@ -41,24 +41,49 @@ public final class OwnerKeyHost: Sendable {
     /// The agent's socket, as given to `allmyram init --agent-socket`.
     public var socket: URL { directory.appendingPathComponent("agent.sock") }
 
-    /// Makes the directory private and starts the agent. Only a Hoard for
-    /// which this answers `serving` may change the store: another Hoard
-    /// serving the key, or no agent at all, leaves it to be read only.
-    public func startAgent() -> Started {
+    /// What `launch` did.
+    public struct Launch: Sendable {
+        public let started: Started
+        /// The store for the model: only when this Hoard serves the key.
+        /// Another Hoard serving it, or no agent at all, leaves the key
+        /// files to the Hoard that serves them.
+        public let store: OwnerKeyStore?
+        /// Settling a candidate left by a Hoard that quit mid-replacement;
+        /// already done when this Hoard doesn't serve the key. Await it
+        /// before reading the laptop for the model, so no action works on
+        /// the leftover first.
+        public let settled: Task<Void, Never>
+    }
+
+    /// The launch: makes the directory private and starts the agent, and
+    /// only when this Hoard serves the key, settles a leftover candidate
+    /// after reading the laptop with `state`.
+    public func launch(state: @escaping @Sendable () async throws -> SetupState) -> Launch {
+        let started = startAgent()
+        guard started == .serving else {
+            return Launch(started: started, store: nil, settled: Task {})
+        }
+        return Launch(started: started, store: store, settled: Task { await self.settleLeftover(state: state) })
+    }
+
+    func startAgent() -> Started {
         do {
             try Self.makePrivate(directory)
             return try agent.start() ? .serving : .anotherHoard
+        } catch let error as OwnerKeyAgent.SocketPathTooLong {
+            return .failed(error.description)
+        } catch let error as OwnerKeyAgent.SocketPathTaken {
+            return .failed(error.description)
         } catch {
-            return .failed(String(describing: error))
+            // POSIX and Cocoa errors describe themselves as NSError dumps.
+            return .failed(error.localizedDescription)
         }
     }
 
-    /// Settles a candidate left by a Hoard that quit mid-replacement,
-    /// after reading the laptop with `state`: promoted when the laptop
-    /// trusts it, discarded when it doesn't. When `state` fails the
-    /// candidate is left for the next launch. Call it only once
-    /// `startAgent()` answered `serving`.
-    public func settleLeftover(state: @Sendable () async throws -> SetupState) async {
+    /// A leftover candidate is promoted when the laptop trusts it and
+    /// discarded when it doesn't. When `state` fails it is left for the
+    /// next launch.
+    func settleLeftover(state: @Sendable () async throws -> SetupState) async {
         if let s = try? await state() {
             store.settleLeftover(ownerFingerprint: s.setUp ? s.ownerFingerprint : nil)
         }
@@ -114,14 +139,16 @@ public struct OwnerKeyPlace: Sendable {
     public static func forApp(environment: [String: String], home: String, bundledCLI: URL?) -> OwnerKeyPlace {
         // Debug only, so a shipped Hoard can't be pointed at software keys or
         // another config by its environment: `just app` and the release build
-        // with -c release, and `just app` checks the binary has none of this.
+        // with -c release, and bundle.sh refuses a binary that holds
+        // `scratchRootMarker` or HOARD_E2E_ (the variables' names are too
+        // short to be sure `strings` finds them in an optimised build).
         #if DEBUG
         if let root = environment["HOARD_E2E_ROOT"] {
             do {
                 return try scratch(root: root, setupCLI: environment["HOARD_E2E_SETUP_CLI"], bundledCLI: bundledCLI)
             } catch {
                 // Never fall back to the real home from a UI test.
-                fatalError("\(error)")
+                fatalError("\(scratchRootMarker): \(error)")
             }
         }
         #endif
@@ -129,6 +156,10 @@ public struct OwnerKeyPlace: Sendable {
     }
 
     #if DEBUG
+    /// Named in the scratch root's failure, so a build that holds the
+    /// scratch root holds this, which bundle.sh looks for.
+    static let scratchRootMarker = "HOARD_E2E_SCRATCH_ROOT_IS_DEBUG_ONLY"
+
     struct ScratchRootError: Error, CustomStringConvertible {
         let description: String
     }

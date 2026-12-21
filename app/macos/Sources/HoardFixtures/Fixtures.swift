@@ -367,14 +367,15 @@ public enum Fixtures {
         return OwnerKeyStore(directory: dir, maker: SoftwareKeyMaker())
     }
 
-    /// An owner key model over `store` whose `setup-state` answers `state`
+    /// An owner key model over `store`, whose agent answered `agent` at
+    /// launch, whose `setup-state` answers `state`
     /// and whose `init` answers `initAnswer`, or fails as when Hoard has no
     /// `allmyram` inside it.
     @MainActor
-    public static func ownerKey(store: OwnerKeyStore?, state: SetupState,
+    public static func ownerKey(store: OwnerKeyStore?, agent: OwnerKeyHost.Started? = nil, state: SetupState,
                                 initAnswer: Result<InitOutcome, CLILinkError> = .failure(CLILinkError("no allmyram inside Hoard")),
                                 buildPrompts: Bool = OwnerKeyBuild.prompts) -> OwnerKeyModel {
-        OwnerKeyModel(store: store, agentSocket: agentSocket, buildPrompts: buildPrompts,
+        OwnerKeyModel(store: store, agent: agent, agentSocket: agentSocket, buildPrompts: buildPrompts,
                       state: { state }, initLaptop: { _, _ in try initAnswer.get() })
     }
 

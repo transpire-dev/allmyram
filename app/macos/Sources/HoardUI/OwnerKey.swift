@@ -43,6 +43,7 @@ public final class OwnerKeyModel {
     @ObservationIgnored private let store: OwnerKeyStore?
     @ObservationIgnored private let agentSocket: String
     @ObservationIgnored private let buildPrompts: Bool
+    @ObservationIgnored private let agent: OwnerKeyHost.Started?
     @ObservationIgnored private let state: @Sendable () async throws -> SetupState
     @ObservationIgnored private let initLaptop: @Sendable (_ fingerprint: String, _ newOwner: Bool) async throws -> InitOutcome
 
@@ -123,15 +124,19 @@ public final class OwnerKeyModel {
         var initRan = false
     }
 
-    /// `store` is nil when Hoard can't keep a key, as outside its bundle.
+    /// `store` is nil when Hoard can't keep a key, as outside its bundle,
+    /// or when its agent doesn't serve the key: `agent` is what starting
+    /// the agent answered, nil when Hoard has no agent at all.
     /// `agentSocket` is Hoard's own agent's socket. `buildPrompts` is the
     /// policy for keys Hoard makes. `state` runs `allmyram setup-state`;
     /// `initLaptop` runs `allmyram init` for the key with that fingerprint
     /// in Hoard's agent, with `--new-owner` when `newOwner`.
-    public init(store: OwnerKeyStore?, agentSocket: String, buildPrompts: Bool = OwnerKeyBuild.prompts,
+    public init(store: OwnerKeyStore?, agent: OwnerKeyHost.Started? = nil, agentSocket: String,
+                buildPrompts: Bool = OwnerKeyBuild.prompts,
                 state: @escaping @Sendable () async throws -> SetupState,
                 initLaptop: @escaping @Sendable (_ fingerprint: String, _ newOwner: Bool) async throws -> InitOutcome) {
         self.store = store
+        self.agent = agent
         self.agentSocket = agentSocket
         self.buildPrompts = buildPrompts
         self.state = state
@@ -238,7 +243,7 @@ public final class OwnerKeyModel {
     public var canSetUp: Bool { store != nil && !isWorking && place == .notSetUp }
 
     /// Under the button: why Set Up can't be used.
-    public var setupLines: [NoticeLine] { store == nil ? [Self.noStore] : [] }
+    public var setupLines: [NoticeLine] { store == nil ? [noStore] : [] }
 
     public var setupAlternative: String {
         "Already keep an owner key in an ssh-agent?\nRun `allmyram init --owner-key …` in a terminal instead."
@@ -302,7 +307,7 @@ public final class OwnerKeyModel {
             lines = [NoticeLine(Mark(Symbols.allWell, .ok), "The owner key is in another ssh-agent",
                                 detail: socket.isEmpty ? "The agent at $SSH_AUTH_SOCK" : "Its socket is \(socket)")]
         }
-        if store == nil { lines.append(Self.noStore) }
+        if store == nil { lines.append(noStore) }
         return lines
     }
 
@@ -319,9 +324,23 @@ public final class OwnerKeyModel {
         return NoticeLine(Mark(Symbols.certificate, .neutral), text)
     }
 
-    private static let noStore = NoticeLine(
-        Mark(Symbols.attention, .attention), "This copy of Hoard can't hold the owner key",
-        detail: "Only Hoard.app keeps the owner key, so it can't set up this laptop or replace the key.")
+    /// Why this Hoard can't set the laptop up or replace the key.
+    private var noStore: NoticeLine {
+        switch agent {
+        case .anotherHoard?:
+            return NoticeLine(Mark(Symbols.attention, .attention), "Another copy of Hoard is serving the owner key",
+                              detail: "Only that copy can set up this laptop or replace the key. Quit this one and use it.")
+        case .failed(let why)?:
+            // The agent's own errors start in lower case, as Go's do.
+            let reason = why.prefix(1).uppercased() + why.dropFirst()
+            return NoticeLine(Mark(Symbols.wrong, .wrong), "Hoard could not serve the owner key",
+                              detail: (reason.hasSuffix(".") ? reason : reason + ".")
+                                  + " Hoard can't set up this laptop or replace the key until it is opened again.")
+        case .serving?, nil:
+            return NoticeLine(Mark(Symbols.attention, .attention), "This copy of Hoard can't hold the owner key",
+                              detail: "Only Hoard.app keeps the owner key, so it can't set up this laptop or replace the key.")
+        }
+    }
 
     // MARK: replacement
 

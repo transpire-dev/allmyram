@@ -6,6 +6,7 @@
 # an Info.plist. It does not sign. `just app` calls it for the development
 # build and signs ad hoc; the release workflow calls it with the release
 # identifier and version, adds the CLI under Contents/Helpers and signs.
+# It refuses a binary that holds the UI tests' scratch root.
 #
 #   app/macos/bundle.sh --binary PATH --id ID --version X.Y.Z --out DIR/Hoard.app
 #
@@ -51,6 +52,22 @@ if [[ $out != *.app ]]; then
   exit 2
 fi
 [[ -x $binary ]] || { echo "bundle.sh: no executable at $binary" >&2; exit 1; }
+
+# The UI tests' scratch root (OwnerKeyPlace.forApp) is Debug only: a Hoard
+# that ships must not be steerable into software keys by its environment.
+# Both `just app` and the release workflow bundle through here, so this is
+# where it is checked. The variables' names can be too short for `strings`
+# to find in an optimised build; the Debug-only scratchRootMarker is long
+# enough, and also starts HOARD_E2E_. Scanned into a file first: grep -q on
+# a pipe can stop strings early.
+scan=$(mktemp)
+trap 'rm -f "$scan"' EXIT
+strings "$binary" > "$scan" || { echo "bundle.sh: cannot scan $binary for HOARD_E2E_" >&2; exit 1; }
+if grep -q HOARD_E2E_ "$scan"; then
+  echo "bundle.sh: $binary holds the UI tests' scratch root (HOARD_E2E_), which must be Debug only:" >&2
+  grep HOARD_E2E_ "$scan" | head -5 >&2
+  exit 1
+fi
 
 rm -rf "$out"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"
