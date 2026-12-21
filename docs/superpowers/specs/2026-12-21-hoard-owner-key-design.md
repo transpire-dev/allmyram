@@ -26,9 +26,12 @@ machine, and the Secure Enclave gives that without a touch.
 ## Goals
 
 - A new laptop is set up from Hoard alone: no other tool, no fingerprint to
-  copy, no prompt.
-- The daily renewal never asks for anything, lid open or closed, at a
-  terminal or not.
+  copy.
+- The daily renewal can be answered with the lid closed, and never needs
+  the laptop's own sensor.
+- Find out how annoying a prompt is. A build-time option decides whether
+  the key asks before each signature; it is on for now (Gavin,
+  2026-12-21).
 - The owner key can't be copied off the Mac.
 - Laptops set up with another ssh-agent (Secretive, a YubiKey) keep
   working, unchanged.
@@ -42,12 +45,15 @@ machine, and the Secure Enclave gives that without a touch.
 - Moving an existing owner key into Hoard while keeping the runners. A
   Secure Enclave key is made in the enclave; changing owner keys means
   rejoining every runner and the sink, as `init --new-owner` does today.
-- Proving the owner is present (Touch ID, a password, a watch).
+- A prompt on some signatures and not others. The enclave asks for every
+  signature a key makes or for none, and a dialog Hoard draws itself can
+  be skipped by any process that loads the key's handle. Two owner keys
+  would do it and would change what every runner trusts.
 - Linux or Intel laptops.
 
 ## Anti-goals
 
-- Any prompt at the daily renewal.
+- A renewal that needs a finger on the laptop.
 - A default setup path that needs a tool allmyram doesn't ship.
 - An owner key in a file that any process can copy.
 
@@ -60,8 +66,8 @@ the Hoard window shows a setup screen in place of the runs:
         Set up this laptop
 
   Hoard makes an owner key in this Mac's Secure Enclave.
-  The key never leaves this Mac, and nothing asks you to
-  approve its use.
+  The key never leaves this Mac. macOS asks for your
+  password, Touch ID or Apple Watch each time it signs.
 
                  [ Set Up ]
 
@@ -86,8 +92,20 @@ Hoard…, which names the runners and sinks that will be dropped, asks for
 confirmation, then makes a key and runs `allmyram init --new-owner`. The
 owner rejoins each runner afterwards, as after any `--new-owner`.
 
-**Every day after.** Nothing. Renewals happen silently whenever a command
-needs one.
+**Every day after.** With the prompt on, macOS's dialog once a day, when a
+command at a terminal renews the day key, saying what is being signed:
+
+```
+  Hoard is trying to renew allmyram's day key,
+  good until 14:02 tomorrow.
+
+  [ Use Password… ]            [ Cancel ]
+```
+
+Touch ID and Apple Watch answer it too. An approval, a revocation and a
+sink record each name the key or sink they are for. A request Hoard
+doesn't recognize is described as one. With the prompt off, nothing:
+renewals happen silently.
 
 **Hoard not running.** A command that needs the owner key starts Hoard and
 tries again. If Hoard can't be started (an ssh session with nobody logged
@@ -128,16 +146,34 @@ this key.
 
 ## Design
 
-Decided with Gavin: the key lives in the Secure Enclave and signs without a
-prompt; Hoard makes it and is the ssh-agent for it; the CLI doesn't make
-keys; the agent is for this key only. The rest below is Bot's call.
+Decided with Gavin: the key lives in the Secure Enclave; Hoard makes it and
+is the ssh-agent for it; the CLI doesn't make keys; the agent is for this
+key only; whether the key prompts is a build-time option, on for now, and
+the prompt must not need Touch ID. The rest below is Bot's call.
 
 ### The key
 
 - A P-256 signing key made with CryptoKit's
-  `SecureEnclave.P256.Signing.PrivateKey()`, with no access control, so it
-  signs with no prompt. To allmyram it is an `ecdsa-sha2-nistp256` key,
-  the type Secretive's keys already are.
+  `SecureEnclave.P256.Signing.PrivateKey`. To allmyram it is an
+  `ecdsa-sha2-nistp256` key, the type Secretive's keys already are.
+- **The prompt option.** One build-time setting in the Swift build, on for
+  now. On: the key is made with an access control that requires user
+  presence, which macOS satisfies with Touch ID, an Apple Watch or the
+  login password, so the enclave itself refuses to sign until the owner
+  answers. Off: no access control, and the key signs silently.
+- The option is read when a key is made, and a key keeps its policy for
+  life. Turning the option off or on later changes nothing for a laptop
+  already set up: its owner must make a new owner key and rejoin every
+  runner and the sink. Settings shows which kind the key is.
+- The dialog's message is Hoard's, set on the authentication context
+  (`LAContext.localizedReason`) for each signature. Hoard words it from
+  what it is asked to sign: a day-key certificate with its validity
+  dates, an approval or a revocation with the client key's fingerprint, a
+  sink record with the sink, told apart by the domain tags in
+  `internal/trust/signed.go` and the certificate's own fields. Anything
+  else is described as a request Hoard doesn't recognize. The header
+  documents the property; how macOS words the dialog around it hasn't
+  been seen yet.
 - CryptoKit returns a handle (`dataRepresentation`, a few hundred bytes)
   that reloads the key on this Mac only. Hoard saves it as
   `~/Library/Application Support/Hoard/owner-key`, mode 0600. No keychain
@@ -155,8 +191,8 @@ keys; the agent is for this key only. The rest below is Bot's call.
 - It answers two ssh-agent requests: list identities (the one key, or none
   when Hoard has no key that loads) and sign with that key. Every other request gets the protocol's failure reply:
   no adding, removing or locking keys.
-- It signs whatever data it is asked to, without checking what the data
-  is. **Open, for Gavin:** see "What a rogue process can do" under Risks.
+- It signs whatever data it is asked to. It reads the data only to word
+  the prompt.
 - The Hoard that listens holds a lock file beside the socket for as long
   as it listens, as the tunnel holder does. A second Hoard that can't take
   the lock leaves the socket alone; one that takes it removes a leftover
@@ -175,15 +211,13 @@ keys; the agent is for this key only. The rest below is Bot's call.
 - `init` without `--new-owner` goes ahead when `owner.pub` names the key it
   was given and there is no `client.json`: that is a first setup that
   stopped part-way, and Try Again has to be able to finish it.
-- Requests to Hoard's agent carry a deadline of a few seconds, since it
-  never waits for a person. Other agents keep waiting as long as they do
-  today.
-- Hoard's own reads renew the day key. `RefreshClientCert`, behind
-  `serve`'s sink queries, event stream and cancel, never asks the owner
-  key for anything today, so that a background request can't raise a
-  prompt. When `owner_agent_socket` is Hoard's there is no prompt to
-  raise, so it renews an expired day key within its caller's deadline.
-  With any other agent it behaves as it does today.
+- A request to list Hoard's keys carries a deadline of a few seconds. A
+  request to sign waits as it does for any agent, since the owner may be
+  answering a prompt.
+- Renewal keeps today's rules, which were written for an agent that
+  prompts: a command at a terminal renews early (`EarlyRenewal`), and
+  `RefreshClientCert`, behind `serve`'s reads, never asks the owner key
+  for anything. See "If the prompt goes" for what changes otherwise.
 - Hoard runs `init` itself with `--owner-key` and `--agent-socket` given,
   using the `allmyram` it already runs `serve` with.
 - When a command needs the owner key, `owner_agent_socket` is Hoard's, and
@@ -227,6 +261,17 @@ keys; the agent is for this key only. The rest below is Bot's call.
   socket path; the start-Hoard-and-retry path with the launcher injected.
 - The setup screen and the Settings section, in the app's existing UI
   tests.
+- The wording of each kind of prompt, from the data to be signed, without
+  the enclave. The dialog itself is checked by hand on the acceptance
+  page, with the lid closed and an external keyboard.
+
+### If the prompt goes
+
+Not built now. If the trial ends with the option off, two things follow,
+because a silent key never waits for a person: requests to sign get the
+short deadline too, and `RefreshClientCert` renews an expired day key when
+`owner_agent_socket` is Hoard's, so Hoard's own reads stop failing at
+expiry. The Go code would need to know the key is silent; how is for then.
 
 ## Left to the builder
 
@@ -244,18 +289,30 @@ keys; the agent is for this key only. The rest below is Bot's call.
   (`ENABLE_APP_SANDBOX: NO`); that the enclave key needs no entitlement
   there is expected but unchecked. Check it first, with a signed build.
 
-- **What a rogue process can do.** Any process running as the owner can
-  ask the agent for a signature while Hoard runs. It can't take the key
-  with it. Day-key certificates it gets signed end within 24 hours
-  (`maxDaySpan` in `internal/trust/verify.go`). Two things it can get
-  signed don't end: a revocation of a client key, which runners keep for
-  good, and an approval of a client key of its own. A revoked laptop key
-  is replaced with `rotate-client-key`; an approved rogue key is useless
-  without a fresh day-key certificate each day, and is ended by revoking
-  it once found. Under Secretive each of these needed a touch.
-  **Open, for Gavin:** accept this, or have the agent sign day-key
-  certificates silently and ask for a click in Hoard before signing an
-  approval or a revocation. The second costs the agent code that
-  recognizes what it is asked to sign.
+- **What a rogue process can do with the prompt off.** Any process
+  running as the owner can load the key's handle, or ask the agent, and
+  get signatures while it runs on this Mac. It can't take the key with
+  it. What it can get signed:
+    - day-key certificates. Each spans at most 24 hours
+      (`maxDaySpan` in `internal/trust/verify.go`), but nothing stops it
+      asking for many, dated into the future, so they can outlast its
+      access until the client key is revoked;
+    - a revocation of a client key, which runners keep for good and which
+      deletes that key's retained run artifacts on them;
+      `rotate-client-key` restores access and can't bring those back;
+    - an approval of a client key of its own, ended by revoking it once
+      found;
+    - a sink record, which runners keep; one that clears the sink deletes
+      buffered telemetry.
+
+  With the prompt on, each of these needs the owner's answer, and the
+  dialog says which it is. This list is what turning the option off gives
+  up.
+- With the prompt on, a signature requested while nobody is at the Mac
+  waits, and other allmyram commands wait behind the day key lock or fail
+  with `ErrDayKeyBusy`, as they do behind Touch ID today.
+- An owner replacement that stops after `owner.pub` is written and before
+  `client.json` is must stay finishable: the refusal of a key that is
+  already the owner's must not block the retry. How is the builder's.
 - A dev build and the installed Hoard share the key file and socket path.
   Whichever starts first serves the key, which is harmless.
