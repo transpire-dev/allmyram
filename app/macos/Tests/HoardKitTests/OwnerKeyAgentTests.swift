@@ -4,6 +4,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import HoardKit
 
@@ -178,7 +179,10 @@ import Testing
         #expect(throws: OwnerKeyAgent.SocketPathTaken.self) { try agent.start() }
         #expect(try Data(contentsOf: place.socket) == Data("not a socket".utf8))
         // The failed start leaves the lock free for the next one.
-        #expect(place.lockIsFree())
+        try FileManager.default.removeItem(at: place.socket)
+        let next = place.agent([])
+        #expect(try next.start())
+        next.stop()
     }
 
     @Test func listingWhileSigningWaits() throws {
@@ -220,10 +224,67 @@ import Testing
         #expect(try agent.start())
         defer { agent.stop() }
 
-        try #require(agent.breakListeningForTesting(timeout: .now() + 10))
+        let ended = try #require(agent.breakListeningForTesting())
+        try #require(ended.wait(timeout: .now() + 10))
 
         #expect(!FileManager.default.fileExists(atPath: place.socket.path))
-        #expect(place.lockIsFree())
+        let next = place.agent([])
+        #expect(try next.start())
+        next.stop()
+    }
+
+    @Test func stopWaitsForABrokenListenersRelease() throws {
+        let place = try AgentPlace()
+        let agent = place.agent([])
+        #expect(try agent.start())
+
+        // Hold the broken listener's release at the point where it has
+        // claimed the listening, as a stop() arriving then would find it.
+        let claimed = DispatchSemaphore(value: 0)
+        let go = DispatchSemaphore(value: 0)
+        defer { go.signal() }
+        agent.beforeBrokenReleaseForTesting.withLock {
+            $0 = {
+                claimed.signal()
+                go.wait()
+            }
+        }
+        _ = try #require(agent.breakListeningForTesting())
+        try #require(claimed.wait(timeout: .now() + 10) == .success)
+
+        let stopped = DispatchSemaphore(value: 0)
+        Thread {
+            agent.stop()
+            stopped.signal()
+        }.start()
+        // stop() must not return while the release it found is still going.
+        #expect(stopped.wait(timeout: .now() + .milliseconds(200)) == .timedOut)
+        go.signal()
+        try #require(stopped.wait(timeout: .now() + 10) == .success)
+
+        #expect(!FileManager.default.fileExists(atPath: place.socket.path))
+        let next = place.agent([])
+        #expect(try next.start())
+        next.stop()
+    }
+
+    /// Hoard stops and restarts its agent when a key is made or replaced,
+    /// while it may be spawning allmyram. A process being spawned briefly
+    /// shares every open file of Hoard's, the lock's included, so the lock
+    /// must be free the moment stop() returns, whatever is being spawned.
+    @Test func restartWhileSpawning() throws {
+        let place = try AgentPlace()
+        let spawning = Spawning()
+        defer { spawning.end() }
+
+        var refused = 0
+        for _ in 0..<200 {
+            let agent = place.agent([])
+            if try !agent.start() { refused += 1 }
+            agent.stop()
+        }
+        #expect(refused == 0)
+        #expect(spawning.count > 0)
     }
 
     /// The deadline the other tests rely on to fail rather than hang when the
@@ -243,6 +304,33 @@ import Testing
 }
 
 // MARK: - Helpers
+
+/// Spawns /usr/bin/true over and over on its own thread until `end()`.
+private final class Spawning: Sendable {
+    private let running = Atomic<Bool>(true)
+    private let spawned = Atomic<Int>(0)
+    private let ended = DispatchSemaphore(value: 0)
+
+    var count: Int { spawned.load(ordering: .relaxed) }
+
+    init() {
+        Thread { [self] in
+            while running.load(ordering: .relaxed) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+                guard (try? p.run()) != nil else { break }
+                p.waitUntilExit()
+                spawned.add(1, ordering: .relaxed)
+            }
+            ended.signal()
+        }.start()
+    }
+
+    func end() {
+        running.store(false, ordering: .relaxed)
+        ended.wait()
+    }
+}
 
 private struct ToolTimedOut: Error, CustomStringConvertible {
     let tool: String
@@ -266,22 +354,6 @@ private final class AgentPlace {
 
     func agent(_ keys: [any OwnerKeySigner]) -> OwnerKeyAgent {
         OwnerKeyAgent(socket: socket, lock: lock, keys: { keys })
-    }
-
-    /// Whether the lock can be taken within a few seconds. The wait is a
-    /// blocking flock, not a single try: a child process another test is
-    /// spawning at that moment briefly shares every open file, the agent's
-    /// lock included, until its exec closes them, so a single try can lose.
-    func lockIsFree() -> Bool {
-        let path = lock.path
-        let taken = DispatchSemaphore(value: 0)
-        Thread {
-            let fd = open(path, O_RDWR | O_CLOEXEC)
-            guard fd >= 0 else { return }
-            if flock(fd, LOCK_EX) == 0 { taken.signal() }
-            close(fd)
-        }.start()
-        return taken.wait(timeout: .now() + 5) == .success
     }
 
     /// A socket file nobody listens on, as a crashed Hoard leaves it.

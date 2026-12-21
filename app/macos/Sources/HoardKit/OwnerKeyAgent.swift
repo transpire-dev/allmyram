@@ -66,6 +66,9 @@ public final class OwnerKeyAgent: Sendable {
 
     private struct State {
         var listening: Listening?
+        /// A broken listener's, while its accept thread releases it; stop()
+        /// waits for that rather than return with the lock still held.
+        var releasing: Listening?
         /// Open connections; each one's thread closes it and removes it here.
         var connections: Set<Int32> = []
     }
@@ -105,7 +108,7 @@ public final class OwnerKeyAgent: Sendable {
             var existing = Darwin.stat()
             if lstat(path, &existing) == 0 {
                 guard existing.st_mode & S_IFMT == S_IFSOCK else {
-                    close(lockFD)
+                    Self.dropLock(lockFD)
                     throw SocketPathTaken(path: path)
                 }
                 unlink(path)
@@ -116,7 +119,7 @@ public final class OwnerKeyAgent: Sendable {
             func undo() {
                 for fd in [listener] + pipeFDs where fd >= 0 { close(fd) }
                 if bound == 0 { unlink(path) }
-                close(lockFD)
+                Self.dropLock(lockFD)
             }
             guard listener >= 0 else {
                 let error = errno
@@ -153,33 +156,66 @@ public final class OwnerKeyAgent: Sendable {
     }
 
     /// Closes the listener and every connection, a signature waiting on a
-    /// prompt included, removes the socket and drops the lock.
+    /// prompt included, removes the socket and drops the lock. When a broken
+    /// listener is already releasing all that, waits for it to finish, so a
+    /// start() straight after finds the lock free.
     public func stop() {
-        guard let listening = state.withLock({ state in
-            defer { state.listening = nil }
-            return state.listening
-        }) else { return }
+        enum Found { case listening(Listening), releasing(Listening), none }
+        let found = state.withLock { state -> Found in
+            if let listening = state.listening {
+                state.listening = nil
+                return .listening(listening)
+            }
+            return state.releasing.map { .releasing($0) } ?? .none
+        }
+        let listening: Listening
+        switch found {
+        case .none:
+            return
+        case .releasing(let releasing):
+            AcceptLoopEnd(ended: releasing.acceptEnded).wait()
+            return
+        case .listening(let claimed):
+            listening = claimed
+        }
 
         var wake = Self.wakeToStop
         _ = write(listening.wakeWrite, &wake, 1)
-        listening.acceptEnded.wait()
+        AcceptLoopEnd(ended: listening.acceptEnded).wait()
         release(listening)
+    }
+
+    /// The end of one accept loop, for a test to wait on.
+    struct AcceptLoopEnd: Sendable {
+        let ended: DispatchSemaphore
+
+        /// Whether the loop ended, and anything it released was released, by `timeout`.
+        @discardableResult
+        func wait(timeout: DispatchTime = .distantFuture) -> Bool {
+            guard ended.wait(timeout: timeout) == .success else { return false }
+            // Put the signal back for anyone else waiting on this loop, stop() included.
+            ended.signal()
+            return true
+        }
     }
 
     /// Ends the accept loop as a failed listener would, which a test can't
     /// provoke for real: macOS's poll doesn't wake for a listening socket
     /// shut down under it, and running out of file descriptors would take
-    /// the test process with it. Returns whether the loop ended within `timeout`.
-    func breakListeningForTesting(timeout: DispatchTime) -> Bool {
-        guard let listening = state.withLock({ $0.listening }) else { return false }
-        var wake = Self.wakeAsBroken
-        _ = write(listening.wakeWrite, &wake, 1)
-        guard listening.acceptEnded.wait(timeout: timeout) == .success else { return false }
-        // Put the signal back, so a stop() that still finds this listening
-        // (if the release failed to take it) doesn't wait forever.
-        listening.acceptEnded.signal()
-        return true
+    /// the test process with it. The write is under the mutex so the pipe
+    /// is still this listening's, not closed by a stop() in between.
+    func breakListeningForTesting() -> AcceptLoopEnd? {
+        state.withLock { state in
+            guard let listening = state.listening else { return nil }
+            var wake = Self.wakeAsBroken
+            _ = write(listening.wakeWrite, &wake, 1)
+            return AcceptLoopEnd(ended: listening.acceptEnded)
+        }
     }
+
+    /// Called by a broken listener's release once it has claimed the
+    /// listening and before it releases anything, so a test can hold it there.
+    let beforeBrokenReleaseForTesting = Mutex<(@Sendable () -> Void)?>(nil)
 
     /// Releases what `stop()` would when the listener fails on its own, so a
     /// socket nobody answers doesn't hold the lock against the next Hoard.
@@ -188,11 +224,14 @@ public final class OwnerKeyAgent: Sendable {
         let ours = state.withLock { state in
             guard state.listening?.acceptEnded === listening.acceptEnded else { return false }
             state.listening = nil
+            state.releasing = listening
             return true
         }
         guard ours else { return }
+        beforeBrokenReleaseForTesting.withLock { $0 }?()
         Self.log.error("The owner key agent stopped listening: \(failure, privacy: .public)")
         release(listening)
+        state.withLock { $0.releasing = nil }
     }
 
     private func release(_ listening: Listening) {
@@ -208,7 +247,17 @@ public final class OwnerKeyAgent: Sendable {
         close(listening.wakeRead)
         close(listening.wakeWrite)
         unlink(socket.path)
-        close(listening.lockFD)
+        Self.dropLock(listening.lockFD)
+    }
+
+    /// Unlocks before closing. A close alone frees the lock only when no other
+    /// descriptor shares the open file, and a process being spawned holds a
+    /// copy of every open file of ours, the lock's included, until its exec
+    /// closes the close-on-exec ones. A start() right after stop() would lose
+    /// to that copy and take a live agent to be holding the lock.
+    private static func dropLock(_ lockFD: Int32) {
+        flock(lockFD, LOCK_UN)
+        close(lockFD)
     }
 
     /// Accepts connections until `stop()` wakes it, returning nil, or the
