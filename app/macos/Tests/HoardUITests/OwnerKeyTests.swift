@@ -517,7 +517,10 @@ import Testing
         let candidateFP = fingerprint(try dir.store.makeCandidate(prompts: true))
         cli.change { $0.state.ownerFingerprint = candidateFP }
         let m = model(dir, cli)
-        await confirm(m)
+        await m.askToReplace()
+        // Hoard reuses that key, so the question says it finishes with it.
+        #expect(m.replaceQuestion == "Hoard will finish setting this laptop up with the new owner key \(candidateFP). This laptop will drop the runners smaug and onyx, and the sink smaug-sink; rejoin each one afterwards.")
+        await m.confirmReplace()
         #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true)])
     }
 

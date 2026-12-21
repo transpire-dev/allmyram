@@ -332,7 +332,11 @@ public final class OwnerKeyModel {
         let question = toAsk
         let owner = question.ownerFingerprint
         let lead: String
-        if question.fromAnotherAgent {
+        if !owner.isEmpty && owner == candidate?.fingerprint {
+            // The laptop already names the candidate (an earlier init got that
+            // far): Hoard reuses it rather than making another.
+            lead = "Hoard will finish setting this laptop up with the new owner key \(owner)."
+        } else if question.fromAnotherAgent {
             lead = "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key "
                 + (owner.isEmpty ? "" : owner + " ") + "in the other ssh-agent."
         } else {
