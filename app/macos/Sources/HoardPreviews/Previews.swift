@@ -224,7 +224,8 @@ struct Previews {
 
         // Renew Day Key on the Hoard tab: idle, waiting for the owner key,
         // and failed; and with the day key ended.
-        for (name, state) in [("idle", RenewalPreview.idle), ("waiting", .waiting), ("failed", .failed)] {
+        for (name, state) in [("idle", RenewalPreview.idle), ("waiting", .waiting), ("failed", .failed),
+                              ("failed-no-agent-named", .failedNoAgentNamed)] {
             let m = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
                              renewal: dayKeyRenewal(state))
             m.tab = .hoard
@@ -239,6 +240,16 @@ struct Previews {
             model: appModel(Fixtures.storeDayKeyEnded(), renewal: dayKeyRenewal(.idle)), clock: clock))))
         scenes.append(Scene(name: "runs-day-key-ended-renew-failed", size: windowSize, view: AnyView(HoardWindow(
             model: appModel(Fixtures.storeDayKeyEnded(), renewal: dayKeyRenewal(.failed)), clock: clock))))
+        // serve lost, and the run list read before lacks the sink's figures
+        // for the ended day key: that line carries Renew Day Key.
+        let serveLostEnded = Fixtures.storeDayKeyEnded()
+        serveLostEnded.serveLost("the event stream closed")
+        scenes.append(Scene(name: "runs-day-key-ended-serve-lost", size: windowSize, view: AnyView(HoardWindow(
+            model: appModel(serveLostEnded, renewal: dayKeyRenewal(.idle)), clock: clock))))
+        // No allmyram inside Hoard: nothing offers the renewal, so the
+        // command is named.
+        scenes.append(Scene(name: "runs-day-key-ended-no-allmyram", size: windowSize, view: AnyView(HoardWindow(
+            model: appModel(Fixtures.storeDayKeyEnded(), renewal: DayKeyRenewal(renew: nil)), clock: clock))))
 
         // The menu offers Renew Day Key within 8 hours of the day key's end.
         let endsSoon = Fixtures.store(health: Fixtures.healthDayKeyEndsSoon, runs: Fixtures.runsAllWell)
@@ -246,6 +257,7 @@ struct Previews {
         scenes.append(menu("day-key-renewing", picture(endsSoon), renewal: dayKeyRenewal(.waiting).status))
         scenes.append(menu("day-key-renew-failed", picture(endsSoon), renewal: dayKeyRenewal(.failed).status))
         scenes.append(menu("day-key-ended", picture(Fixtures.storeDayKeyEnded()), renewal: dayKeyRenewal(.idle).status))
+        scenes.append(menu("day-key-ended-no-allmyram", picture(Fixtures.storeDayKeyEnded()), renewal: .unavailable))
 
         let none = commandLineTool(nil)
         let noSkill = agentSkill(nil)
@@ -522,10 +534,11 @@ struct Previews {
         return m
     }
 
-    enum RenewalPreview { case idle, waiting, failed }
+    enum RenewalPreview { case idle, waiting, failed, failedNoAgentNamed }
 
     /// Renew Day Key with nothing pressed, waiting for an owner key that
-    /// never answers, or after a renewal that failed.
+    /// never answers, after a renewal that failed, or after one that failed
+    /// on a laptop whose setup names no agent for the owner key.
     static func dayKeyRenewal(_ state: RenewalPreview) -> DayKeyRenewal {
         switch state {
         case .idle:
@@ -535,9 +548,11 @@ struct Previews {
             let r = DayKeyRenewal(renew: { await gate.wait() })
             r.start()
             return r
-        case .failed:
+        case .failed, .failedNoAgentNamed:
+            let named = state == .failed
             let r = DayKeyRenewal(renew: {
-                throw CLILinkError("allmyram renew-day-key: the owner key's agent did not sign: the owner cancelled")
+                throw DayKeyRenewalFailure(reason: "allmyram renew-day-key: the owner key's agent did not sign: the owner cancelled",
+                                           setupNamesAgent: named)
             })
             r.start()
             let deadline = Date().addingTimeInterval(5)

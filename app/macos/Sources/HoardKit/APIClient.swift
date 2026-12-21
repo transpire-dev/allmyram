@@ -9,10 +9,10 @@ public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
     /// `serve` answered with this status and, from its `{"error":…}` body,
     /// these words.
     case status(Int, String)
-    /// As `status`, when serve's body also says `day_key_ended`: the
-    /// laptop's day key has ended, so a new one mends it. The words are
-    /// serve's, for a terminal.
-    case dayKeyEnded(Int, String)
+    /// As `status`, when serve's body also says `day_key_problem`: the
+    /// laptop's day key stopped the request, so a new one mends it. The
+    /// words are serve's, for a terminal.
+    case dayKey(DayKeyProblem, Int, String)
     /// `serve` could not be reached, or the request did not finish.
     case transport(String)
     /// `serve` answered 200 with something that is not the shape asked for.
@@ -20,7 +20,7 @@ public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .status(let code, let words), .dayKeyEnded(let code, let words): "serve answered \(code): \(words)"
+        case .status(let code, let words), .dayKey(_, let code, let words): "serve answered \(code): \(words)"
         case .transport(let words): "serve could not be reached: \(words)"
         case .badAnswer(let words): "serve's answer could not be read: \(words)"
         }
@@ -191,7 +191,7 @@ public struct APIClient: Sendable {
         guard code == 200 else {
             let said = try? HoardJSON.decode(ErrorBody.self, from: data)
             let words = said?.error ?? String(decoding: data.prefix(200), as: UTF8.self)
-            if said?.dayKeyEnded == true { throw .dayKeyEnded(code, words) }
+            if let problem = said?.dayKeyProblem { throw .dayKey(problem, code, words) }
             throw .status(code, words)
         }
         return data

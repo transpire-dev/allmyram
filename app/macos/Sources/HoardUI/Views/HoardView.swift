@@ -176,6 +176,7 @@ public struct HoardWindow: View {
             switch model.tab {
             case .runs:
                 RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice(fixedClock ?? ViewClock()),
+                         dayKeyLine: model.runsDayKeyLine(fixedClock ?? ViewClock()),
                          renewal: model.runsRenewal, renewDayKey: { model.dayKeyRenewal.start() },
                          live: model.runsLive, clock: fixedClock, inspectorShown: $model.inspectorShown)
             case .hoard:

@@ -68,17 +68,20 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
         await #expect(throws: APIError.status(502, "the sink did not answer within 10s")) { try await client.run("k-faraway") }
     }
 
-    /// serve's `day_key_ended` on an error says a new day key mends it;
-    /// the words alone never do.
-    @Test func saysWhenAnEndedDayKeyStoppedTheAnswer() async throws {
+    /// serve's `day_key_problem` on an error says a new day key mends it,
+    /// and which problem; the words alone never do.
+    @Test func saysWhenADayKeyProblemStoppedTheAnswer() async throws {
         let (p, client, control) = try await startFake(scenario)
         defer { Task { await p.stop() } }
         try await control.route("GET /v1/runs/k-late/output", status: 502,
-                                body: #"{"error":"the day key has expired","day_key_ended":true}"#)
-        await #expect(throws: APIError.dayKeyEnded(502, "the day key has expired")) { try await client.output("k-late") }
+                                body: #"{"error":"the day key has expired","day_key_problem":"ended"}"#)
+        await #expect(throws: APIError.dayKey(.ended, 502, "the day key has expired")) { try await client.output("k-late") }
+        try await control.route("GET /v1/runs/k-new/output", status: 502,
+                                body: #"{"error":"the laptop has no day key yet","day_key_problem":"missing"}"#)
+        await #expect(throws: APIError.dayKey(.missing, 502, "the laptop has no day key yet")) { try await client.output("k-new") }
         try await control.route("GET /v1/runs/k-words/output", status: 502, body: #"{"error":"the day key has expired"}"#)
         await #expect(throws: APIError.status(502, "the day key has expired")) { try await client.output("k-words") }
-        #expect(APIError.dayKeyEnded(502, "the day key has expired").description == "serve answered 502: the day key has expired")
+        #expect(APIError.dayKey(.ended, 502, "the day key has expired").description == "serve answered 502: the day key has expired")
     }
 
     @Test func isRefusedWithAnotherToken() async throws {

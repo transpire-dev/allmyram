@@ -28,6 +28,11 @@ public struct CodeText: Sendable, Hashable {
         }
     }
 
+    /// Whether a part is a command.
+    public var hasCommands: Bool {
+        parts.contains { if case .command = $0 { true } else { false } }
+    }
+
     /// As typed in a terminal or Markdown: each command between backticks.
     public var plain: String {
         parts.map {
@@ -53,5 +58,13 @@ public struct CodeText: Sendable, Hashable {
             }
         }
         return out
+    }
+}
+
+/// A literal is words alone, with no command in it: its backticks, if any,
+/// are kept as they are.
+extension CodeText: ExpressibleByStringLiteral {
+    public init(stringLiteral words: String) {
+        self.init([.words(words)])
     }
 }

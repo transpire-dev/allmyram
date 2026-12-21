@@ -95,12 +95,12 @@ public struct MenuContent: Sendable, Hashable {
 
     public init(_ p: HoardPicture, _ clock: ViewClock, renewal: DayKeyRenewal.Status = .unavailable) {
         badge = Verdicts.badge(p)
-        headline = Verdicts.headline(p, clock)
+        headline = Verdicts.headline(p, clock, hoardRenews: renewal.available)
         switch p.serve {
         case .notFound, .failed, .launchFailed: offersSettings = true
         default: offersSettings = false
         }
-        let due = p.dayKeyEnded || p.health.map { DayKeyRenewal.isDue($0.laptop.dayKey, now: clock.now) } ?? false
+        let due = p.dayKeyProblem != nil || p.health.map { DayKeyRenewal.isDue($0.laptop.dayKey, now: clock.now) } ?? false
         offersDayKeyRenewal = renewal.available && due
         canRenewDayKey = offersDayKeyRenewal && renewal.canRenew
         renewalLines = offersDayKeyRenewal ? renewal.lines : []
@@ -128,11 +128,11 @@ public struct MenuContent: Sendable, Hashable {
             } else if case .sinkLost(let error, let sink) = p.freshness {
                 // The held health still says the sink answered, as it did then.
                 let why = sink.flatMap { $0.asked ? $0.error : $0.skipped } ?? error
-                // The headline says the day key has ended; serve's words
-                // send the owner to a terminal.
-                runningEmpty = sink?.dayKeyEnded == true ? "Not known" : "Not known: \(why)"
+                // The headline says what is wrong with the day key;
+                // serve's words send the owner to a terminal.
+                runningEmpty = sink?.dayKeyProblem != nil ? "Not known" : "Not known: \(why)"
             } else if let h = p.health {
-                if h.sink.status.shouldWarn && h.sink.status.dayKeyEnded {
+                if h.sink.status.shouldWarn && h.sink.status.dayKeyProblem != nil {
                     runningEmpty = "Not known"
                 } else if !h.sink.status.answered {
                     let st = h.sink.status

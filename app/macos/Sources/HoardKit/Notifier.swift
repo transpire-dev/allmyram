@@ -62,17 +62,19 @@ public enum Notifier {
         guard let old, old != new, new == .attention || new == .wrong else { return nil }
         var problems = health.problems ?? []
         let sink = health.sink.status
-        if sink.shouldWarn, sink.dayKeyEnded, let i = problems.lastIndex(where: { $0.level == .attention }) {
+        if sink.shouldWarn, let problem = sink.dayKeyProblem, let i = problems.lastIndex(where: { $0.level == .attention }) {
             // serve lists the sink not answering last of all, in words that
             // send the owner to a terminal; Hoard renews the day key itself.
-            problems[i].text = dayKeyEndedProblem
+            problems[i].text = dayKeyProblemText(problem)
         }
         return .verdictChanged(new, problems: problems)
     }
 
     /// What a notice says in place of serve's words when the sink could not
-    /// be asked because the day key has ended.
-    public static let dayKeyEndedProblem = "the day key has ended, so the sink could not be asked; renew it from Hoard's menu"
+    /// be asked because of the day key.
+    public static func dayKeyProblemText(_ problem: DayKeyProblem) -> String {
+        "\(problem.words), so the sink could not be asked; renew it from Hoard's menu"
+    }
 
     /// Whether `time` is before `cutoff`, by `time`'s exact nanoseconds: a
     /// Date of today cannot hold them, and rounding would let an ending a

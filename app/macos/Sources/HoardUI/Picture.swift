@@ -78,15 +78,16 @@ public struct HoardPicture: Sendable, Hashable {
         return freshness == .live
     }
 
-    /// Whether serve says the sink could not be asked because the laptop's
-    /// day key has ended: on losing the stream, or else in its Health. The
-    /// stream's loss is newer than the Health, so it decides when it says
-    /// why. Only serve's `day_key_ended` says so, never its words, which
-    /// are for a terminal.
-    public var dayKeyEnded: Bool {
-        if case .sinkLost(_, let sink?) = freshness { return sink.dayKeyEnded }
-        guard let st = health?.sink.status else { return false }
-        return st.shouldWarn && st.dayKeyEnded
+    /// What stopped serve from asking the sink at the laptop's day key, so
+    /// that a renewal mends it: as the stream's loss says, or else as its
+    /// Health does. The stream's loss is newer than the Health, so it
+    /// decides, also when it doesn't say why. Only serve's
+    /// `day_key_problem` says so, never its words, which are for a
+    /// terminal.
+    public var dayKeyProblem: DayKeyProblem? {
+        if case .sinkLost(_, let sink) = freshness { return sink?.dayKeyProblem }
+        guard let st = health?.sink.status, st.shouldWarn else { return nil }
+        return st.dayKeyProblem
     }
 
     /// Whether serve is ready and its stream says the laptop has no sink:
@@ -157,67 +158,79 @@ public enum Verdicts {
 
     /// The lines saying what is wrong; empty when nothing is. `clock` says
     /// when an ended day key ended; `dayKeyDetail` false leaves that to the
-    /// screen's own day key row.
+    /// screen's own day key row; `hoardRenews` false says how to renew the
+    /// day key without Hoard, which has no `allmyram` of its own to run.
     public static func lines(_ p: HoardPicture, _ clock: ViewClock = ViewClock(),
-                             dayKeyDetail: Bool = true) -> [NoticeLine] {
+                             dayKeyDetail: Bool = true, hoardRenews: Bool = true) -> [NoticeLine] {
         var problems = p.health?.problems ?? []
-        let ended = dayKeyEnded(p, clock, detail: dayKeyDetail)
-        let saidAlready: Bool
-        if let st = p.health?.sink.status, st.shouldWarn {
-            if st.dayKeyEnded {
-                // The day key's line says why, in Hoard's words, or the
-                // not-live line says the newer cause; serve's words send
-                // the owner to a terminal.
-                saidAlready = true
+        let dayKey = dayKeyLine(p, clock, detail: dayKeyDetail, hoardRenews: hoardRenews)
+        // serve lists the sink not answering last of all, as hoard-json.md
+        // says, and only when it was asked and did not answer.
+        let sinkProblem = problems.lastIndex(where: { $0.level == .attention })
+        if let st = p.health?.sink.status, st.shouldWarn, let i = sinkProblem {
+            if let problem = st.dayKeyProblem {
+                if dayKey != nil {
+                    // The day key's line says it, in Hoard's words.
+                    problems.remove(at: i)
+                } else {
+                    // A newer cause is why the picture is not live, or it
+                    // is live again; this Health's still holds. serve's
+                    // words send the owner to a terminal.
+                    problems[i].text = "\(problem.words), so the sink could not be asked"
+                }
             } else if case .sinkLost(_, let lost?) = p.freshness, st.error == lost.error {
                 // "Not live: lost the sink" says it already, for the same
                 // failure.
-                saidAlready = true
-            } else {
-                saidAlready = false
+                problems.remove(at: i)
             }
-        } else {
-            saidAlready = false
-        }
-        // serve lists the sink not answering last of all, as hoard-json.md
-        // says, and only when it was asked and did not answer.
-        if saidAlready, let i = problems.lastIndex(where: { $0.level == .attention }) {
-            problems.remove(at: i)
         }
         var lines = problems.map { problem in
             NoticeLine(problem.level == .wrong ? Mark(Symbols.wrong, .wrong) : Mark(Symbols.attention, .attention),
                        problem.text)
         }
-        if let why = ended ?? notLive(p) { lines.append(why) }
+        if let why = dayKey ?? notLive(p) { lines.append(why) }
         return lines
     }
 
     /// The menu's and the window's first lines: what is wrong, and that the
-    /// laptop has no sink; "All well" when neither. `clock` and
-    /// `dayKeyDetail` are as for `lines`.
+    /// laptop has no sink; "All well" when neither. `clock`,
+    /// `dayKeyDetail` and `hoardRenews` are as for `lines`.
     public static func headline(_ p: HoardPicture, _ clock: ViewClock = ViewClock(),
-                                dayKeyDetail: Bool = true) -> [NoticeLine] {
-        let all = lines(p, clock, dayKeyDetail: dayKeyDetail) + [note(p)].compactMap { $0 }
+                                dayKeyDetail: Bool = true, hoardRenews: Bool = true) -> [NoticeLine] {
+        let all = lines(p, clock, dayKeyDetail: dayKeyDetail, hoardRenews: hoardRenews) + [note(p)].compactMap { $0 }
         return all.isEmpty ? [NoticeLine(Mark(Symbols.allWell, .ok), "All well")] : all
     }
 
-    /// Why the picture is not live when it is the ended day key, in Hoard's
-    /// own words, with when it ended unless `detail` is false; nil for any
+    /// Why the picture is not live when it is the laptop's day key, in
+    /// Hoard's own words: with when it ended and what that means unless
+    /// `detail` is false, and how to renew it at a terminal when
+    /// `hoardRenews` is false, since nothing in Hoard then can. nil for any
     /// other reason, and while serve itself is not ready or was lost, which
     /// `notLive` says first.
-    public static func dayKeyEnded(_ p: HoardPicture, _ clock: ViewClock = ViewClock(),
-                                   detail: Bool = true) -> NoticeLine? {
-        guard case .ready = p.serve, p.dayKeyEnded else { return nil }
+    public static func dayKeyLine(_ p: HoardPicture, _ clock: ViewClock = ViewClock(),
+                                  detail: Bool = true, hoardRenews: Bool = true) -> NoticeLine? {
+        guard case .ready = p.serve, let problem = p.dayKeyProblem else { return nil }
         switch p.freshness {
         case .waiting, .sinkLost: break
         case .live, .serveLost: return nil
         }
-        let text = "Not live: the day key has ended"
-        guard detail else { return NoticeLine(Mark(Symbols.wrong, .wrong), text) }
-        let when = p.health?.laptop.dayKey.expires.map { "It ended at \(Format.clock($0.date, clock)). " } ?? ""
-        return NoticeLine(Mark(Symbols.wrong, .wrong), text,
-                          detail: when + "Until it is renewed Hoard can't reach the sink, "
-                              + "so what it shows is not live and lacks the sink's figures.")
+        let text = "Not live: " + problem.words
+        guard detail || !hoardRenews else { return NoticeLine(Mark(Symbols.wrong, .wrong), text) }
+        var when = ""
+        if problem == .ended, let ended = p.health?.laptop.dayKey.expires {
+            when = "It ended at \(Format.clock(ended.date, clock)). "
+        }
+        let until = problem == .missing ? "Until it has one" : "Until it is renewed"
+        let means = when + until + " Hoard can't reach the sink, so what it shows is not live and lacks the sink's figures."
+        guard !hoardRenews else { return NoticeLine(Mark(Symbols.wrong, .wrong), text, detail: means) }
+        return NoticeLine(Mark(Symbols.wrong, .wrong), text, commands: renewAtATerminal(means))
+    }
+
+    /// `said`, if anything, then how to renew the day key at a terminal, for
+    /// a Hoard with no `allmyram` of its own to run.
+    static func renewAtATerminal(_ said: String = "") -> CodeText {
+        CodeText([.words((said.isEmpty ? "" : said + " ") + "Renew it by running "),
+                  .command("allmyram renew-day-key"), .words(" in a terminal.")])
     }
 
     /// A plain line, not counted as a thing wrong: the laptop has no sink,
@@ -227,9 +240,11 @@ public enum Verdicts {
     }
 
     /// Why the picture is not live, or nil when it is, or when the laptop
-    /// has no sink and so nothing to follow. `clock` is as for `lines`.
-    public static func notLive(_ p: HoardPicture, _ clock: ViewClock = ViewClock()) -> NoticeLine? {
-        if let ended = dayKeyEnded(p, clock) { return ended }
+    /// has no sink and so nothing to follow. `clock` and `hoardRenews` are
+    /// as for `lines`.
+    public static func notLive(_ p: HoardPicture, _ clock: ViewClock = ViewClock(),
+                               hoardRenews: Bool = true) -> NoticeLine? {
+        if let dayKey = dayKeyLine(p, clock, hoardRenews: hoardRenews) { return dayKey }
         switch p.serve {
         case .notFound(let searched):
             return NoticeLine(Mark(Symbols.notFound, .attention), "allmyram was not found",

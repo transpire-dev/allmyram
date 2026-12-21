@@ -47,7 +47,7 @@ public final class DayKeyRenewal {
 
     public private(set) var isRenewing = false
     /// Why the last renewal failed; nil once another starts or one works.
-    public private(set) var failure: String?
+    public private(set) var failure: DayKeyRenewalFailure?
 
     /// `renew` runs `allmyram renew-day-key`; nil when Hoard has no
     /// `allmyram` to run, so nothing offers a renewal.
@@ -61,7 +61,7 @@ public final class DayKeyRenewal {
             // Whichever agent holds the owner key, it may ask the owner first.
             lines = [NoticeLine(Mark(Symbols.waiting, .neutral), "Waiting for the owner key to approve a new day key…")]
         } else if let failure {
-            lines = [NoticeLine(Mark(Symbols.wrong, .wrong), "The day key was not renewed", detail: failure)]
+            lines = [Self.notRenewed(failure)]
         }
         return Status(available: renew != nil, renewing: isRenewing, lines: lines)
     }
@@ -83,9 +83,29 @@ public final class DayKeyRenewal {
             isRenewing = false
             onRenewed?()
         } catch {
-            failure = (error as? CLILinkError)?.description ?? error.localizedDescription
+            failure = error as? DayKeyRenewalFailure
+                ?? DayKeyRenewalFailure(reason: (error as? CLILinkError)?.description ?? error.localizedDescription,
+                                        setupNamesAgent: true)
             isRenewing = false
         }
+    }
+
+    /// Why the renewal failed: the CLI's reason when the laptop's setup
+    /// names the owner key's agent. When it names none, the CLI asked the
+    /// agent in Hoard's environment, which macOS gives every app it opens
+    /// and which may not hold the owner key; the CLI's reason would then
+    /// suggest the key is lost. Hoard can't know which agent holds it, so
+    /// the owner is sent to the terminal where that agent is set.
+    static func notRenewed(_ failure: DayKeyRenewalFailure) -> NoticeLine {
+        let text = "The day key was not renewed"
+        guard !failure.setupNamesAgent else { return NoticeLine(Mark(Symbols.wrong, .wrong), text, detail: failure.reason) }
+        return NoticeLine(Mark(Symbols.wrong, .wrong), text, commands: CodeText([
+            .words("This laptop's setup names no ssh-agent for the owner key, so Hoard asked the one macOS gave it, "
+                + "which did not renew the day key. Run "),
+            .command("allmyram renew-day-key"),
+            .words(" in a terminal whose "), .command("SSH_AUTH_SOCK"),
+            .words(" is the agent that holds the owner key."),
+        ]))
     }
 
     /// Whether the day key has ended, or ends within `earlyRenewal` of

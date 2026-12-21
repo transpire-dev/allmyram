@@ -117,9 +117,9 @@ public struct HoardOverview: Sendable, Hashable {
                 renewal: DayKeyRenewal.Status = .unavailable) {
         self.app = app
         self.renewal = renewal
-        problems = Verdicts.lines(p, clock)
+        problems = Verdicts.lines(p, clock, hoardRenews: renewal.available)
         // The day key's row below says when it ended, beside Renew Day Key.
-        headline = Verdicts.headline(p, clock, dayKeyDetail: false)
+        headline = Verdicts.headline(p, clock, dayKeyDetail: false, hoardRenews: renewal.available)
         let live = p.isLive
         if p.health != nil, let t = p.newestNews {
             asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(t.date, clock)
@@ -138,7 +138,7 @@ public struct HoardOverview: Sendable, Hashable {
             let st = s.status
             let words: String
             let mark: Mark
-            if p.dayKeyEnded || (st.asked && st.dayKeyEnded) {
+            if p.dayKeyProblem != nil || (st.asked && st.dayKeyProblem != nil) {
                 // The head of the tab says why, and the day key's row offers
                 // the renewal; serve's words send the owner to a terminal.
                 // A Health from before the stream was lost to it still says

@@ -61,7 +61,7 @@ struct OutputSection: View {
                     .textSelection(.enabled)
             }
             if let note = output.note {
-                Text(note)
+                Text(note.attributed)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)

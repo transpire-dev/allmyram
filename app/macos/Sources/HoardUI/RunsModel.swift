@@ -31,9 +31,14 @@ public final class RunsModel {
 
     @ObservationIgnored private let store: HoardStore
     @ObservationIgnored private let actions: @MainActor () -> (any RunActions)?
+    /// Whether Hoard has an `allmyram` of its own to renew the day key, so a
+    /// run's details can point at Renew Day Key.
+    @ObservationIgnored private let hoardRenewsDayKey: Bool
 
-    public init(store: HoardStore, actions: @escaping @MainActor () -> (any RunActions)?) {
+    public init(store: HoardStore, hoardRenewsDayKey: Bool = true,
+                actions: @escaping @MainActor () -> (any RunActions)?) {
         self.store = store
+        self.hoardRenewsDayKey = hoardRenewsDayKey
         self.actions = actions
     }
 
@@ -63,7 +68,7 @@ public final class RunsModel {
     }
 
     func newDetail(_ id: String) -> RunDetailModel {
-        RunDetailModel(runID: id, actions: actions)
+        RunDetailModel(runID: id, hoardRenewsDayKey: hoardRenewsDayKey, actions: actions)
     }
 
     /// How often the list and the detail are drawn again: see `ClockTicks`.
@@ -138,9 +143,9 @@ public final class RunsModel {
 
     /// Said under the filters when the list may be missing something: the
     /// ledger or the sink could not be read whole, or the list could not be
-    /// read at all. `dayKeyEndedSaid`: the tab already says the day key has
-    /// ended, so a sink not asked for that reason is not said again.
-    public func warnings(runsError: String?, dayKeyEndedSaid: Bool = false) -> [String] {
+    /// read at all. A sink not asked because of the day key is the app
+    /// model's `runsDayKeyLine`, beside Renew Day Key.
+    public func warnings(runsError: String?) -> [String] {
         var w: [String] = []
         if let e = runsError { w.append("The run list could not be read: \(e)") }
         if let l = store.ledger {
@@ -152,13 +157,8 @@ public final class RunsModel {
                 w.append("Ledger files not read to the end: \(l.unreadFiles.joined(separator: ", ")).")
             }
         }
-        if let s = store.runsSink, s.shouldWarn {
-            if !s.dayKeyEnded {
-                w.append("Without the sink's figures: \(s.error ?? "the sink did not answer").")
-            } else if !dayKeyEndedSaid {
-                // serve's words send the owner to a terminal.
-                w.append("Without the sink's figures: the day key has ended.")
-            }
+        if let s = store.runsSink, s.shouldWarn, s.dayKeyProblem == nil {
+            w.append("Without the sink's figures: \(s.error ?? "the sink did not answer").")
         }
         return w
     }

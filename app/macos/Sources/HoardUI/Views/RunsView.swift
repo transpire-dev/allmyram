@@ -8,9 +8,13 @@ import SwiftUI
 public struct RunsView: View {
     @Bindable var runs: RunsModel
     let warnings: [String]
-    /// Why the picture is not live; nil while it is.
+    /// Why the picture is not live; nil while it is, or when the day key
+    /// line says why.
     let notice: NoticeLine?
-    /// Renew Day Key beside the notice, when the notice is the ended day key.
+    /// What is wrong with the day key, if anything: the line Renew Day Key
+    /// goes beside.
+    let dayKeyLine: NoticeLine?
+    /// Renew Day Key beside the day key line, when Hoard can run it.
     let renewal: DayKeyRenewal.Status?
     let renewDayKey: () -> Void
     let live: Bool
@@ -19,12 +23,13 @@ public struct RunsView: View {
 
     /// `clock` nil draws for the moment, again as `ClockTicks` says;
     /// previews give a fixed one.
-    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?,
+    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, dayKeyLine: NoticeLine? = nil,
                 renewal: DayKeyRenewal.Status? = nil, renewDayKey: @escaping () -> Void = {},
                 live: Bool, clock: ViewClock?, inspectorShown: Binding<Bool>) {
         self.runs = runs
         self.warnings = warnings
         self.notice = notice
+        self.dayKeyLine = dayKeyLine
         self.renewal = renewal
         self.renewDayKey = renewDayKey
         self.live = live
@@ -53,8 +58,14 @@ public struct RunsView: View {
             VStack(spacing: 0) {
                 RunFilters(runs: runs)
                 if let notice {
+                    NoticeRow(notice)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
+                if let dayKeyLine {
                     HStack(alignment: .firstTextBaseline) {
-                        NoticeRow(notice)
+                        NoticeRow(dayKeyLine)
                         Spacer(minLength: 16)
                         if let renewal {
                             Button("Renew Day Key", action: renewDayKey)

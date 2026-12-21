@@ -59,7 +59,7 @@ public enum Fixtures {
                               sinkDayKeyEnded: Bool = false, dayKeyEnds: (String, Int) = (t("09:00", day: 16), 0)) -> String {
         let ps = problems.map { #"{"level":"\#($0.0)","text":"\#($0.1)"}"# }.joined(separator: ",")
         let err = sinkError.map { #","error":"\#($0)""# } ?? ""
-        let ended = sinkDayKeyEnded ? #","day_key_ended":true"# : ""
+        let ended = sinkDayKeyEnded ? #","day_key_problem":"ended""# : ""
         let day = cert(dayKeyEnds.0, daysLeft: dayKeyEnds.1)
         return #"""
         {"time":"\#(t("14:07"))","verdict":"\#(verdict)","problems":[\#(ps)],"runners":[\#(runners.joined(separator: ","))],
@@ -225,7 +225,7 @@ public enum Fixtures {
     public static func runListDayKeyEnded(_ runs: [String]) -> String {
         #"""
         {"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},
-         "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,
+         "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_problem":"ended",
                  "error":"\#(dayKeyEndedError)"}}
         """#
     }
@@ -420,7 +420,7 @@ public enum Fixtures {
     public static func storeDayKeyEnded(runs: [String] = [runFailed, runPassed]) -> HoardStore {
         let s = HoardStore()
         s.applyHealth(decode(Health.self, healthDayKeyEnded), asked: s.beginHealth())
-        s.apply(event("disconnected", #""error":"\#(dayKeyEndedError)","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,"error":"\#(dayKeyEndedError)"}"#))
+        s.apply(event("disconnected", #""error":"\#(dayKeyEndedError)","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_problem":"ended","error":"\#(dayKeyEndedError)"}"#))
         s.beginRunList()
         s.applyRunList(decode(RunList.self, runListDayKeyEnded(runs)))
         return s

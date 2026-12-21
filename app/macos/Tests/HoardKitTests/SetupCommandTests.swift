@@ -86,7 +86,7 @@ import Testing
 
     /// `renew-day-key` gets a new day key from the owner key whatever is
     /// left of the current one; with the owner key's agent gone, the CLI's
-    /// own line is the error.
+    /// own line is the error, and the setup names that agent.
     @Test func renewDayKeyReplacesTheDayKeyAndSaysWhyWhenItCannot() async throws {
         let place = try SetupPlace()
         let key = SoftwareOwnerKey(prompts: false)
@@ -109,9 +109,10 @@ import Testing
             try await SetupCommand.renewDayKey(place.cli, config: place.config, timeout: .seconds(60),
                                                environment: place.environment)
             Issue.record("renew-day-key succeeded with the owner key's agent gone")
-        } catch let error as CLILinkError {
-            #expect(error.description.hasPrefix("allmyram renew-day-key: "), "\(error)")
-            #expect(error.description.contains(place.socket.path), "\(error)")
+        } catch let error as DayKeyRenewalFailure {
+            #expect(error.reason.hasPrefix("allmyram renew-day-key: "), "\(error)")
+            #expect(error.reason.contains(place.socket.path), "\(error)")
+            #expect(error.setupNamesAgent)
         }
         #expect(try Data(contentsOf: dayCert) == after, "a failed renewal changed the day key's certificate")
     }
@@ -137,6 +138,42 @@ import Testing
 
         try await SetupCommand.renewDayKey(place.cli, config: nil, timeout: .seconds(60), environment: environment)
         #expect(try Data(contentsOf: dayCert) != before, "the day key's certificate is unchanged")
+    }
+
+    /// A setup that names no agent leaves the CLI to the agent at
+    /// `$SSH_AUTH_SOCK`, which for Hoard is whatever macOS gave it. When
+    /// that one lacks the owner key the renewal fails, and says the setup
+    /// names no agent, for Hoard's words; the day key is unchanged.
+    @Test func renewDayKeyFromAnotherAgentSaysTheSetupNamesNone() async throws {
+        let place = try SetupPlace()
+        let key = SoftwareOwnerKey(prompts: false)
+        let agent = OwnerKeyAgent(socket: place.socket, lock: place.lock, keys: { [key] })
+        #expect(try agent.start())
+        defer { agent.stop() }
+        let other = SoftwareOwnerKey(prompts: false)
+        let otherSocket = place.dir.appendingPathComponent("other.sock")
+        let otherAgent = OwnerKeyAgent(socket: otherSocket, lock: place.dir.appendingPathComponent("other.lock"),
+                                       keys: { [other] })
+        #expect(try otherAgent.start())
+        defer { otherAgent.stop() }
+        var environment = place.environment
+        environment["SSH_AUTH_SOCK"] = place.socket.path
+        _ = try await SetupCommand.initLaptop(
+            place.cli, config: place.config, ownerFingerprint: SSHWire.fingerprint(key.publicKeyX963),
+            agentSocket: "", newOwner: false, timeout: .seconds(60), environment: environment)
+        #expect(try await SetupCommand.state(place.cli, config: place.config, environment: environment).ownerAgentSocket == "")
+        let dayCert = URL(fileURLWithPath: place.config).deletingLastPathComponent().appendingPathComponent("day-key-cert.pub")
+        let before = try Data(contentsOf: dayCert)
+
+        environment["SSH_AUTH_SOCK"] = otherSocket.path
+        do {
+            try await SetupCommand.renewDayKey(place.cli, config: place.config, timeout: .seconds(60), environment: environment)
+            Issue.record("renew-day-key succeeded from an agent without the owner key")
+        } catch let error as DayKeyRenewalFailure {
+            #expect(!error.setupNamesAgent)
+            #expect(error.reason.hasPrefix("allmyram renew-day-key: "), "\(error)")
+        }
+        #expect(try Data(contentsOf: dayCert) == before, "a failed renewal changed the day key's certificate")
     }
 
     @Test func timeoutsReadAsTheOwnerWouldSayThem() {

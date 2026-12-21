@@ -73,7 +73,8 @@ public final class AppModel {
         })
         // The closure reads self later, once init is done.
         weak var me: AppModel?
-        self.runs = RunsModel(store: store, actions: actions ?? { me?.link?.client })
+        self.runs = RunsModel(store: store, hoardRenewsDayKey: self.dayKeyRenewal.status.available,
+                              actions: actions ?? { me?.link?.client })
         me = self
         runs.openDetail = { me?.runWindows[$0]?.detail }
     }
@@ -117,22 +118,35 @@ public final class AppModel {
         HoardOverview(picture, clock, renewal: dayKeyRenewal.status)
     }
 
-    public var runsWarnings: [String] {
-        runs.warnings(runsError: link?.runsError, dayKeyEndedSaid: Verdicts.dayKeyEnded(picture) != nil)
-    }
+    public var runsWarnings: [String] { runs.warnings(runsError: link?.runsError) }
 
     /// Said above the runs while the picture is not live, as the menu says
-    /// it, or that the laptop has no sink; nil while it is live. `clock`
-    /// says when an ended day key ended.
+    /// it, or that the laptop has no sink; nil while it is live, and when
+    /// the reason is the day key, which `runsDayKeyLine` says.
     public func runsNotice(_ clock: ViewClock) -> NoticeLine? {
-        Verdicts.notLive(picture, clock) ?? Verdicts.note(picture)
+        if Verdicts.dayKeyLine(picture, clock) != nil { return nil }
+        return Verdicts.notLive(picture, clock) ?? Verdicts.note(picture)
     }
 
-    /// Renew Day Key beside the Runs tab's notice, while that notice is the
-    /// ended day key and Hoard can run a renewal; nil otherwise.
+    /// The Runs tab's one line saying what is wrong with the day key, the
+    /// line Renew Day Key goes beside: why the picture is not live, or else
+    /// why the run list lacks the sink's figures, as while serve is lost or
+    /// the stream outlives the day key. nil when neither is the day key.
+    /// `clock` says when an ended day key ended.
+    public func runsDayKeyLine(_ clock: ViewClock) -> NoticeLine? {
+        let hoardRenews = dayKeyRenewal.status.available
+        if let line = Verdicts.dayKeyLine(picture, clock, hoardRenews: hoardRenews) { return line }
+        guard let s = store.runsSink, s.shouldWarn, let problem = s.dayKeyProblem else { return nil }
+        let text = "Without the sink's figures: \(problem.words)."
+        guard !hoardRenews else { return NoticeLine(Mark(Symbols.attention, .attention), text) }
+        return NoticeLine(Mark(Symbols.attention, .attention), text, commands: Verdicts.renewAtATerminal())
+    }
+
+    /// Renew Day Key beside `runsDayKeyLine`, while there is one and Hoard
+    /// can run a renewal; nil otherwise.
     public var runsRenewal: DayKeyRenewal.Status? {
         let status = dayKeyRenewal.status
-        guard status.available, Verdicts.dayKeyEnded(picture) != nil else { return nil }
+        guard status.available, runsDayKeyLine(ViewClock()) != nil else { return nil }
         return status
     }
 

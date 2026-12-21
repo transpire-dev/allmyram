@@ -168,9 +168,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return try await SetupCommand.initLaptop(cli, config: place.config, ownerFingerprint: fingerprint,
                                                      agentSocket: socket, newOwner: newOwner, environment: place.environment)
         })
-        // The same allmyram, config and environment as init, so the CLI
-        // reaches the owner key wherever init found it: Hoard's agent, or
-        // another at $SSH_AUTH_SOCK, which Hoard's own environment carries.
+        // The same allmyram, config and environment as init. A setup that
+        // names the owner key's agent is reached wherever it is. One that
+        // names none leaves the CLI to $SSH_AUTH_SOCK in Hoard's own
+        // environment, which for a Hoard opened from the Finder is the agent
+        // macOS gives every app, not a shell's; DayKeyRenewal says so when
+        // that renewal fails.
         let dayKeyRenewal = DayKeyRenewal(renew: place.setupCLI.map { cli in
             { @Sendable in
                 // A candidate key left over is settled first, as for setup-state.

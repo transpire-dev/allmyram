@@ -158,13 +158,28 @@ import Testing
         }
     }
 
-    /// serve says an ended day key stopped the query by `day_key_ended`,
-    /// left out when false.
-    @Test func decodesWhetherAnEndedDayKeyStoppedTheSink() throws {
-        let ended = try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_ended":true,"error":"the day key has expired"}"#)
-        #expect(ended.dayKeyEnded && ended.shouldWarn && !ended.dayKeyBusy)
+    /// serve says a day key problem stopped the query by `day_key_problem`,
+    /// left out when there is none; a problem added later is kept.
+    @Test func decodesWhatDayKeyProblemStoppedTheSink() throws {
+        func status(_ problem: String) throws -> SinkStatus {
+            try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_problem":"\#(problem)","error":"the day key has expired"}"#)
+        }
+        let ended = try status("ended")
+        #expect(ended.dayKeyProblem == .ended && ended.shouldWarn && !ended.dayKeyBusy)
+        #expect(try status("missing").dayKeyProblem == .missing)
+        #expect(try status("broken").dayKeyProblem == .broken)
+        #expect(try status("frozen").dayKeyProblem == DayKeyProblem(rawValue: "frozen"))
         let other = try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the day key has expired"}"#)
-        #expect(!other.dayKeyEnded)
+        #expect(other.dayKeyProblem == nil)
+    }
+
+    /// Hoard's words for each problem, which never send the owner to a
+    /// terminal; one added later reads as a day key that can't be used.
+    @Test func saysEachDayKeyProblemInHoardsWords() {
+        #expect(DayKeyProblem.ended.words == "the day key has ended")
+        #expect(DayKeyProblem.missing.words == "this laptop has no day key yet")
+        #expect(DayKeyProblem.broken.words == "the day key can't be used")
+        #expect(DayKeyProblem(rawValue: "frozen").words == "the day key can't be used")
     }
 
     @Test func refusesANullOrMissingListThatMustBeThere() {

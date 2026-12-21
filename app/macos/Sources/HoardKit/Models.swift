@@ -74,6 +74,38 @@ public struct RunState: RawRepresentable, Codable, Hashable, Sendable, CustomStr
     public static let ended = RunState(rawValue: "ended")
 }
 
+/// What stopped a command at the laptop's day key, `day_key_problem`: only
+/// a new day key mends it. One of three today; one added later is kept as
+/// its raw value.
+public struct DayKeyProblem: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    /// The day key, or the client certificate it signed, has ended.
+    public static let ended = DayKeyProblem(rawValue: "ended")
+    /// The laptop has no day key yet.
+    public static let missing = DayKeyProblem(rawValue: "missing")
+    /// The day key's files can't be used as they are.
+    public static let broken = DayKeyProblem(rawValue: "broken")
+
+    /// The problem in Hoard's words, as a clause that starts a sentence,
+    /// lower case: serve's words for it send the owner to a terminal.
+    public var words: String {
+        switch self {
+        case .ended: "the day key has ended"
+        case .missing: "this laptop has no day key yet"
+        default: "the day key can't be used"
+        }
+    }
+}
+
 /// A runner's state: `up`, `quiet` or `lost`; a state added later is kept
 /// as its raw value.
 public struct RunnerState: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
@@ -163,9 +195,9 @@ public struct SinkStatus: Codable, Hashable, Sendable {
     public var asked: Bool
     public var answered: Bool
     public var dayKeyBusy: Bool
-    /// The laptop's day key, or the client certificate it signed, has
-    /// ended, so the sink could not be asked; a new day key mends it.
-    @DefaultFalse public var dayKeyEnded: Bool
+    /// Why the sink could not be asked, when it was the laptop's day key;
+    /// a new day key mends it.
+    public var dayKeyProblem: DayKeyProblem?
     @DefaultFalse public var tooOld: Bool
     /// Why the sink's part is missing, for a person to read.
     public var error: String?
@@ -468,6 +500,6 @@ public struct CancelAnswer: Codable, Hashable, Sendable {
 /// Every error answer.
 public struct ErrorBody: Codable, Hashable, Sendable {
     public var error: String
-    /// The laptop's day key has ended, so a new one mends it.
-    @DefaultFalse public var dayKeyEnded: Bool
+    /// What stopped the request at the laptop's day key; a new one mends it.
+    public var dayKeyProblem: DayKeyProblem?
 }

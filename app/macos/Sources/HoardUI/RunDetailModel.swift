@@ -92,7 +92,7 @@ public struct OutputControls: Sendable, Hashable {
     public var enabled: Bool
     /// Said in place of output when there is none to show, or why it could
     /// not be read.
-    public var note: String?
+    public var note: CodeText?
 }
 
 /// The Cancel button.
@@ -117,7 +117,7 @@ public final class RunDetailModel {
     public private(set) var more = false
     public private(set) var pagesRead = 0
     public private(set) var loading = false
-    public private(set) var outputError: String?
+    public private(set) var outputError: CodeText?
     public private(set) var cancelState: CancelState = .idle
     /// Save Output, for the pane and the run's window alike.
     public let save: OutputSave
@@ -130,17 +130,21 @@ public final class RunDetailModel {
 
     public enum CancelState: Sendable, Hashable {
         case idle, cancelling, sent
-        case failed(String)
+        case failed(CodeText)
     }
 
     @ObservationIgnored private let actions: @MainActor () -> (any RunActions)?
+    /// Whether Hoard has an `allmyram` of its own to renew the day key.
+    @ObservationIgnored private let hoardRenewsDayKey: Bool
 
     /// `actions` gives the client of the `serve` running now, nil while
-    /// there is none.
-    public init(runID: String, actions: @escaping @MainActor () -> (any RunActions)?) {
+    /// there is none. `hoardRenewsDayKey` false: Hoard has no `allmyram` of
+    /// its own, so a day key problem is said with the command that mends it.
+    public init(runID: String, hoardRenewsDayKey: Bool = true, actions: @escaping @MainActor () -> (any RunActions)?) {
         self.runID = runID
+        self.hoardRenewsDayKey = hoardRenewsDayKey
         self.actions = actions
-        save = OutputSave(runID: runID, actions: actions)
+        save = OutputSave(runID: runID, hoardRenewsDayKey: hoardRenewsDayKey, actions: actions)
     }
 
     /// Reads the next page of output: the first, or the one after the last
@@ -161,7 +165,7 @@ public final class RunDetailModel {
         do {
             take(try await api.output(runID, from: cursor))
         } catch {
-            outputError = Self.words(error)
+            outputError = Self.words(error, hoardRenews: hoardRenewsDayKey)
         }
     }
 
@@ -287,12 +291,12 @@ public final class RunDetailModel {
                                   note: "Output and cancel are only available on the machine that sent this run.")
         }
         if run.runId == nil {
-            let why = run.state == .noReply
+            let why: CodeText = run.state == .noReply
                 ? "No output: the runner's answer never arrived, so this laptop does not know the run's ID."
                 : "No output: the run never started."
             return OutputControls(shows: false, title: "", enabled: false, note: why)
         }
-        let note: String?
+        let note: CodeText?
         if let e = outputError {
             note = e
         } else if pagesRead > 0 && blocks.isEmpty && !more {
@@ -345,7 +349,7 @@ public final class RunDetailModel {
 
     public enum JSONState: Sendable, Hashable {
         case idle, reading
-        case failed(String)
+        case failed(CodeText)
     }
 
     public private(set) var jsonState: JSONState = .idle
@@ -365,7 +369,7 @@ public final class RunDetailModel {
                 jsonState = .idle
                 return JSONText.indented(try e.encode(run))
             } catch {
-                jsonState = .failed(String(describing: error))
+                jsonState = .failed(CodeText([.words(String(describing: error))]))
                 return nil
             }
         }
@@ -379,7 +383,7 @@ public final class RunDetailModel {
             jsonState = .idle
             return JSONText.indented(bytes)
         } catch {
-            jsonState = .failed(Self.words(error))
+            jsonState = .failed(Self.words(error, hoardRenews: hoardRenewsDayKey))
             return nil
         }
     }
@@ -394,7 +398,7 @@ public final class RunDetailModel {
     /// Why the last Copy as JSON failed, in serve's words.
     public var jsonNotice: NoticeLine? {
         guard case .failed(let words) = jsonState else { return nil }
-        return NoticeLine(Mark(Symbols.wrong, .wrong), "Could not copy the JSON: \(words)")
+        return Self.failure("Could not copy the JSON", words)
     }
 
     // MARK: cancel
@@ -426,7 +430,7 @@ public final class RunDetailModel {
             cancelState = .sent
             cancelledAs = run
         } catch {
-            cancelState = .failed(Self.words(error))
+            cancelState = .failed(Self.words(error, hoardRenews: hoardRenewsDayKey))
         }
     }
 
@@ -464,7 +468,7 @@ public final class RunDetailModel {
                 : nil)
         case .failed(let words):
             return CancelControls(shows: shows, title: "Cancel Run…", enabled: shows, notice: shows
-                ? NoticeLine(Mark(Symbols.wrong, .wrong), "Could not cancel: \(words)")
+                ? Self.failure("Could not cancel", words)
                 : nil)
         }
     }
@@ -476,19 +480,29 @@ public final class RunDetailModel {
 
     // MARK: words
 
-    /// serve's own words for a refusal, but Hoard's for an ended day key,
+    /// serve's own words for a refusal, but Hoard's for a day key problem,
     /// since serve's send the owner to a terminal; otherwise what went
-    /// wrong.
-    static func words(_ error: any Error) -> String {
+    /// wrong. `hoardRenews` false: Hoard has no `allmyram` of its own, so
+    /// nothing in it offers Renew Day Key, and the command is named.
+    static func words(_ error: any Error, hoardRenews: Bool = true) -> CodeText {
         switch error as? APIError {
         case .status(_, let words)?:
-            return words
-        case .dayKeyEnded?:
-            return "The day key has ended, so Hoard can't reach the sink or the runner. "
-                + "Renew it with Renew Day Key, on the Hoard tab or in the menu."
+            return CodeText([.words(words)])
+        case .dayKey(let problem, _, _)?:
+            let said = problem.words.prefix(1).uppercased() + problem.words.dropFirst()
+                + ", so Hoard can't reach the sink or the runner."
+            guard hoardRenews else { return Verdicts.renewAtATerminal(said) }
+            return CodeText([.words(said + " Renew it with Renew Day Key, on the Hoard tab or in the menu.")])
         default:
-            return String(describing: error)
+            return CodeText([.words(String(describing: error))])
         }
+    }
+
+    /// "Could not cancel: why", or, when why names a command, the lead
+    /// with why under it, its command shown as code.
+    static func failure(_ lead: String, _ why: CodeText) -> NoticeLine {
+        if why.hasCommands { return NoticeLine(Mark(Symbols.wrong, .wrong), lead, commands: why) }
+        return NoticeLine(Mark(Symbols.wrong, .wrong), "\(lead): \(why.plain)")
     }
 
     /// Where, at the end of `s`, an escape sequence or a carriage return
