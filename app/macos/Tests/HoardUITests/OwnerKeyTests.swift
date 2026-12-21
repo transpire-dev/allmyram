@@ -999,7 +999,7 @@ import Testing
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
         await m.cancelReplace()
         #expect(FileManager.default.fileExists(atPath: file.path))
-        #expect(m.outcome == .failed("Hoard could not read the new key, so it left the key's file alone."))
+        #expect(m.outcome == .failed("Hoard could not load the new key, so it did not cancel."))
     }
 
     /// A Cancel whose read fails keeps the candidate and says why, so the
