@@ -274,6 +274,7 @@ import Testing
         let place = try AgentPlace()
         let agent = place.agent([])
         #expect(try agent.start())
+        defer { agent.stop() }
         let copy = dup(try #require(agent.lockDescriptorForTesting()))
         try #require(copy >= 0)
         defer { close(copy) }
