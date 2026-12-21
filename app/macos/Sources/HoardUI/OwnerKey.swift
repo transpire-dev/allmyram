@@ -67,6 +67,9 @@ public final class OwnerKeyModel {
     /// `init` took the candidate but promoting it failed: Try Again only
     /// promotes, and reports what `init` said.
     private var initDoneForCandidate: (fingerprint: String, outcome: InitOutcome)?
+    /// The laptop changed under a replacement: `replace()` waits until
+    /// `askToReplace()` has put the question again.
+    private var mustAskAgain = false
 
     /// `store` is nil when Hoard can't keep a key, as outside its bundle.
     /// `agentSocket` is Hoard's own agent's socket. `buildPrompts` is the
@@ -277,7 +280,10 @@ public final class OwnerKeyModel {
     public func askToReplace() async {
         guard !isWorking else { return }
         await refresh()
-        if replaceButtonTitle != nil { isAskingToReplace = true }
+        if replaceButtonTitle != nil {
+            mustAskAgain = false
+            isAskingToReplace = true
+        }
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
@@ -293,7 +299,7 @@ public final class OwnerKeyModel {
     /// --new-owner` with it, and makes it the owner key. A failure discards
     /// nothing: Try Again calls this again, Cancel calls `cancelReplace()`.
     public func replace() async {
-        guard let store, !isWorking, replaceButtonTitle != nil || replacing else { return }
+        guard let store, !isWorking, !mustAskAgain, replaceButtonTitle != nil || replacing else { return }
         isWorking = true
         defer { isWorking = false }
         outcome = nil
@@ -309,14 +315,24 @@ public final class OwnerKeyModel {
             return
         }
         let fingerprint = SSHWire.fingerprint(key.publicKeyX963)
-        if initDoneForCandidate != nil {
-            // Only promote if the laptop still trusts the candidate; if it
-            // has moved on, init makes it trust the candidate again.
+        if let done = initDoneForCandidate {
+            // Promote only while the laptop still trusts the candidate. If it
+            // has moved on, running init again would drop whatever joined
+            // since without saying so: the owner starts over from the question.
             await refresh()
-            if stateError != nil || lastState?.ownerFingerprint != fingerprint { initDoneForCandidate = nil }
+            if let stateError {
+                outcome = .failed(stateError)
+                return
+            }
+            if lastState?.ownerFingerprint != fingerprint || done.fingerprint != fingerprint {
+                initDoneForCandidate = nil
+                mustAskAgain = true
+                outcome = .failed("This laptop's owner key has changed since. Start the replacement again to see what it would drop.")
+                return
+            }
         }
         let result: InitOutcome
-        if let done = initDoneForCandidate, done.fingerprint == fingerprint {
+        if let done = initDoneForCandidate {
             result = done.outcome
         } else {
             do {

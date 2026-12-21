@@ -630,11 +630,10 @@ import Testing
         #expect(changed == 1)
     }
 
-    /// The laptop went back to the old key after `init` took the new one:
-    /// Try Again runs `init` again rather than promoting a key nothing trusts.
-    @Test func promotionOnlyRetryChecksTheLaptopStillTrustsTheCandidate() async throws {
+    /// A replacement whose `init` succeeded and whose promotion failed.
+    func promotionFailed() async throws -> (Dir, FakeCLI, OwnerKeyModel, candidateFP: String) {
         let dir = Dir()
-        let (cli, oldFP) = try inHoard(dir)
+        let (cli, _) = try inHoard(dir)
         let owner = dir.owner
         cli.change {
             $0.duringInit = {
@@ -647,14 +646,51 @@ import Testing
         await m.refresh()
         await m.replace()
         let candidateFP = fingerprint(try #require(dir.store.candidate))
-
         try FileManager.default.removeItem(at: owner)
+        cli.change { $0.duringInit = nil }
+        return (dir, cli, m, candidateFP)
+    }
+
+    /// The laptop went back to another key after `init` took the new one:
+    /// Try Again neither promotes a key nothing trusts nor runs `init`
+    /// without asking again, since runners may have joined since.
+    @Test func promotionOnlyRetryChecksTheLaptopStillTrustsTheCandidate() async throws {
+        let (dir, cli, m, candidateFP) = try await promotionFailed()
         cli.change {
-            $0.duringInit = nil
-            $0.state.ownerFingerprint = oldFP
+            $0.state.ownerFingerprint = "SHA256:another"
+            $0.state.runners = ["smaug"]
         }
         await m.replace()
-        #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true), .init(fingerprint: candidateFP, newOwner: true)])
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome == .failed("This laptop's owner key has changed since. Start the replacement again to see what it would drop."))
+        #expect(dir.store.candidate != nil)
+        #expect(m.canCancelReplace)
+        // Try Again stays refused until the question has been asked again.
+        await m.replace()
+        #expect(cli.calls.count == 1)
+
+        await m.askToReplace()
+        #expect(m.replaceQuestion.contains("the runner smaug;"))
+        await m.replace()
+        #expect(cli.calls.last == .init(fingerprint: candidateFP, newOwner: true))
+        #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    /// Try Again after a failed promotion, when the laptop can't be read:
+    /// it does nothing to either key and says why.
+    @Test func promotionOnlyRetryWaitsForTheLaptopToBeRead() async throws {
+        let (dir, cli, m, candidateFP) = try await promotionFailed()
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome == .failed("allmyram setup-state: boom"))
+        #expect(dir.store.candidate != nil)
+        #expect(!m.canCancelReplace)
+
+        cli.change { $0.stateError = nil }
+        await m.replace()
+        #expect(cli.calls.count == 1)
         #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
         #expect(m.outcome?.isDone == true)
     }
@@ -728,7 +764,9 @@ import Testing
         })
         await m.refresh()
         let first = Task { await m.setUp() }
-        while !m.isWorking { await Task.yield() }
+        // init runs off the main actor: wait until it has started, not only
+        // until the model is working.
+        while calls.withLock({ $0 }) == 0 { await Task.yield() }
         #expect(!m.canSetUp)
         await m.setUp()
         await m.replace()
