@@ -285,7 +285,8 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
 
 1. Lock the screen (Control-Command-Q), then from another machine `ssh`
    in. Hoard's socket variable is set again in that shell.
-2. `SSH_AUTH_SOCK="$HOARD" ssh-add -l`. Expect either the key listed, as in
+2. `SSH_AUTH_SOCK="$HOARD" ssh-add -l`, recorded on its own: the listing and
+   the renewal below are separate observations. Expect either the key listed, as in
    check 3, or `error fetching identities` (Hoard refuses a listing when its
    key won't load); never `The agent has no identities.` Record which: it
    tells whether the key's handle loads while the screen is locked, with
@@ -297,7 +298,12 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
 4. `allmyram renew-day-key`, and wait up to two minutes. Record whether it
    renewed (it prints the new day key's end), failed (record what it
    printed and its exit status), or is still waiting, which means Hoard
-   loaded the key and is waiting for the dialog. If step 2 listed the key
+   loaded the key and is waiting for the dialog. A command still running at
+   two minutes is pending, not failed, until you see at the Mac which dialog
+   it waits for: another allmyram command holding the day key would also
+   leave it waiting. Record the actual error text for any failure, which may
+   be a later step such as writing the certificate and not the signature. If
+   step 2 listed the key
    and the command still failed, the handle loaded and only signing was
    refused, so the owner sees a refused signature, not the `could not use
    the owner key just now` message: record which of the two messages the
@@ -318,8 +324,9 @@ Result:
 
 The terminal setup uses a throwaway key in a throwaway agent, then the
 laptop's config is put back. Run the commands in bash or zsh, in one shell
-window that stays open until the end, since the agent is stopped by the
-`SSH_AGENT_PID` that window holds.
+window that stays open until the end, since the agent is stopped by a
+`PID` variable that window holds. The window's own `SSH_AUTH_SOCK` is not
+changed.
 
 First check that nothing is left from an earlier attempt:
 
@@ -335,10 +342,14 @@ move the config aside and start the throwaway agent:
 
 ```sh
 mv ~/.config/allmyram ~/.config/allmyram.check10
-eval "$(ssh-agent -a /tmp/check10.sock)"
+PID=$(ssh-agent -a /tmp/check10.sock | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
+echo "agent pid: $PID"; test -n "$PID" && test -S /tmp/check10.sock && echo started
 ssh-keygen -q -t ecdsa -b 256 -N '' -f /tmp/check10-key
-ssh-add /tmp/check10-key
+SSH_AUTH_SOCK=/tmp/check10.sock ssh-add /tmp/check10-key
 ```
+
+Go on only if it printed `started` and a pid; otherwise put the config back
+(step 4's `if`) and stop.
 
 1. Open Hoard and its window. Expect the setup screen.
 2. In the same shell, `allmyram init --owner-key "$(ssh-keygen -lf
@@ -353,7 +364,7 @@ ssh-add /tmp/check10-key
 4. Put the laptop back. Quit Hoard, then in the same shell:
 
    ```sh
-   ssh-agent -k
+   kill "$PID"; rm -f /tmp/check10.sock
    rm -f /tmp/check10-key /tmp/check10-key.pub
    if [ -d ~/.config/allmyram.check10 ]; then
      rm -rf ~/.config/allmyram && mv ~/.config/allmyram.check10 ~/.config/allmyram
@@ -361,12 +372,12 @@ ssh-add /tmp/check10-key
    ls -d ~/.config/allmyram ~/.config/allmyram.check10
    ```
 
-   `ssh-agent -k` stops the throwaway agent and removes its socket. The `if`
+   `kill` stops the throwaway agent. The `if`
    does nothing once `allmyram.check10` is gone, so the commands are safe to
    run again. The last line should list only `~/.config/allmyram` and say
    `No such file or directory` for `.check10`. If the shell was closed, find
-   the agent with `pgrep -f check10.sock`, stop it with `kill PID`, and
-   `rm -f /tmp/check10.sock`.
+   the agent with `pgrep -f check10.sock` and stop it with `kill` and that
+   pid.
 
    Open Hoard and `allmyram info`: `agent: offers the owner key`, Hoard's.
 
@@ -430,11 +441,15 @@ shasum "$HOME/Library/Application Support/Hoard"/owner-key*
    **Make a New Owner Key…** or **Move to Hoard…** button.
 2. Run `ls -l` and `shasum` again. Expect the same output as noted: the
    second copy changed nothing.
-3. Quit the first copy and run both commands once more. Expect the same
-   output again: the second copy neither settles a leftover candidate nor
-   deletes anything. `SSH_AUTH_SOCK="$HOARD" ssh-add -l` now has no agent
-   to answer; record what it prints, and open Hoard again afterwards.
-4. Quit the second copy.
+3. Quit the first copy and run both commands once more. Expect `agent.sock`
+   to be gone from the listing (a quit Hoard removes its socket), and the
+   `owner-key` files and `shasum` output to match the baseline: the second
+   copy neither settles a leftover candidate nor deletes anything.
+   `SSH_AUTH_SOCK="$HOARD" ssh-add -l` now has no agent to answer; record
+   what it prints.
+4. Quit the second copy, then open Hoard again once, so a normal open starts
+   a new process. Expect `SSH_AUTH_SOCK="$HOARD" ssh-add -l` to list the
+   original owner key again.
 
 Result:
 
@@ -494,19 +509,28 @@ Result:
 
 ## 17. Set Up with an `owner-key` that won't load
 
-On a Mac with no `client.json`, as for check 2: quit Hoard, then move the
-config and Hoard's directory aside (the commands in the note before check
-2, or, if `.before` directories already hold your real ones, move them to
-other names). Then stage a key file that decodes but whose handle is not one
-this Mac's enclave made:
+On a Mac with no `client.json`: quit Hoard, then move the config and Hoard's
+directory aside under names nothing uses, and stage a key file that decodes
+but whose handle is not one this Mac's enclave made. Do not go past a
+failing command: the staging must start only when both moves worked.
 
 ```sh
-mkdir -m 700 "$HOME/Library/Application Support/Hoard"
-printf '{"prompts":true,"handle":"%s"}' "$(head -c 64 /dev/urandom | base64)" \
-  > "$HOME/Library/Application Support/Hoard/owner-key"
-chmod 600 "$HOME/Library/Application Support/Hoard/owner-key"
-shasum "$HOME/Library/Application Support/Hoard/owner-key"
+H="$HOME/Library/Application Support/Hoard"
+ls -d ~/.config/allmyram.before17 "$H.before17" 2>&1   # both must say: No such file or directory
+mv ~/.config/allmyram ~/.config/allmyram.before17 &&
+  mv "$H" "$H.before17" &&
+  test ! -e "$H" &&
+  mkdir -m 700 "$H" &&
+  printf '{"prompts":true,"handle":"%s"}' "$(head -c 64 /dev/urandom | base64)" > "$H/owner-key" &&
+  chmod 600 "$H/owner-key" &&
+  shasum "$H/owner-key" &&
+  echo staged
 ```
+
+Go on only if it printed `staged`. If any command failed, your real
+directories may still be in place: look at them and fix the cause before
+trying again, because a failed `mv` of `$H` would let the write replace the
+real `owner-key`.
 
 1. Open Hoard. Expect the setup screen.
 2. Choose **Set Up**. Expect it to fail and not to make a key: the screen
@@ -519,9 +543,10 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
    been written.
 4. The way out is to move `owner-key` aside (`mv` it to another name),
    quit and open Hoard, and choose Set Up again: expect a new key and
-   `This laptop is set up`. Then put your real config and Hoard directory
-   back, with the same care as in check 10: do not `rm -rf` a directory you
-   have not looked at.
+   `This laptop is set up`. Then quit Hoard and put your real ones back,
+   one at a time, checking each with `ls` first: remove the scratch
+   `~/.config/allmyram` and `"$H"` by hand, then `mv` the `.before17` names
+   back.
 
 Result:
 
