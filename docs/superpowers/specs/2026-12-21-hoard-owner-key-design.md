@@ -305,6 +305,16 @@ short deadline too, and `RefreshClientCert` renews an expired day key when
 `owner_agent_socket` is Hoard's, so Hoard's own reads stop failing at
 expiry. The Go code would need to know the key is silent; how is for then.
 
+A third thing came out of the build. The key is made usable only while the
+Mac is unlocked (`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`). A test
+that makes an enclave key failed with `errSecInteractionNotAllowed` while
+the screen was locked and passed a minute after it was unlocked. Using an
+existing key while locked has not been tried; expect the same refusal. With
+the prompt on this changes nothing, since a renewal needs the owner there.
+A silent key meant to renew overnight on a locked Mac would have to be made
+with a looser rule (after first unlock), which means a new key and
+rejoining every runner and sink.
+
 ## Left to the builder
 
 - How Hoard learns the laptop isn't set up (serve's answers today, or a
