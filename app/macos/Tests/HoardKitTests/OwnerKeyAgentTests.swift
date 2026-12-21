@@ -436,20 +436,13 @@ private func signRequest(_ key: any OwnerKeySigner, _ data: Data) -> Data {
 /// Checks a sign response's ssh signature blob against the key with ssh-keygen's
 /// counterpart in CryptoKit.
 private func verifies(_ reply: Data, key: any OwnerKeySigner, data: Data) throws -> Bool {
-    var rest = reply.dropFirst()
-    func string() -> Data? {
-        guard rest.count >= 4 else { return nil }
-        let length = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
-        rest = rest.dropFirst(4)
-        guard rest.count >= length else { return nil }
-        defer { rest = rest.dropFirst(length) }
-        return Data(rest.prefix(length))
-    }
-    guard let blob = string() else { return false }
-    rest = blob[...]
-    guard string() == Data("ecdsa-sha2-nistp256".utf8), let inner = string() else { return false }
-    rest = inner[...]
-    guard let r = string(), let s = string() else { return false }
+    var response = WireReader(reply.dropFirst())
+    guard let blob = response.string(), response.isAtEnd else { return false }
+    var signatureBlob = WireReader(blob)
+    guard signatureBlob.string() == Data("ecdsa-sha2-nistp256".utf8), let inner = signatureBlob.string()
+    else { return false }
+    var scalars = WireReader(inner)
+    guard let r = scalars.string(), let s = scalars.string() else { return false }
     func scalar(_ mpint: Data) -> Data {
         let trimmed = mpint.drop { $0 == 0 }
         return Data(repeating: 0, count: 32 - trimmed.count) + trimmed

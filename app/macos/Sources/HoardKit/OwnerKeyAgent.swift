@@ -299,23 +299,14 @@ public final class OwnerKeyAgent: Sendable {
     /// The sign response, or nil for a malformed request, a key the agent
     /// doesn't hold, or a signature the signer refused (a cancelled prompt).
     private func sign(_ body: Data) -> Data? {
-        var rest = Data(body)
-        guard let blob = Self.string(&rest), let data = Self.string(&rest), rest.count == 4 else { return nil }
+        var reader = WireReader(body)
+        guard let blob = reader.string(), let data = reader.string(), reader.uint32() != nil, reader.isAtEnd
+        else { return nil }
         // The flags only choose RSA hashes, which a P-256 key has no use for.
         guard let key = keys().first(where: { SSHWire.publicKeyBlob($0.publicKeyX963) == blob }) else { return nil }
         let reason = SigningRequest.reason(for: data, timeZone: .current)
         guard let rawRS = try? key.signature(for: data, reason: reason) else { return nil }
         return Data([MessageType.signResponse]) + SSHWire.string(SSHWire.signatureBlob(rawRS: rawRS))
-    }
-
-    /// Takes an ssh string off the front of `rest`.
-    private static func string(_ rest: inout Data) -> Data? {
-        guard rest.count >= 4 else { return nil }
-        let length = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
-        guard rest.count - 4 >= length else { return nil }
-        let value = Data(rest.dropFirst(4).prefix(length))
-        rest = Data(rest.dropFirst(4 + length))
-        return value
     }
 
     /// Exactly `count` bytes, or nil if the connection ends first.

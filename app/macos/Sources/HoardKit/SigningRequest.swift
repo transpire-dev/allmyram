@@ -82,8 +82,10 @@ public enum SigningRequest {
             reader.string() != nil,  // the signing key
             reader.isAtEnd
         else { return nil }
-        // Dates past the year 9999 are what OpenSSH uses for "no end" (all ones);
-        // a start that late means nothing, and nothing may format it.
+        // OpenSSH's "no end" is the all-ones value. Hoard treats any time past
+        // the end of 9999 the same way, as its own display policy, because no
+        // such date formats sensibly: an end that late reads "with no end",
+        // and a start that late makes the request unrecognized.
         guard after <= lastFormattableSecond else { return nil }
         let validity = "good from \(time(after, timeZone)) " + (
             before > lastFormattableSecond ? "with no end" : "until \(time(before, timeZone))")
@@ -101,38 +103,5 @@ public enum SigningRequest {
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(seconds)))
-    }
-}
-
-/// Reads ssh wire fields in order; every read returns nil, without moving, when
-/// the bytes run out.
-private struct WireReader {
-    private var rest: Data
-
-    init(_ data: Data) { rest = Data(data) }
-
-    var isAtEnd: Bool { rest.isEmpty }
-
-    mutating func uint32() -> UInt32? {
-        guard rest.count >= 4 else { return nil }
-        let value = rest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-        rest = rest.dropFirst(4)
-        return value
-    }
-
-    mutating func uint64() -> UInt64? {
-        guard rest.count >= 8 else { return nil }
-        let value = rest.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
-        rest = rest.dropFirst(8)
-        return value
-    }
-
-    mutating func string() -> Data? {
-        guard rest.count >= 4 else { return nil }
-        let length = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
-        guard rest.count - 4 >= length else { return nil }
-        let value = Data(rest.dropFirst(4).prefix(length))
-        rest = Data(rest.dropFirst(4 + length))
-        return value
     }
 }

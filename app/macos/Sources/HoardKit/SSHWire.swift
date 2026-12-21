@@ -52,3 +52,36 @@ public enum SSHWire {
         return string(keyType) + string(mpint(Data(r)) + mpint(Data(s)))
     }
 }
+
+/// Reads ssh wire fields in order; every read returns nil, without moving, when
+/// the bytes run out.
+struct WireReader {
+    private var rest: Data
+
+    init(_ data: Data) { rest = Data(data) }
+
+    var isAtEnd: Bool { rest.isEmpty }
+
+    mutating func uint32() -> UInt32? {
+        guard rest.count >= 4 else { return nil }
+        let value = rest.prefix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        rest = rest.dropFirst(4)
+        return value
+    }
+
+    mutating func uint64() -> UInt64? {
+        guard rest.count >= 8 else { return nil }
+        let value = rest.prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        rest = rest.dropFirst(8)
+        return value
+    }
+
+    mutating func string() -> Data? {
+        guard rest.count >= 4 else { return nil }
+        let length = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        guard rest.count - 4 >= length else { return nil }
+        let value = Data(rest.dropFirst(4).prefix(length))
+        rest = Data(rest.dropFirst(4 + length))
+        return value
+    }
+}
