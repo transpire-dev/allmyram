@@ -1,0 +1,266 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Darwin
+import Foundation
+import Synchronization
+
+/// An ssh-agent (draft-miller-ssh-agent) on a unix socket that serves only
+/// the owner keys `keys` returns. It answers a listing (11) and a signature
+/// (13); every other request gets a failure (5).
+///
+/// Each connection has its own thread, because a signature can wait minutes
+/// on the owner's answer to a macOS prompt; a waiting signature must not stop
+/// the listener or other connections.
+///
+/// An `flock` on `lock`, held while listening, tells a second Hoard that a
+/// live agent owns the socket, and tells this one that a socket file nobody
+/// holds the lock for is left over from a Hoard that is gone.
+public final class OwnerKeyAgent: Sendable {
+    /// macOS keeps a unix socket's path in 104 bytes, its terminator included.
+    public struct SocketPathTooLong: Error, CustomStringConvertible {
+        public let path: String
+        public var description: String {
+            "the agent socket's path is \(path.utf8.count) bytes, over macOS's limit of 103: \(path)"
+        }
+    }
+
+    /// The longest request body the agent reads; a longer one closes the connection.
+    static let maxMessage = 262_144
+    static let comment = "allmyram owner key"
+
+    enum MessageType {
+        static let failure: UInt8 = 5
+        static let requestIdentities: UInt8 = 11
+        static let identitiesAnswer: UInt8 = 12
+        static let signRequest: UInt8 = 13
+        static let signResponse: UInt8 = 14
+    }
+
+    private let socket: URL
+    private let lock: URL
+    private let keys: @Sendable () -> [any OwnerKeySigner]
+
+    private struct Listening {
+        let listener: Int32
+        let lockFD: Int32
+        /// Written to by `stop()` to end the accept loop's poll.
+        let wakeRead: Int32
+        let wakeWrite: Int32
+        let acceptEnded: DispatchSemaphore
+    }
+
+    private struct State {
+        var listening: Listening?
+        /// Open connections; each one's thread closes it and removes it here.
+        var connections: Set<Int32> = []
+    }
+
+    private let state = Mutex(State())
+
+    public init(socket: URL, lock: URL, keys: @escaping @Sendable () -> [any OwnerKeySigner]) {
+        self.socket = socket
+        self.lock = lock
+        self.keys = keys
+    }
+
+    /// Takes the lock and listens. Returns false, touching nothing, when
+    /// another agent holds the lock.
+    public func start() throws -> Bool {
+        let path = socket.path
+        var address = sockaddr_un()
+        guard path.utf8.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            throw SocketPathTooLong(path: path)
+        }
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+
+        return try state.withLock { state in
+            if state.listening != nil { return true }
+
+            let lockFD = open(lock.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+            guard lockFD >= 0 else { throw Self.posixError() }
+            guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else {
+                let error = errno
+                close(lockFD)
+                if error == EWOULDBLOCK { return false }
+                throw Self.posixError(error)
+            }
+
+            // Holding the lock means any socket file here is a dead agent's.
+            unlink(path)
+            let listener = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            var pipeFDs: [Int32] = [-1, -1]
+            func undo() {
+                for fd in [listener] + pipeFDs where fd >= 0 { close(fd) }
+                unlink(path)
+                close(lockFD)
+            }
+            guard listener >= 0 else {
+                let error = errno
+                undo()
+                throw Self.posixError(error)
+            }
+            _ = fcntl(listener, F_SETFD, FD_CLOEXEC)
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            guard bound == 0, chmod(path, 0o600) == 0, listen(listener, 16) == 0, pipe(&pipeFDs) == 0 else {
+                let error = errno
+                undo()
+                throw Self.posixError(error)
+            }
+            for fd in pipeFDs { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+
+            let listening = Listening(
+                listener: listener, lockFD: lockFD, wakeRead: pipeFDs[0], wakeWrite: pipeFDs[1],
+                acceptEnded: DispatchSemaphore(value: 0))
+            state.listening = listening
+            let thread = Thread { [self] in
+                acceptLoop(listening)
+                listening.acceptEnded.signal()
+            }
+            thread.name = "Hoard agent listener"
+            thread.start()
+            return true
+        }
+    }
+
+    /// Closes the listener and every connection, a signature waiting on a
+    /// prompt included, removes the socket and drops the lock.
+    public func stop() {
+        guard let listening = state.withLock({ state in
+            defer { state.listening = nil }
+            return state.listening
+        }) else { return }
+
+        var wake: UInt8 = 1
+        _ = write(listening.wakeWrite, &wake, 1)
+        listening.acceptEnded.wait()
+        close(listening.listener)
+        close(listening.wakeRead)
+        close(listening.wakeWrite)
+        unlink(socket.path)
+        close(listening.lockFD)
+
+        // A connection's thread may be inside a signer that won't return until
+        // the owner answers; shutting its socket down ends the client's wait
+        // now, and the thread closes the socket when the signer returns.
+        state.withLock { state in
+            for fd in state.connections { shutdown(fd, SHUT_RDWR) }
+        }
+    }
+
+    private func acceptLoop(_ listening: Listening) {
+        var fds = [
+            pollfd(fd: listening.listener, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: listening.wakeRead, events: Int16(POLLIN), revents: 0),
+        ]
+        while true {
+            guard poll(&fds, 2, -1) >= 0 else {
+                if errno == EINTR { continue }
+                return
+            }
+            if fds[1].revents != 0 { return }
+            guard fds[0].revents & Int16(POLLIN) != 0 else { continue }
+            let connection = accept(listening.listener, nil, nil)
+            guard connection >= 0 else { continue }
+            _ = fcntl(connection, F_SETFD, FD_CLOEXEC)
+            // A client that hangs up mid-answer must not kill Hoard with SIGPIPE.
+            var on: Int32 = 1
+            setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
+            state.withLock { _ = $0.connections.insert(connection) }
+            let thread = Thread { [self] in
+                serve(connection)
+                state.withLock { _ = $0.connections.remove(connection) }
+                close(connection)
+            }
+            thread.name = "Hoard agent connection"
+            thread.start()
+        }
+    }
+
+    /// Answers requests until the client closes, sends a request it can't
+    /// frame, or `stop()` shuts the connection down.
+    private func serve(_ connection: Int32) {
+        while let header = Self.read(connection, count: 4) {
+            let length = header.reduce(0) { $0 << 8 | Int($1) }
+            guard length <= Self.maxMessage, let body = Self.read(connection, count: length) else { return }
+            let reply = answer(body)
+            var framed = SSHWire.string(reply)
+            let written = framed.withUnsafeMutableBytes { Self.writeAll(connection, $0) }
+            guard written else { return }
+        }
+    }
+
+    func answer(_ request: Data) -> Data {
+        switch request.first {
+        case MessageType.requestIdentities:
+            let held = keys()
+            var reply = Data([MessageType.identitiesAnswer])
+            var count = UInt32(held.count).bigEndian
+            reply += Data(bytes: &count, count: 4)
+            for key in held {
+                reply += SSHWire.string(SSHWire.publicKeyBlob(key.publicKeyX963))
+                reply += SSHWire.string(Self.comment)
+            }
+            return reply
+        case MessageType.signRequest:
+            return sign(request.dropFirst()) ?? Data([MessageType.failure])
+        default:
+            return Data([MessageType.failure])
+        }
+    }
+
+    /// The sign response, or nil for a malformed request, a key the agent
+    /// doesn't hold, or a signature the signer refused (a cancelled prompt).
+    private func sign(_ body: Data) -> Data? {
+        var rest = Data(body)
+        guard let blob = Self.string(&rest), let data = Self.string(&rest), rest.count == 4 else { return nil }
+        // The flags only choose RSA hashes, which a P-256 key has no use for.
+        guard let key = keys().first(where: { SSHWire.publicKeyBlob($0.publicKeyX963) == blob }) else { return nil }
+        let reason = SigningRequest.reason(for: data, timeZone: .current)
+        guard let rawRS = try? key.signature(for: data, reason: reason) else { return nil }
+        return Data([MessageType.signResponse]) + SSHWire.string(SSHWire.signatureBlob(rawRS: rawRS))
+    }
+
+    /// Takes an ssh string off the front of `rest`.
+    private static func string(_ rest: inout Data) -> Data? {
+        guard rest.count >= 4 else { return nil }
+        let length = rest.prefix(4).reduce(0) { $0 << 8 | Int($1) }
+        guard rest.count - 4 >= length else { return nil }
+        let value = Data(rest.dropFirst(4).prefix(length))
+        rest = Data(rest.dropFirst(4 + length))
+        return value
+    }
+
+    /// Exactly `count` bytes, or nil if the connection ends first.
+    private static func read(_ fd: Int32, count: Int) -> Data? {
+        var bytes = Data(count: count)
+        var got = 0
+        while got < count {
+            let n = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress! + got, count - got) }
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { return nil }
+            got += n
+        }
+        return bytes
+    }
+
+    private static func writeAll(_ fd: Int32, _ bytes: UnsafeMutableRawBufferPointer) -> Bool {
+        var sent = 0
+        while sent < bytes.count {
+            let n = Darwin.write(fd, bytes.baseAddress! + sent, bytes.count - sent)
+            if n < 0, errno == EINTR { continue }
+            if n <= 0 { return false }
+            sent += n
+        }
+        return true
+    }
+
+    private static func posixError(_ code: Int32 = errno) -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
+    }
+}
