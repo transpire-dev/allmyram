@@ -43,8 +43,9 @@ public final class OwnerKeyModel {
     @ObservationIgnored private let state: @Sendable () async throws -> SetupState
     @ObservationIgnored private let initLaptop: @Sendable (_ fingerprint: String, _ newOwner: Bool) async throws -> InitOutcome
 
-    /// Called once setup or a replacement has finished, so the app restarts
-    /// `serve` with the laptop's new setup.
+    /// Called once `init` has rewritten the laptop's setup, by Set Up or by a
+    /// replacement (even one whose promotion is still to finish), so the app
+    /// restarts `serve` with it.
     @ObservationIgnored public var onChanged: (@MainActor () -> Void)?
 
     public private(set) var place: Place = .unknown
@@ -67,9 +68,27 @@ public final class OwnerKeyModel {
     /// `init` took the candidate but promoting it failed: Try Again only
     /// promotes, and reports what `init` said.
     private var initDoneForCandidate: (fingerprint: String, outcome: InitOutcome)?
-    /// The laptop changed under a replacement: `replace()` waits until
-    /// `askToReplace()` has put the question again.
-    private var mustAskAgain = false
+    /// What the owner agreed to when confirming `replaceQuestion`. Only
+    /// `confirmReplace()` sets it; `init --new-owner` runs only while the
+    /// laptop still matches it.
+    private var confirmed: Confirmed?
+    /// Set Up succeeded and the setup screen still shows the result.
+    private var showingSetupResult = false
+    /// Counts reads of `setup-state`, so a read that answers after a later
+    /// one is dropped.
+    private var readGeneration = 0
+
+    private struct Confirmed {
+        var ownerFingerprint: String
+        var runners: Set<String>
+        var sinks: Set<String>
+
+        init(_ s: SetupState) {
+            ownerFingerprint = s.ownerFingerprint
+            runners = Set(s.runners)
+            sinks = Set(s.sinks)
+        }
+    }
 
     /// `store` is nil when Hoard can't keep a key, as outside its bundle.
     /// `agentSocket` is Hoard's own agent's socket. `buildPrompts` is the
@@ -86,21 +105,51 @@ public final class OwnerKeyModel {
         self.initLaptop = initLaptop
     }
 
-    /// The window shows the setup screen in place of the runs.
+    /// The laptop is not set up.
     public var needsSetup: Bool { place == .notSetUp }
+
+    /// The window shows the setup screen in place of the runs: while the
+    /// laptop is not set up, and after Set Up has succeeded until the owner
+    /// has seen the result and pressed Done.
+    public var showsSetupScreen: Bool { needsSetup || showingSetupResult }
+
+    /// The setup screen's Done button.
+    public func finishSetup() {
+        showingSetupResult = false
+        outcome = nil
+        lastAction = nil
+    }
 
     // MARK: reading
 
     /// Reads the laptop's setup and Hoard's keys.
     public func refresh() async {
-        readStore()
+        _ = await read()
+    }
+
+    /// Reads the laptop's setup and Hoard's keys, and gives what this read
+    /// found, whether or not a later read has overtaken it. A read that
+    /// answers after a later one changes nothing.
+    private func read() async -> Result<SetupState, CLILinkError> {
+        readGeneration += 1
+        let generation = readGeneration
+        let result: Result<SetupState, CLILinkError>
         do {
-            lastState = try await state()
-            stateError = nil
+            result = .success(try await state())
         } catch {
-            stateError = Self.text(error)
+            result = .failure(CLILinkError(Self.text(error)))
+        }
+        guard generation == readGeneration else { return result }
+        readStore()
+        switch result {
+        case .success(let s):
+            lastState = s
+            stateError = nil
+        case .failure(let e):
+            stateError = e.description
         }
         updatePlace()
+        return result
     }
 
     private func readStore() {
@@ -181,6 +230,7 @@ public final class OwnerKeyModel {
             outcome = .failed(Self.text(error))
             return
         }
+        showingSetupResult = true
         await refresh()
         onChanged?()
     }
@@ -276,14 +326,28 @@ public final class OwnerKeyModel {
     }
 
     /// Reads the laptop again, so the question names every runner and sink
-    /// joined since, then asks it. Asks nothing when the laptop can't be read.
+    /// joined since, then asks it, with the last result cleared. Asks
+    /// nothing when the laptop can't be read. Asking agrees to nothing:
+    /// only `confirmReplace()` does.
     public func askToReplace() async {
-        guard !isWorking else { return }
-        await refresh()
-        if replaceButtonTitle != nil {
-            mustAskAgain = false
-            isAskingToReplace = true
-        }
+        guard store != nil, !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        outcome = nil
+        lastAction = nil
+        rejoinSteps = []
+        _ = await read()
+        if replaceButtonTitle != nil { isAskingToReplace = true }
+    }
+
+    /// The question's confirming button: records the runners, sinks and
+    /// owner key the question named, then replaces.
+    public func confirmReplace() async {
+        guard store != nil, !isWorking, replaceButtonTitle != nil || replacing,
+              stateError == nil, let s = lastState else { return }
+        isAskingToReplace = false
+        confirmed = Confirmed(s)
+        await replace()
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
@@ -295,46 +359,56 @@ public final class OwnerKeyModel {
         return names.dropLast().joined(separator: ", ") + " and " + names.last!
     }
 
-    /// Makes a candidate key, or reuses one that loads, runs `init
-    /// --new-owner` with it, and makes it the owner key. A failure discards
-    /// nothing: Try Again calls this again, Cancel calls `cancelReplace()`.
+    /// Try Again, and the work behind `confirmReplace()`: makes a candidate
+    /// key, or reuses one that loads, runs `init --new-owner` with it, and
+    /// makes it the owner key. A failure discards nothing: Try Again calls
+    /// this again, Cancel calls `cancelReplace()`. With nothing confirmed,
+    /// or once the laptop no longer matches what was, it runs nothing and
+    /// puts the question again.
     public func replace() async {
-        guard let store, !isWorking, !mustAskAgain, replaceButtonTitle != nil || replacing else { return }
+        guard let store, !isWorking else { return }
+        guard confirmed != nil else {
+            await askToReplace()
+            return
+        }
         isWorking = true
         defer { isWorking = false }
         outcome = nil
         rejoinSteps = []
         lastAction = .replace
         replacing = true
+        // Every run starts from a fresh read: nothing runs on a laptop that
+        // can't be read, or that has changed since the owner confirmed.
+        let s: SetupState
+        switch await read() {
+        case .failure(let e):
+            outcome = .failed(e.description)
+            return
+        case .success(let read):
+            s = read
+        }
         let key: any OwnerKeySigner
         do {
             key = try store.candidateForReplacement(prompts: buildPrompts)
         } catch {
             outcome = .failed("Hoard could not read or make the new owner key: \(error.localizedDescription)")
-            await refresh()
+            readStore()
             return
         }
         let fingerprint = SSHWire.fingerprint(key.publicKeyX963)
-        if let done = initDoneForCandidate {
-            // Promote only while the laptop still trusts the candidate. If it
-            // has moved on, running init again would drop whatever joined
-            // since without saying so: the owner starts over from the question.
-            await refresh()
-            if let stateError {
-                outcome = .failed(stateError)
-                return
-            }
-            if lastState?.ownerFingerprint != fingerprint || done.fingerprint != fingerprint {
-                initDoneForCandidate = nil
-                mustAskAgain = true
-                outcome = .failed("This laptop's owner key has changed since. Start the replacement again to see what it would drop.")
-                return
-            }
-        }
+        readStore()
         let result: InitOutcome
-        if let done = initDoneForCandidate {
+        if let done = initDoneForCandidate, done.fingerprint == fingerprint, s.ownerFingerprint == fingerprint {
+            // init took the candidate and the laptop still trusts it: only
+            // the promotion is left.
             result = done.outcome
         } else {
+            initDoneForCandidate = nil
+            guard let c = confirmed, matches(s, c, candidate: fingerprint) else {
+                confirmed = nil
+                outcome = .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now.")
+                return
+            }
             do {
                 result = try await initLaptop(fingerprint, true)
             } catch {
@@ -344,6 +418,10 @@ public final class OwnerKeyModel {
                 await refresh()
                 return
             }
+            // client.json is rewritten: serve restarts on it whether or not
+            // the promotion below works, and not again when Try Again
+            // finishes the promotion.
+            onChanged?()
         }
         do {
             try store.promoteCandidate()
@@ -354,11 +432,19 @@ public final class OwnerKeyModel {
             return
         }
         initDoneForCandidate = nil
+        confirmed = nil
         replacing = false
         outcome = .done(result)
         rejoinSteps = Self.rejoinSteps(result)
         await refresh()
-        onChanged?()
+    }
+
+    /// Whether `init --new-owner` would drop only what the owner confirmed:
+    /// no runner or sink beyond those named, and the owner key the one
+    /// confirmed or the candidate (an earlier `init` got that far).
+    private func matches(_ s: SetupState, _ c: Confirmed, candidate: String) -> Bool {
+        Set(s.runners).isSubset(of: c.runners) && Set(s.sinks).isSubset(of: c.sinks)
+            && (s.ownerFingerprint == c.ownerFingerprint || s.ownerFingerprint == candidate)
     }
 
     /// Whether the laptop may already trust the candidate: `setup-state`
@@ -373,7 +459,7 @@ public final class OwnerKeyModel {
     /// Cancel is offered while there is a candidate the laptop surely does
     /// not trust. Once `init` has recorded it, the way out is Try Again: the
     /// candidate is the only handle for the key the laptop trusts.
-    public var canCancelReplace: Bool { !isWorking && candidate != nil && !candidateMayBeTrusted }
+    public var canCancelReplace: Bool { replacing && !isWorking && candidate != nil && !candidateMayBeTrusted }
 
     /// Discards the candidate, after reading the laptop's setup again to be
     /// sure it doesn't trust it.
@@ -387,6 +473,7 @@ public final class OwnerKeyModel {
             try store.discardCandidate()
             outcome = nil
             replacing = false
+            confirmed = nil
         } catch {
             outcome = .failed("Hoard could not remove the new key: \(error.localizedDescription)")
         }

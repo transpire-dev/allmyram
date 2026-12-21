@@ -39,6 +39,8 @@ import Testing
             var initError: String?
             /// A failing `init` got far enough to record the new owner.
             var recordsOwnerBeforeFailing = false
+            /// After a failing `init`, `setup-state` fails with this.
+            var stateErrorAfterFailedInit: String?
             /// Run during a successful `init`, as something else on the Mac might.
             var duringInit: (@Sendable () -> Void)?
             var calls: [Call] = []
@@ -64,6 +66,7 @@ import Testing
                 $0.calls.append(Call(fingerprint: fingerprint, newOwner: newOwner))
                 if let e = $0.initError {
                     if $0.recordsOwnerBeforeFailing { $0.state.ownerFingerprint = fingerprint }
+                    if let after = $0.stateErrorAfterFailedInit { $0.stateError = after }
                     throw CLILinkError(e)
                 }
                 let old = $0.state
@@ -172,7 +175,7 @@ import Testing
         await m.refresh()
         #expect(m.place == .inHoard(prompts: true))
         #expect(m.replaceQuestion.contains("the runners alpha, bravo and charlie, and the sink collector;"))
-        await m.replace()
+        await m.confirmReplace()
         #expect(m.outcome == .failed("no allmyram inside Hoard"))
         #expect(m.canCancelReplace)
 
@@ -309,6 +312,35 @@ import Testing
         ])
     }
 
+    /// The setup screen stays up to show its result until Done.
+    @Test func theSetupScreenShowsItsResultUntilDone() async throws {
+        let m = model(Dir(), FakeCLI(Self.notSetUp))
+        #expect(!m.showsSetupScreen)
+        await m.refresh()
+        #expect(m.showsSetupScreen)
+        await m.setUp()
+        #expect(!m.needsSetup)
+        #expect(m.showsSetupScreen)
+        #expect(m.outcome?.isDone == true)
+        m.finishSetup()
+        #expect(!m.showsSetupScreen)
+        #expect(m.outcome == nil)
+        #expect(m.outcomeLines.isEmpty)
+    }
+
+    @Test func aFailedSetUpKeepsTheSetupScreenAndDoneIsNotNeeded() async throws {
+        let cli = FakeCLI(Self.notSetUp)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(Dir(), cli)
+        await m.refresh()
+        await m.setUp()
+        #expect(m.showsSetupScreen)
+        cli.change { $0.initError = nil }
+        await m.setUp()
+        m.finishSetup()
+        #expect(!m.showsSetupScreen)
+    }
+
     @Test func setUpUsesTheBuildsPolicyForANewKey() async throws {
         let dir = Dir()
         let m = model(dir, FakeCLI(Self.notSetUp), buildPrompts: false)
@@ -414,7 +446,7 @@ import Testing
         await other.refresh()
         #expect(other.replaceButtonTitle == nil)
         #expect(other.lines.last == why)
-        await other.replace()
+        await other.confirmReplace()
         #expect(other.outcome == nil)
     }
 
@@ -451,7 +483,7 @@ import Testing
         var changed = 0
         m.onChanged = { changed += 1 }
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let owner = try #require(dir.store.owner)
         let newFP = fingerprint(owner)
         #expect(newFP != oldFP)
@@ -470,12 +502,147 @@ import Testing
         #expect(m.outcomeLines.first == NoticeLine(Mark(Symbols.allWell, .ok), "Hoard holds the new owner key"))
     }
 
+    // MARK: what the owner confirmed
+
+    /// Try Again with nothing confirmed only puts the question.
+    @Test func replaceWithoutAConfirmationOnlyAsks() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.replace()
+        #expect(cli.calls.isEmpty)
+        #expect(dir.store.candidate == nil)
+        #expect(m.isAskingToReplace)
+    }
+
+    /// Showing the question and dismissing it never lets `init` run.
+    @Test func dismissingTheQuestionThenTryAgainRunsNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.askToReplace()
+        #expect(m.isAskingToReplace)
+        m.isAskingToReplace = false
+        await m.replace()
+        #expect(cli.calls.isEmpty)
+    }
+
+    /// A runner joins between a failed `init` and Try Again: nothing runs
+    /// until the owner confirms a question that names it.
+    @Test func aRunnerJoiningAfterAFailureNeedsConfirmingAgain() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.confirmReplace()
+        #expect(cli.calls.count == 1)
+
+        cli.change {
+            $0.initError = nil
+            $0.state.runners.append("alpha")
+        }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(m.isAskingToReplace)
+        #expect(m.replaceQuestion.contains("the runners smaug, onyx and alpha,"))
+
+        await m.confirmReplace()
+        #expect(cli.calls.count == 2)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    /// A runner leaving drops nothing unconfirmed: Try Again goes ahead.
+    @Test func fewerRunnersThanConfirmedNeedNoNewQuestion() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.confirmReplace()
+        cli.change {
+            $0.initError = nil
+            $0.state.runners = ["smaug"]
+        }
+        await m.replace()
+        #expect(cli.calls.count == 2)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    @Test func tryAgainWhenTheLaptopCannotBeReadRunsNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.confirmReplace()
+        cli.change {
+            $0.initError = nil
+            $0.stateError = "allmyram setup-state: boom"
+        }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome == .failed("allmyram setup-state: boom"))
+    }
+
+    @Test func confirmingWhenTheLaptopCannotBeReadRunsNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.confirmReplace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == .failed("allmyram setup-state: boom"))
+    }
+
+    @Test func theHappyPathRunsInitOnce() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        await m.confirmReplace()
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome?.isDone == true)
+        #expect(!m.isAskingToReplace)
+    }
+
+    /// Reopening the question clears the last result, so the sheet starts clean.
+    @Test func askingClearsAnOldOutcome() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.confirmReplace()
+        #expect(m.outcome != nil)
+        await m.askToReplace()
+        #expect(m.outcome == nil)
+        #expect(m.outcomeLines.isEmpty)
+        #expect(m.rejoinSteps.isEmpty)
+    }
+
+    @Test func noCancelOutsideAReplacement() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        _ = try dir.store.makeCandidate(prompts: true)
+        let m = model(dir, cli)
+        await m.refresh()
+        #expect(!m.canCancelReplace)
+        await m.cancelReplace()
+        #expect(dir.store.candidate != nil)
+    }
+
     @Test func replaceFromAnotherAgentAndFromALostKey() async throws {
         let other = Dir()
         let otherCLI = FakeCLI(Self.state(socket: Self.otherSocket))
         let m = model(other, otherCLI)
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let fp = fingerprint(try #require(other.store.owner))
         #expect(otherCLI.calls == [.init(fingerprint: fp, newOwner: true)])
         #expect(m.place == .inHoard(prompts: true))
@@ -484,7 +651,7 @@ import Testing
         let lostCLI = FakeCLI(Self.state())
         let l = model(lost, lostCLI)
         await l.refresh()
-        await l.replace()
+        await l.confirmReplace()
         let lostFP = fingerprint(try #require(lost.store.owner))
         #expect(lostCLI.calls == [.init(fingerprint: lostFP, newOwner: true)])
         #expect(l.place == .inHoard(prompts: true))
@@ -498,7 +665,7 @@ import Testing
         var changed = 0
         m.onChanged = { changed += 1 }
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         #expect(m.outcome == .failed("allmyram init: the owner key refused to sign"))
         #expect(m.outcomeLines == [NoticeLine(Mark(Symbols.wrong, .wrong), "The owner key was not replaced",
                                               detail: "allmyram init: the owner key refused to sign")])
@@ -528,7 +695,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let candidateFP = fingerprint(try #require(dir.store.candidate))
         #expect(!m.canCancelReplace)
         // The laptop names the candidate, which Hoard still holds.
@@ -551,11 +718,14 @@ import Testing
     @Test func noCancelWhenTheStateCannotBeReadAfterAFailure() async throws {
         let dir = Dir()
         let (cli, _) = try inHoard(dir)
-        cli.change { $0.initError = "allmyram init: no" }
+        cli.change {
+            $0.initError = "allmyram init: no"
+            $0.stateErrorAfterFailedInit = "allmyram setup-state: boom"
+        }
         let m = model(dir, cli)
         await m.refresh()
-        cli.change { $0.stateError = "allmyram setup-state: boom" }
-        await m.replace()
+        await m.confirmReplace()
+        #expect(cli.calls.count == 1)
         #expect(!m.canCancelReplace)
         await m.cancelReplace()
         #expect(dir.store.candidate != nil)
@@ -567,7 +737,7 @@ import Testing
         cli.change { $0.initError = "allmyram init: no" }
         let m = model(dir, cli)
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         #expect(m.canCancelReplace)
         // Something else finished the replacement since.
         let candidateFP = fingerprint(try #require(dir.store.candidate))
@@ -583,7 +753,7 @@ import Testing
         try Data("not a key".utf8).write(to: dir.url.appendingPathComponent("owner-key.new"))
         let m = model(dir, cli)
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let fp = fingerprint(try #require(dir.store.owner))
         #expect(cli.calls == [.init(fingerprint: fp, newOwner: true)])
         #expect(dir.store.candidate == nil)
@@ -607,7 +777,7 @@ import Testing
         var changed = 0
         m.onChanged = { changed += 1 }
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let candidateFP = fingerprint(try #require(dir.store.candidate))
         #expect(candidateFP != oldFP)
         guard case .failed(let text)? = m.outcome else {
@@ -616,7 +786,8 @@ import Testing
         }
         #expect(text.hasPrefix("allmyram now trusts the new key, but Hoard could not save it as the owner key: "))
         #expect(!m.canCancelReplace)
-        #expect(changed == 0)
+        // client.json is already rewritten, so serve restarts now; once.
+        #expect(changed == 1)
 
         try FileManager.default.removeItem(at: owner)
         cli.change { $0.duringInit = nil }
@@ -644,7 +815,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let candidateFP = fingerprint(try #require(dir.store.candidate))
         try FileManager.default.removeItem(at: owner)
         cli.change { $0.duringInit = nil }
@@ -662,16 +833,17 @@ import Testing
         }
         await m.replace()
         #expect(cli.calls.count == 1)
-        #expect(m.outcome == .failed("This laptop's owner key has changed since. Start the replacement again to see what it would drop."))
+        #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
         #expect(dir.store.candidate != nil)
         #expect(m.canCancelReplace)
-        // Try Again stays refused until the question has been asked again.
+        // Try Again now only asks again.
         await m.replace()
         #expect(cli.calls.count == 1)
+        #expect(m.isAskingToReplace)
 
         await m.askToReplace()
         #expect(m.replaceQuestion.contains("the runner smaug;"))
-        await m.replace()
+        await m.confirmReplace()
         #expect(cli.calls.last == .init(fingerprint: candidateFP, newOwner: true))
         #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
         #expect(m.outcome?.isDone == true)
@@ -704,7 +876,7 @@ import Testing
         }
         let m = model(dir, cli)
         await m.refresh()
-        await m.replace()
+        await m.confirmReplace()
         let candidate = dir.url.appendingPathComponent("owner-key.new")
         let before = try Data(contentsOf: candidate)
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: candidate.path)
@@ -776,6 +948,59 @@ import Testing
         gate.continuation.yield()
         await first.value
         #expect(!m.isWorking)
+    }
+
+    @Test func callsWhileReplacingDoNothing() async throws {
+        let dir = Dir()
+        let fp = fingerprint(try dir.store.makeOwner(prompts: true))
+        let gate = AsyncStream<Void>.makeStream()
+        let calls = Mutex(0)
+        let m = OwnerKeyModel(store: dir.store, agentSocket: Self.socket, state: { Self.state(owner: fp) }, initLaptop: { fp, _ in
+            calls.withLock { $0 += 1 }
+            for await _ in gate.stream { break }
+            throw CLILinkError("allmyram init: no")
+        })
+        await m.refresh()
+        let first = Task { await m.confirmReplace() }
+        while calls.withLock({ $0 }) == 0 { await Task.yield() }
+        await m.replace()
+        await m.confirmReplace()
+        await m.cancelReplace()
+        await m.askToReplace()
+        #expect(calls.withLock { $0 } == 1)
+        #expect(m.isWorking)
+        #expect(!m.isAskingToReplace)
+        #expect(dir.store.candidate != nil)
+        gate.continuation.yield()
+        await first.value
+        #expect(!m.isWorking)
+        #expect(m.outcome == .failed("allmyram init: no"))
+    }
+
+    /// Two reads that answer out of order: only the later one counts.
+    @Test func anOlderReadNeverOverwritesANewerOne() async throws {
+        let first = AsyncStream<Void>.makeStream()
+        let second = AsyncStream<Void>.makeStream()
+        let reads = Mutex(0)
+        let m = OwnerKeyModel(store: Dir().store, agentSocket: Self.socket, state: {
+            let n = reads.withLock { $0 += 1; return $0 }
+            if n == 1 {
+                for await _ in first.stream { break }
+                return Self.notSetUp
+            }
+            for await _ in second.stream { break }
+            return Self.state(socket: Self.otherSocket)
+        }, initLaptop: { _, _ in throw CLILinkError("unused") })
+        let older = Task { await m.refresh() }
+        while reads.withLock({ $0 }) < 1 { await Task.yield() }
+        let newer = Task { await m.refresh() }
+        while reads.withLock({ $0 }) < 2 { await Task.yield() }
+        second.continuation.yield()
+        await newer.value
+        #expect(m.place == .otherAgent(socket: Self.otherSocket))
+        first.continuation.yield()
+        await older.value
+        #expect(m.place == .otherAgent(socket: Self.otherSocket))
     }
 }
 
