@@ -32,6 +32,9 @@ public final class OwnerKeyModel {
 
     private enum Action { case setUp, replace }
 
+    /// What the model is doing while `isWorking`, for `workingText`.
+    private enum Work { case settingUp, reading, replacing, cancelling }
+
     private struct HeldKey {
         var fingerprint: String
         var prompts: Bool
@@ -50,6 +53,18 @@ public final class OwnerKeyModel {
 
     public private(set) var place: Place = .unknown
     public private(set) var isWorking = false
+    @ObservationIgnored private var work = Work.reading
+
+    /// The progress line while `isWorking`; nil otherwise.
+    public var workingText: String? {
+        guard isWorking else { return nil }
+        switch work {
+        case .settingUp: return "Making the owner key and setting this laptop up with it…"
+        case .reading: return "Reading this laptop's setup…"
+        case .replacing: return "Making the new owner key and setting this laptop up with it…"
+        case .cancelling: return "Removing the new key…"
+        }
+    }
     public private(set) var outcome: Outcome?
     /// After a replacement: one line per dropped runner and sink.
     public private(set) var rejoinSteps: [String] = []
@@ -233,6 +248,7 @@ public final class OwnerKeyModel {
     /// `init` with it. A failed `init` keeps the key for Try Again.
     public func setUp() async {
         guard let store, canSetUp else { return }
+        work = .settingUp
         isWorking = true
         defer { isWorking = false }
         outcome = nil
@@ -370,6 +386,7 @@ public final class OwnerKeyModel {
     /// only `confirmReplace()` does.
     public func askToReplace() async {
         guard store != nil, !isWorking else { return }
+        work = .reading
         isWorking = true
         defer { isWorking = false }
         // A replacement's outcome must not land on the setup screen.
@@ -432,6 +449,7 @@ public final class OwnerKeyModel {
             }
             return
         }
+        work = .replacing
         isWorking = true
         defer { isWorking = false }
         outcome = nil
@@ -532,6 +550,7 @@ public final class OwnerKeyModel {
     /// sure it doesn't trust it.
     public func cancelReplace() async {
         guard let store, canCancelReplace else { return }
+        work = .cancelling
         isWorking = true
         defer { isWorking = false }
         // Decide on this read itself, never on an older cached state.

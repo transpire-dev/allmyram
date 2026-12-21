@@ -1219,6 +1219,56 @@ import Testing
         #expect(m.outcome == .failed("allmyram init: no"))
     }
 
+    /// The progress line names what the model is doing, and is gone when
+    /// it is done.
+    @Test func theProgressLineSaysWhatIsUnderWay() async throws {
+        let dir = Dir()
+        let readGate = AsyncStream<Void>.makeStream()
+        let initGate = AsyncStream<Void>.makeStream()
+        let holdReads = Mutex(false)
+        let reads = Mutex(0)
+        let inits = Mutex(0)
+        let laptop = Mutex(Self.notSetUp)
+        let m = OwnerKeyModel(store: dir.store, agentSocket: Self.socket, state: {
+            reads.withLock { $0 += 1 }
+            if holdReads.withLock({ $0 }) { for await _ in readGate.stream { break } }
+            return laptop.withLock { $0 }
+        }, initLaptop: { fp, _ in
+            inits.withLock { $0 += 1 }
+            for await _ in initGate.stream { break }
+            laptop.withLock { $0 = Self.state(owner: fp) }
+            return InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:client", droppedRunners: [], droppedSinks: [])
+        })
+        await m.refresh()
+        #expect(m.workingText == nil)
+
+        let setUp = Task { await m.setUp() }
+        while inits.withLock({ $0 }) < 1 { await Task.yield() }
+        #expect(m.workingText == "Making the owner key and setting this laptop up with it…")
+        initGate.continuation.yield()
+        await setUp.value
+        #expect(m.workingText == nil)
+        m.finishSetup()
+
+        holdReads.withLock { $0 = true }
+        let readsBefore = reads.withLock { $0 }
+        let ask = Task { await m.askToReplace() }
+        while reads.withLock({ $0 }) == readsBefore { await Task.yield() }
+        #expect(m.workingText == "Reading this laptop's setup…")
+        holdReads.withLock { $0 = false }
+        readGate.continuation.yield()
+        await ask.value
+        #expect(m.isAskingToReplace)
+
+        let replace = m.confirmReplace()
+        while inits.withLock({ $0 }) < 2 { await Task.yield() }
+        #expect(m.workingText == "Making the new owner key and setting this laptop up with it…")
+        initGate.continuation.yield()
+        await replace.value
+        #expect(m.workingText == nil)
+        #expect(m.outcome?.isDone == true)
+    }
+
     /// Two reads that answer out of order: only the later one counts.
     @Test func anOlderReadNeverOverwritesANewerOne() async throws {
         let first = AsyncStream<Void>.makeStream()
