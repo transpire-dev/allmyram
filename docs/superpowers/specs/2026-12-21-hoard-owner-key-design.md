@@ -204,8 +204,11 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   that one, settles a leftover candidate: one that `owner.pub` names is
   promoted, and any other is deleted. A replacement that a crash cut short
   can leave the laptop half set up; Make a New Owner Key… is the way back.
-- Set Up reuses a working key only when its policy matches the build's;
-  otherwise it makes a new one, since no runner trusts it yet.
+- Set Up reuses any key that loads, whatever its policy: another client
+  config may already trust it. The build's policy applies only to keys
+  Hoard makes, and the setup screen describes the key it will use. A
+  matching leftover candidate whose promotion fails is kept, so the key
+  the laptop trusts is never deleted.
 
 ### The agent
 

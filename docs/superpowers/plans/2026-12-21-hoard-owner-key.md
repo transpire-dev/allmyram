@@ -148,7 +148,7 @@ The spec's first risk. No product code.
       public var owner: (any OwnerKeySigner)? { get }           // nil: no file, or it doesn't load
       public var ownerFileExists: Bool { get }                  // true with owner nil means lost
       public var candidate: (any OwnerKeySigner)? { get }
-      public func makeOwner(prompts: Bool) throws -> any OwnerKeySigner       // first setup; reuses a key that loads and has this policy, replaces any other
+      public func makeOwner(prompts: Bool) throws -> any OwnerKeySigner       // first setup; reuses any key that loads, whatever its policy; `prompts` is for a key it has to make
       public func makeCandidate(prompts: Bool) throws -> any OwnerKeySigner   // writes owner-key.new, replacing any there
       public func promoteCandidate() throws                     // owner-key.new → owner-key, atomically
       public func discardCandidate() throws
@@ -163,7 +163,7 @@ The spec's first risk. No product code.
   - `fingerprintMatchesSshKeygen`: write `SSHWire.publicKeyBlob` as an authorized-key line, run `/usr/bin/ssh-keygen -lf`, compare its `SHA256:…` with `SSHWire.fingerprint`.
   - `signatureBlobMpints`: an `r` with the top bit set gets a leading zero byte; leading zero bytes of a short `s` are trimmed.
   - `makeOwnerWritesPrivateFile`: file mode 0600, directory 0700, JSON has `prompts`.
-  - `makeOwnerReusesWorkingKey`: second call returns the same public key; a call with the other policy returns a new one.
+  - `makeOwnerReusesWorkingKey`: second call returns the same public key, and so does a call with the other policy; the key keeps the policy it was made with, also after a reload from disk.
   - `ownerLostWhenHandleDoesNotLoad`: file with garbage handle → `owner == nil`, `ownerFileExists`, `keys` empty; `makeOwner` then replaces it.
   - `candidateBesideOwner`: `keys` has two; `promoteCandidate` leaves one, the candidate's; `discardCandidate` leaves the old owner.
   - `settleLeftoverPromotes` / `settleLeftoverDeletes`.
@@ -293,7 +293,7 @@ The spec's first risk. No product code.
   }
   ```
 - Rules: `place` is `.lost` when the state's socket is Hoard's and the store has no key with the state's fingerprint. `setUp()` after a failed `init` reuses the key. `replace()` discards nothing on failure: Try Again calls `replace()` again and reuses the candidate; Cancel calls `cancelReplace()`.
-- Copy for the setup screen is the spec's sketch; with `buildPrompts == false` its second sentence is `The key never leaves this Mac, and nothing asks you to approve its use.`
+- Copy for the setup screen is the spec's sketch; when the key it will use does not prompt (an existing key's own policy, else `buildPrompts`), its second sentence is `The key never leaves this Mac, and nothing asks you to approve its use.`
 
 - [ ] **Step 1: Failing tests** with `SoftwareKeyMaker` and closures:
   - place for each state: not set up, in Hoard (prompts on and off), lost (file garbage; file missing), other agent.
