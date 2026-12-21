@@ -53,13 +53,25 @@ public final class OwnerKeyModel {
     public private(set) var outcome: Outcome?
     /// After a replacement: one line per dropped runner and sink.
     public private(set) var rejoinSteps: [String] = []
-    /// Whether the question before a replacement is up.
-    /// Whether the question before a replacement is up. Putting it down,
-    /// by any route, drops what it asked: only an open question can be
-    /// confirmed.
+    /// Whether the question before a replacement is up. The view binds its
+    /// dialog to this. Putting it down by any route drops what the question
+    /// asked, so a dismissed question can never be confirmed; the drop waits
+    /// for the end of the main actor's turn, because SwiftUI may put the
+    /// binding down just before it runs the confirm button's action.
     public var isAskingToReplace = false {
-        didSet { if !isAskingToReplace { asked = nil } }
+        didSet {
+            guard !isAskingToReplace, asked != nil else { return }
+            let question = questionNumber
+            pendingDismissal = Task { [weak self] in
+                guard let self, self.questionNumber == question else { return }
+                self.asked = nil
+            }
+        }
     }
+    /// The drop of a dismissed question, still to run; tests wait on it.
+    @ObservationIgnored var pendingDismissal: Task<Void, Never>?
+    /// Counts questions opened, so a late drop never touches a newer one.
+    @ObservationIgnored private var questionNumber = 0
 
     /// The last state `setup-state` gave.
     private var lastState: SetupState?
@@ -360,27 +372,34 @@ public final class OwnerKeyModel {
         guard store != nil, !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
-        // The setup screen's result stays until its Done.
-        if !showingSetupResult {
-            outcome = nil
-            lastAction = nil
-            rejoinSteps = []
-        }
+        // A replacement's outcome must not land on the setup screen.
+        if showingSetupResult { finishSetup() }
+        outcome = nil
+        lastAction = nil
+        rejoinSteps = []
+        // A new question withdraws any agreement to an older one.
         asked = nil
+        confirmed = nil
+        questionNumber += 1
         guard case .success(let s) = await read(), replaceButtonTitle != nil else { return }
         asked = Asked(ownerFingerprint: s.ownerFingerprint, runners: s.runners, sinks: s.sinks,
                       fromAnotherAgent: trustsAnotherAgent)
         isAskingToReplace = true
     }
 
-    /// The question's confirming button: agrees to the runners, sinks and
-    /// owner key the open question named, then replaces. Without an open
-    /// question it does nothing.
-    public func confirmReplace() async {
-        guard store != nil, !isWorking, let question = asked else { return }
+    /// The question's confirming button, called straight from the button's
+    /// action (not from a Task inside it): agrees to the runners, sinks and
+    /// owner key the open question named, closes it, and starts the
+    /// replacement in the task it returns. Without an open question it does
+    /// nothing. The agreement is taken in the caller's turn, before any
+    /// pending dismissal can drop the question.
+    @discardableResult
+    public func confirmReplace() -> Task<Void, Never> {
+        guard store != nil, !isWorking, let question = asked else { return Task {} }
+        asked = nil
         confirmed = question
         isAskingToReplace = false
-        await replace()
+        return Task { await self.replace() }
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
@@ -404,6 +423,13 @@ public final class OwnerKeyModel {
         // confirmation; anything that would run init does.
         guard confirmed != nil || initDoneForCandidate != nil else {
             await askToReplace()
+            if !isAskingToReplace {
+                // Nothing to ask: say why nothing happened.
+                lastAction = .replace
+                outcome = .failed(stateError ?? (needsSetup
+                    ? "This laptop is not set up any more, so there is no owner key to replace."
+                    : "Hoard can't replace the owner key from here."))
+            }
             return
         }
         isWorking = true

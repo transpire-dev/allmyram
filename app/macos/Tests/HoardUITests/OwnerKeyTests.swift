@@ -98,7 +98,7 @@ import Testing
     /// The owner opens the question and confirms it.
     func confirm(_ m: OwnerKeyModel) async {
         await m.askToReplace()
-        await m.confirmReplace()
+        await m.confirmReplace().value
     }
 
     /// A laptop set up with an owner key in Hoard that prompts as asked.
@@ -452,7 +452,7 @@ import Testing
         await other.refresh()
         #expect(other.replaceButtonTitle == nil)
         #expect(other.lines.last == why)
-        await other.confirmReplace()
+        await other.confirmReplace().value
         #expect(other.outcome == nil)
     }
 
@@ -500,7 +500,9 @@ import Testing
         let m = model(dir, cli)
         await m.askToReplace()
         m.isAskingToReplace = false
-        await m.confirmReplace()
+        // The dismissal takes effect once this turn is over.
+        await m.pendingDismissal?.value
+        await m.confirmReplace().value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == nil)
         // Nothing was agreed: Try Again only asks.
@@ -520,7 +522,7 @@ import Testing
         await m.askToReplace()
         // Hoard reuses that key, so the question says it finishes with it.
         #expect(m.replaceQuestion == "Hoard will finish setting this laptop up with the new owner key \(candidateFP). This laptop will drop the runners smaug and onyx, and the sink smaug-sink; rejoin each one afterwards.")
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true)])
     }
 
@@ -533,7 +535,7 @@ import Testing
         let m = model(dir, cli)
         await m.askToReplace()
         cli.change { $0.state.ownerFingerprint = candidateFP }
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
         await m.replace()
@@ -661,7 +663,7 @@ import Testing
         let m = model(dir, cli)
         await m.askToReplace()
         cli.change { $0.stateError = "allmyram setup-state: boom" }
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("allmyram setup-state: boom"))
     }
@@ -671,7 +673,7 @@ import Testing
         let (cli, _) = try inHoard(dir)
         let m = model(dir, cli)
         await m.askToReplace()
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls.count == 1)
         #expect(m.outcome?.isDone == true)
         #expect(!m.isAskingToReplace)
@@ -702,7 +704,7 @@ import Testing
         cli.change { $0.state.runners.append("alpha") }
         await m.refresh()
         #expect(m.replaceQuestion == asked)
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
     }
@@ -712,28 +714,123 @@ import Testing
         let (cli, _) = try inHoard(dir)
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == nil)
         // A confirmation is used once.
         await confirm(m)
-        await m.confirmReplace()
+        await m.confirmReplace().value
         #expect(cli.calls.count == 1)
     }
 
     /// Opening the replacement question while the setup screen still shows
     /// its result leaves that result for Done.
-    @Test func askingToReplaceKeepsTheSetupResult() async throws {
-        let m = model(Dir(), FakeCLI(Self.notSetUp))
+    /// Asking to replace while the setup screen still shows its result
+    /// finishes that result, so the replacement's outcome never lands there.
+    @Test func askingToReplaceFinishesTheSetupResult() async throws {
+        let cli = FakeCLI(Self.notSetUp)
+        let m = model(Dir(), cli)
         await m.refresh()
         await m.setUp()
+        #expect(m.showsSetupScreen)
         await m.askToReplace()
         #expect(m.isAskingToReplace)
-        #expect(m.outcome?.isDone == true)
-        #expect(m.outcomeLines.first?.text == "This laptop is set up")
-        m.isAskingToReplace = false
-        m.finishSetup()
         #expect(!m.showsSetupScreen)
+        #expect(m.outcome == nil)
+        await m.confirmReplace().value
+        #expect(!m.showsSetupScreen)
+        #expect(m.outcomeLines.first?.text == "Hoard holds the new owner key")
+    }
+
+    // MARK: the dialog's hand-off
+
+    /// The confirm button's action runs before SwiftUI puts the binding down.
+    @Test func confirmThenBindingDownRunsInitOnce() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        let work = m.confirmReplace()
+        m.isAskingToReplace = false
+        await work.value
+        await m.pendingDismissal?.value
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    /// SwiftUI puts the binding down, then runs the button's action, in the
+    /// same turn.
+    @Test func bindingDownThenConfirmRunsInitOnce() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        m.isAskingToReplace = false
+        let work = m.confirmReplace()
+        await work.value
+        await m.pendingDismissal?.value
+        #expect(cli.calls.count == 1)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    /// A dismissal's deferred drop never touches a question opened after it.
+    @Test func aDismissalDoesNotDropALaterQuestion() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.askToReplace()
+        m.isAskingToReplace = false
+        let dismissal = m.pendingDismissal
+        await m.askToReplace()
+        await dismissal?.value
+        await m.confirmReplace().value
+        #expect(cli.calls.count == 1)
+    }
+
+    /// Opening a new question withdraws the agreement to the old one.
+    @Test func askingAgainWithdrawsAnOlderConfirmation() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await confirm(m)
+        #expect(cli.calls.count == 1)
+        cli.change { $0.initError = nil }
+        await m.askToReplace()
+        m.isAskingToReplace = false
+        await m.pendingDismissal?.value
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(m.isAskingToReplace)
+    }
+
+    /// Try Again that can only ask, but can't, says why nothing happened.
+    @Test func tryAgainThatCannotAskSaysWhy() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await confirm(m)
+        cli.change {
+            $0.initError = nil
+            $0.state.runners.append("alpha")
+        }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(!m.isAskingToReplace)
+        #expect(m.outcome == .failed("allmyram setup-state: boom"))
+
+        cli.change {
+            $0.stateError = nil
+            $0.state = Self.notSetUp
+        }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(!m.isAskingToReplace)
+        #expect(m.outcome == .failed("This laptop is not set up any more, so there is no owner key to replace."))
     }
 
     @Test func noCancelOutsideAReplacement() async throws {
@@ -1104,13 +1201,12 @@ import Testing
             throw CLILinkError("allmyram init: no")
         })
         await m.askToReplace()
-        let first = Task { await m.confirmReplace() }
+        let first = m.confirmReplace()
         while calls.withLock({ $0 }) == 0 { await Task.yield() }
         let readsBefore = reads.withLock { $0 }
         await m.refresh()
         #expect(reads.withLock { $0 } == readsBefore)
         await m.replace()
-        await m.confirmReplace()
         await m.cancelReplace()
         await m.askToReplace()
         #expect(calls.withLock { $0 } == 1)
