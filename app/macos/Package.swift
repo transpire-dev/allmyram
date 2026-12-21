@@ -28,7 +28,7 @@ let package = Package(
         .target(name: "HoardFixtures", dependencies: ["HoardKit", "HoardUI"]),
         .executableTarget(name: "Hoard", dependencies: ["HoardKit", "HoardUI"]),
         .executableTarget(name: "HoardPreviews", dependencies: ["HoardKit", "HoardUI", "HoardFixtures"]),
-        .testTarget(name: "HoardKitTests", dependencies: ["HoardKit"]),
+        .testTarget(name: "HoardKitTests", dependencies: ["HoardKit"], exclude: ["Fixtures/signing"]),
         .testTarget(name: "HoardUITests", dependencies: ["HoardKit", "HoardUI", "HoardFixtures"]),
     ]
 )
