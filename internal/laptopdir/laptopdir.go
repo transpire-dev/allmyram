@@ -383,7 +383,7 @@ type RevocationsReset struct {
 // ErrDayKeyBusy is LockDayKey's error when its ctx ended while another
 // process held the day key lock. The error also wraps ctx's, but says only
 // this: nothing else was tried.
-var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for Touch ID")
+var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for you to approve a signature")
 
 // dayKeyBusy is ErrDayKeyBusy with the ctx error that ended the wait.
 type dayKeyBusy struct{ ctxErr error }

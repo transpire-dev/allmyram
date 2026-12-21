@@ -40,6 +40,12 @@ type InitOptions struct {
 	// HoardSocket is where Hoard's ssh-agent listens. Empty means there is
 	// none to use (not a Mac, or a test).
 	HoardSocket string
+	// StartHoard launches Hoard when nothing answers at HoardSocket; nil
+	// means the package's StartHoard. Tests set it so nothing is launched.
+	StartHoard HoardStarter
+	// HoardWait is how long to wait for Hoard's agent after launching it;
+	// zero means HoardStartWait.
+	HoardWait time.Duration
 	// NewOwner replaces an existing owner: the runners and revocations of the
 	// old owner are dropped and the client key is replaced.
 	NewOwner bool
@@ -75,6 +81,9 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		if opts.HoardSocket == "" {
 			return InitResult{}, errors.New("no owner key named: pass --owner-key")
 		}
+		// A Hoard that will not start is reported by HoardKey's own dial
+		// error, which says how to go on without it.
+		_ = (&Laptop{HoardSocket: opts.HoardSocket, StartHoard: opts.StartHoard, HoardWait: opts.HoardWait}).reachHoard(ctx, opts.HoardSocket)
 		listing, cancel := context.WithTimeout(ctx, hoardListTimeout)
 		ownerPub, err = HoardKey(listing, opts.HoardSocket)
 		cancel()
@@ -101,7 +110,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	if err != nil {
 		return InitResult{}, err
 	}
-	l := &Laptop{Dir: dir, Now: time.Now}
+	l := &Laptop{Dir: dir, Now: time.Now, HoardSocket: opts.HoardSocket, StartHoard: opts.StartHoard, HoardWait: opts.HoardWait}
 	// The revocations lock first, in the laptop's lock order (see laptopdir).
 	revs, err := dir.LockRevocationsForReset()
 	if err != nil {
@@ -157,7 +166,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	if err := ctx.Err(); err != nil {
 		return InitResult{}, err
 	}
-	o, err := connectOwner(opts.ConfigPath, socket, ownerPub)
+	o, err := l.connectOwner(ctx, socket, ownerPub)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -170,7 +179,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 	now := time.Now()
-	day, dayPEM, err := newDayKey(opts.ConfigPath, socket, ownerPub, now)
+	day, dayPEM, err := l.newDayKey(ctx, socket, ownerPub, now)
 	if err != nil {
 		return InitResult{}, err
 	}
@@ -273,9 +282,8 @@ func findAgentKey(ctx context.Context, socket, fingerprint string) (ssh.PublicKe
 		}
 		offered = append(offered, fmt.Sprintf("%s (%s)", fp, k.Type()))
 	}
-	// The owner key is often in another agent than $SSH_AUTH_SOCK's, such
-	// as Secretive's.
-	const hint = "if the owner key is in another ssh-agent, such as Secretive's, pass that agent's socket with --agent-socket"
+	// The owner key is often in another agent than $SSH_AUTH_SOCK's.
+	const hint = "if the owner key is in another ssh-agent, pass that agent's socket with --agent-socket"
 	if len(offered) == 0 {
 		return nil, fmt.Errorf("the ssh-agent at %s holds no keys; %s", socket, hint)
 	}

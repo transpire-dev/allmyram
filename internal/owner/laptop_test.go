@@ -283,8 +283,36 @@ func TestMissingOwnerKeyExplained(t *testing.T) {
 	if !errors.Is(err, trust.ErrOwnerKeyMissing) {
 		t.Fatalf("got %v, want ErrOwnerKeyMissing", err)
 	}
-	if want := "`" + cmdFor(l, "init", "--new-owner") + "`"; !strings.Contains(err.Error(), want) {
+	// A key in another agent is named: with no --owner-key, init takes Hoard's.
+	if want := "`" + cmdFor(l, "init", "--new-owner", "--owner-key", "SHA256:...") + "`"; !strings.Contains(err.Error(), want) {
 		t.Errorf("got %v, want it to say to run %s", err, want)
+	}
+	for _, want := range []string{"--agent-socket", "$SSH_AUTH_SOCK", "rejoin each runner"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("got %v, want it to mention %s", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "Hoard") || strings.Contains(err.Error(), "Secretive") {
+		t.Errorf("got %v, which names an app the key is not in", err)
+	}
+}
+
+// A lost key in Hoard is replaced in Hoard's Settings, not by `init`, which
+// would take whatever key Hoard holds.
+func TestMissingOwnerKeyInHoardExplained(t *testing.T) {
+	l, _ := newLaptop(t, -time.Hour)
+	empty := trusttest.StartAgent(t)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = empty.Socket; return nil }))
+	l.HoardSocket = empty.Socket
+	err := l.EnsureClientCert(ctx, false)
+	if !errors.Is(err, trust.ErrOwnerKeyMissing) {
+		t.Fatalf("got %v, want ErrOwnerKeyMissing", err)
+	}
+	if want := "make a new owner key in Hoard's Settings, then rejoin each runner"; !strings.Contains(err.Error(), want) {
+		t.Errorf("got %v, want it to say %q", err, want)
+	}
+	if strings.Contains(err.Error(), "init") {
+		t.Errorf("got %v, which sends a Hoard user to init", err)
 	}
 }
 

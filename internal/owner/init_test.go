@@ -415,8 +415,36 @@ func hoardFixture(t *testing.T) (opts InitOptions, hoard *trusttest.Agent, owner
 	opts = InitOptions{
 		ConfigPath:  filepath.Join(t.TempDir(), "allmyram", "client.json"),
 		HoardSocket: hoard.Socket,
+		// Nothing launches Hoard in a test.
+		StartHoard: func() error { return nil },
+		HoardWait:  200 * time.Millisecond,
 	}
 	return opts, hoard, ownerPub
+}
+
+// Init starts Hoard when nothing answers at its socket, then uses its key.
+func TestInitStartsHoard(t *testing.T) {
+	opts, hoard, ownerPub := hoardFixture(t)
+	start, calls := stoppedHoard(t, hoard)
+	opts.StartHoard, opts.HoardWait = start, 5*time.Second
+	res, err := Init(ctx, opts)
+	must(t, err)
+	if calls.Load() != 1 {
+		t.Errorf("the starter ran %d times, want 1", calls.Load())
+	}
+	if res.OwnerFingerprint != ssh.FingerprintSHA256(ownerPub) {
+		t.Errorf("OwnerFingerprint = %q", res.OwnerFingerprint)
+	}
+}
+
+// With --owner-key, nothing of Hoard's is touched.
+func TestInitNamedKeyNeverStartsHoard(t *testing.T) {
+	opts, hoard, ownerPub := hoardFixture(t)
+	opts.OwnerFingerprint, opts.AgentSocket = ssh.FingerprintSHA256(ownerPub), hoard.Socket
+	opts.HoardSocket = ""
+	opts.StartHoard = func() error { t.Error("started Hoard"); return nil }
+	_, err := Init(ctx, opts)
+	must(t, err)
 }
 
 func TestInitUsesHoardKey(t *testing.T) {

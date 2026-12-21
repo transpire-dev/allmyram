@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -1304,4 +1305,9 @@ func TestArtifactsCommandSaysTheLedgerWasNotReadWhole(t *testing.T) {
 	if code != 1 || out != "" || errs != want {
 		t.Errorf("code=%d stdout=%q stderr=%q; want 1 and %q", code, out, errs, want)
 	}
+}
+
+// No test launches Hoard: a command that would is told Hoard cannot start.
+func init() {
+	startHoard = func() error { return errors.New("tests never launch Hoard") }
 }

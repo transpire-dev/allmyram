@@ -45,6 +45,7 @@ func TestOwnerCommandsHelp(t *testing.T) {
 		flags []string
 	}{
 		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-json", "-config"}},
+		{[]string{"setup-state", "-h"}, []string{"-config"}},
 		{[]string{"invite", "-h"}, []string{"-sink", "-config"}},
 		{[]string{"revoke", "-h"}, []string{"-config"}},
 		{[]string{"rotate-client-key", "-h"}, []string{"-config"}},
@@ -769,8 +770,8 @@ func TestInfoHintsSinkRenewal(t *testing.T) {
 func TestInfoHintsNameTheConfig(t *testing.T) {
 	info := owner.Info{OwnerFingerprint: "SHA256:owner", ClientKeyFingerprint: "SHA256:client", ClientKeyRevoked: true}
 	for _, tc := range []struct{ configPath, init, rotate string }{
-		{"", "`allmyram init --new-owner`", "run `allmyram rotate-client-key`"},
-		{"/srv/laptop/client.json", "`allmyram init --config /srv/laptop/client.json --new-owner`", "run `allmyram rotate-client-key --config /srv/laptop/client.json`"},
+		{"", "`allmyram init --new-owner --owner-key SHA256:...`", "run `allmyram rotate-client-key`"},
+		{"/srv/laptop/client.json", "`allmyram init --config /srv/laptop/client.json --new-owner --owner-key SHA256:...`", "run `allmyram rotate-client-key --config /srv/laptop/client.json`"},
 	} {
 		var b strings.Builder
 		printInfo(&b, info, tc.configPath, time.Now())
@@ -889,5 +890,98 @@ func TestInitJSONReportsDroppedRunnersAndSinks(t *testing.T) {
 	}
 	if got.OwnerFingerprint != ssh.FingerprintSHA256(other) || !slices.Equal(got.DroppedRunners, []string{"smaug"}) || !slices.Equal(got.DroppedSinks, []string{"collector"}) {
 		t.Errorf("init --json = %+v, want runner smaug and sink collector in their own arrays", got)
+	}
+}
+
+// info's agent line says what is wrong in the words of the agent the owner
+// key is in: Hoard's key is lost in Hoard's Settings, another agent's is
+// replaced by naming the new key to init.
+func TestInfoAgentLineWords(t *testing.T) {
+	info := owner.Info{OwnerFingerprint: "SHA256:owner", ClientKeyFingerprint: "SHA256:client"}
+	for _, tc := range []struct {
+		name  string
+		info  owner.Info
+		want  []string
+		avoid []string
+	}{
+		{"another agent without the key", info,
+			[]string{"does not offer the owner key", "--owner-key SHA256:...", "--agent-socket"}, []string{"Secretive", "Hoard"}},
+		{"Hoard without the key", withHoard(info, nil),
+			[]string{"Hoard does not offer the owner key: it is lost (make a new one in Hoard's Settings)"}, []string{"init", "Secretive"}},
+		{"Hoard not running", withHoard(info, fmt.Errorf("x: %w", owner.ErrHoardNotRunning)),
+			[]string{"Hoard isn't running"}, []string{"init"}},
+		{"Hoard with the key", func() owner.Info { i := withHoard(info, nil); i.OwnerInAgent = true; return i }(),
+			[]string{"offers the owner key"}, nil},
+	} {
+		var b strings.Builder
+		printInfo(&b, tc.info, "", time.Now())
+		line := infoLine(t, b.String(), "agent:")
+		for _, w := range tc.want {
+			if !strings.Contains(line, w) {
+				t.Errorf("%s: agent line %q lacks %q", tc.name, line, w)
+			}
+		}
+		for _, w := range tc.avoid {
+			if strings.Contains(line, w) {
+				t.Errorf("%s: agent line %q has %q", tc.name, line, w)
+			}
+		}
+	}
+}
+
+func withHoard(i owner.Info, agentErr error) owner.Info {
+	i.OwnerAgentIsHoard, i.AgentErr = true, agentErr
+	return i
+}
+
+func TestSetupStateNotSetUp(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, out, errs := runCmd(t, "setup-state", "--config", configPath)
+	if code != 0 || errs != "" {
+		t.Fatalf("setup-state: code=%d stderr=%q", code, errs)
+	}
+	want := `{"set_up":false,"owner_fingerprint":"","owner_agent_socket":"","runners":[],"sinks":[]}` + "\n"
+	if out != want {
+		t.Errorf("setup-state = %q, want %q", out, want)
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("setup-state made files (stat: %v)", err)
+	}
+}
+
+func TestSetupStateSetUp(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	addSink(t, configPath, "collector")
+	signsBefore := agent.Signs()
+	code, out, errs := runCmd(t, "setup-state", "--config", configPath)
+	if code != 0 || errs != "" {
+		t.Fatalf("setup-state: code=%d stderr=%q", code, errs)
+	}
+	var got struct {
+		SetUp            bool     `json:"set_up"`
+		OwnerFingerprint string   `json:"owner_fingerprint"`
+		OwnerAgentSocket string   `json:"owner_agent_socket"`
+		Runners          []string `json:"runners"`
+		Sinks            []string `json:"sinks"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("setup-state printed %q: %v", out, err)
+	}
+	keys, err := agent.List()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("agent keys %v, %v", keys, err)
+	}
+	if !got.SetUp || got.OwnerFingerprint != ssh.FingerprintSHA256(keys[0]) ||
+		got.OwnerAgentSocket != agent.Socket || !slices.Equal(got.Runners, []string{"smaug"}) || !slices.Equal(got.Sinks, []string{"collector"}) {
+		t.Errorf("setup-state = %+v", got)
+	}
+	if agent.Signs() != signsBefore {
+		t.Errorf("setup-state asked the agent to sign")
+	}
+}
+
+func TestSetupStateTakesNoArguments(t *testing.T) {
+	if code, _, _ := runCmd(t, "setup-state", "extra"); code != 2 {
+		t.Errorf("setup-state extra: code = %d, want 2", code)
 	}
 }

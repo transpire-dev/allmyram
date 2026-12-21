@@ -27,7 +27,6 @@ import (
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
-	"allmyram.org/internal/owner"
 	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/trust"
 	"allmyram.org/job"
@@ -82,7 +81,7 @@ func loadClient(configPath, runner string, verbose, atTerminal, renewSink bool, 
 	// expire while the sink is tried, the runner connection refreshes it. A
 	// failure here is a warning; the runner command goes on.
 	if renewSink {
-		if laptop, err := owner.Open(configPath); err == nil {
+		if laptop, err := openLaptop(configPath); err == nil {
 			laptop.Warn = stderr
 			laptop.RenewSinkCertIfDue(context.Background())
 		} else {
@@ -98,7 +97,7 @@ func loadClient(configPath, runner string, verbose, atTerminal, renewSink bool, 
 // host certificates with its day key, and warn on stderr. A command decides
 // atTerminal once, when it starts.
 func clientOptions(configPath string, atTerminal bool, stderr io.Writer) (client.Options, error) {
-	laptop, err := owner.Open(configPath)
+	laptop, err := openLaptop(configPath)
 	if err != nil {
 		return client.Options{}, err
 	}

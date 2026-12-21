@@ -1,0 +1,213 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package owner
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/trust/trusttest"
+)
+
+// stoppedHoard is an agent standing in for Hoard that is not running: its
+// socket is moved out of the way, and starter() puts it back, as launching
+// Hoard would bring its socket up. calls counts the starter's runs.
+func stoppedHoard(t *testing.T, a *trusttest.Agent) (starter HoardStarter, calls *atomic.Int32) {
+	t.Helper()
+	away := a.Socket + ".away"
+	if err := os.Rename(a.Socket, away); err != nil {
+		t.Fatal(err)
+	}
+	calls = new(atomic.Int32)
+	starter = func() error {
+		calls.Add(1)
+		return os.Rename(away, a.Socket)
+	}
+	return starter, calls
+}
+
+func TestReachHoardOtherAgent(t *testing.T) {
+	var called atomic.Int32
+	start := func() error { called.Add(1); return nil }
+	for _, hoardSocket := range []string{filepath.Join(t.TempDir(), "hoard"), ""} {
+		if err := reachHoard(ctx, filepath.Join(t.TempDir(), "other"), hoardSocket, start, time.Second); err != nil {
+			t.Errorf("reachHoard for another agent (hoard socket %q) = %v", hoardSocket, err)
+		}
+	}
+	if called.Load() != 0 {
+		t.Errorf("the starter ran %d times for an agent that is not Hoard's", called.Load())
+	}
+}
+
+func TestReachHoardRunning(t *testing.T) {
+	a := trusttest.StartAgent(t)
+	var called atomic.Int32
+	if err := reachHoard(ctx, a.Socket, a.Socket, func() error { called.Add(1); return nil }, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if called.Load() != 0 {
+		t.Errorf("the starter ran for a Hoard that answers")
+	}
+}
+
+func TestReachHoardStartsIt(t *testing.T) {
+	a := trusttest.StartAgent(t)
+	start, calls := stoppedHoard(t, a)
+	if err := reachHoard(ctx, a.Socket, a.Socket, start, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("the starter ran %d times, want 1", calls.Load())
+	}
+}
+
+func TestReachHoardGivesUp(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "hoard")
+	began := time.Now()
+	err := reachHoard(ctx, socket, socket, func() error { return nil }, 300*time.Millisecond)
+	if !errors.Is(err, ErrHoardNotRunning) {
+		t.Fatalf("err = %v, want ErrHoardNotRunning", err)
+	}
+	if took := time.Since(began); took < 300*time.Millisecond {
+		t.Errorf("gave up after %v, before the wait", took)
+	}
+}
+
+func TestReachHoardStartFails(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "hoard")
+	boom := errors.New("open: no such app")
+	err := reachHoard(ctx, socket, socket, func() error { return boom }, time.Second)
+	if !errors.Is(err, ErrHoardNotRunning) || !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want ErrHoardNotRunning wrapping the starter's error", err)
+	}
+}
+
+func TestReachHoardEndsWithContext(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "hoard")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	err := reachHoard(cancelled, socket, socket, func() error { return nil }, time.Minute)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+}
+
+func TestErrHoardNotRunningText(t *testing.T) {
+	if got, want := ErrHoardNotRunning.Error(), "Hoard holds the owner key and isn't running; open Hoard and try again"; got != want {
+		t.Errorf("ErrHoardNotRunning = %q, want %q", got, want)
+	}
+}
+
+func TestRenewStartsHoard(t *testing.T) {
+	l, hoard := newLaptop(t, time.Hour)
+	start, calls := stoppedHoard(t, hoard)
+	l.HoardSocket, l.StartHoard, l.HoardWait = hoard.Socket, start, 5*time.Second
+	must(t, l.RenewDayKey(ctx))
+	if calls.Load() != 1 {
+		t.Errorf("the starter ran %d times, want 1", calls.Load())
+	}
+	if hoard.Signs() != 1 {
+		t.Errorf("Hoard signed %d times, want 1", hoard.Signs())
+	}
+}
+
+func TestRenewDoesNotStartOtherAgents(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	l.HoardSocket = filepath.Join(t.TempDir(), "hoard.sock")
+	l.StartHoard = func() error { t.Error("started Hoard for an agent that is not Hoard's"); return nil }
+	must(t, l.RenewDayKey(ctx))
+	if agent.Signs() != 1 {
+		t.Errorf("agent signed %d times, want 1", agent.Signs())
+	}
+}
+
+func TestRenewHoardNeverComesUp(t *testing.T) {
+	l, _ := newLaptop(t, time.Hour)
+	socket := filepath.Join(t.TempDir(), "hoard.sock")
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
+	l.HoardSocket, l.StartHoard, l.HoardWait = socket, func() error { return nil }, 200*time.Millisecond
+	err := l.RenewDayKey(ctx)
+	if !errors.Is(err, ErrHoardNotRunning) {
+		t.Fatalf("RenewDayKey = %v, want ErrHoardNotRunning", err)
+	}
+}
+
+func TestReadSetupStateNotSetUp(t *testing.T) {
+	got, err := ReadSetupState(filepath.Join(t.TempDir(), "allmyram", "client.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := SetupState{Runners: []string{}, Sinks: []string{}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadSetupState = %+v, want %+v", got, want)
+	}
+}
+
+func TestReadSetupState(t *testing.T) {
+	l, agent := newLaptop(t, time.Hour)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		must(t, c.AddRunner("smaug", laptopdir.RunnerEntry{}))
+		must(t, c.AddRunner("balrog", laptopdir.RunnerEntry{}))
+		must(t, c.AddSink("collector", laptopdir.SinkEntry{}))
+		return nil
+	}))
+	pub, err := l.Dir.OwnerPub()
+	must(t, err)
+	got, err := ReadSetupState(l.Dir.ConfigPath)
+	must(t, err)
+	want := SetupState{
+		SetUp:            true,
+		OwnerFingerprint: ssh.FingerprintSHA256(pub),
+		OwnerAgentSocket: agent.Socket,
+		Runners:          []string{"balrog", "smaug"},
+		Sinks:            []string{"collector"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ReadSetupState = %+v, want %+v", got, want)
+	}
+	if agent.Signs() != 0 {
+		t.Errorf("ReadSetupState asked the agent to sign")
+	}
+}
+
+func TestHoardLaunchArgs(t *testing.T) {
+	for _, tc := range []struct {
+		exe  string
+		want []string
+	}{
+		{"/Applications/Hoard.app/Contents/Helpers/allmyram", []string{"open", "-g", "/Applications/Hoard.app"}},
+		{"/Users/g/My Apps/Hoard.app/Contents/Helpers/allmyram", []string{"open", "-g", "/Users/g/My Apps/Hoard.app"}},
+		{"/Users/g/.local/bin/allmyram", []string{"open", "-g", "-b", "org.allmyram.hoard"}},
+		{"/usr/local/bin/allmyram", []string{"open", "-g", "-b", "org.allmyram.hoard"}},
+	} {
+		if got := hoardLaunchArgs(tc.exe); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("hoardLaunchArgs(%q) = %q, want %q", tc.exe, got, tc.want)
+		}
+	}
+}
+
+func TestOpenSetsHoardSocketOnMacOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	l, _ := newLaptop(t, time.Hour)
+	opened, err := Open(l.Dir.ConfigPath)
+	must(t, err)
+	want := ""
+	if runtime.GOOS == "darwin" {
+		want = laptopdir.HoardAgentSocket(home)
+	}
+	if opened.HoardSocket != want {
+		t.Errorf("HoardSocket = %q, want %q on %s", opened.HoardSocket, want, runtime.GOOS)
+	}
+}

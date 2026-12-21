@@ -31,6 +31,10 @@ import (
 	"allmyram.org/internal/version"
 )
 
+// startHoard launches Hoard for the commands that need its ssh-agent. Tests
+// replace it, so that none of them launches anything.
+var startHoard owner.HoardStarter = owner.StartHoard
+
 // openLaptop opens the laptop whose client config is configPath, or the
 // default config when configPath is empty.
 func openLaptop(configPath string) (*owner.Laptop, error) {
@@ -40,11 +44,16 @@ func openLaptop(configPath string) (*owner.Laptop, error) {
 			return nil, err
 		}
 	}
-	return owner.Open(configPath)
+	l, err := owner.Open(configPath)
+	if err != nil {
+		return nil, err
+	}
+	l.StartHoard = startHoard
+	return l, nil
 }
 
 func runInit(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("init", "once on the laptop, to set it up from the owner key. Without --owner-key the key is the one Hoard holds (on a Mac, with Hoard running); with it, the key is in an ssh-agent (such as a Secretive key), named by its SHA256 fingerprint. It makes the client key and the tailcat key, has the owner key approve the client key and make the first day key (two Touch ID prompts), and writes client.json last. To replace the owner key, after losing it, add --new-owner: every runner is dropped and must rejoin.", stderr)
+	fs := newFlagSet("init", "once on the laptop, to set it up from the owner key: Hoard's, when Hoard has made one, or one held in an ssh-agent and named by --owner-key. It makes the client key and the tailcat key, has the owner key approve the client key and make the first day key (the owner key is asked for two signatures), and writes client.json last. To replace the owner key, after losing it, add --new-owner: every runner is dropped and must rejoin.", stderr)
 	configPath := configFlag(fs)
 	ownerKey := fs.String("owner-key", "", "the owner key's fingerprint, SHA256:... (ssh-add -l lists them); without it, Hoard's key")
 	agentSocket := fs.String("agent-socket", "", "the ssh-agent socket holding the owner key, saved in client.json (default $SSH_AUTH_SOCK, read on each use); needs --owner-key")
@@ -62,7 +71,7 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	opts := owner.InitOptions{
-		ConfigPath: path, AgentSocket: *agentSocket, OwnerFingerprint: *ownerKey, NewOwner: *newOwner,
+		ConfigPath: path, AgentSocket: *agentSocket, OwnerFingerprint: *ownerKey, NewOwner: *newOwner, StartHoard: startHoard,
 	}
 	// Hoard is a Mac app, and its key is used only when none is named.
 	if *ownerKey == "" && runtime.GOOS == "darwin" {
@@ -110,7 +119,7 @@ func nonNil(s []string) []string {
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `sudo allmyram-warden install --role sink --name NAME --join` there (`allmyram install --role sink --name NAME --join` on a Mac), and once it joins the owner key signs a record making it the runners' sink (one Touch ID prompt), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
+	fs := newFlagSet("invite", "on the laptop to add a runner, or to rejoin one. It prints an invite: a secret to paste into `sudo allmyram-warden install --name NAME --join` on a Linux runner, or `allmyram install --name NAME --join` on a Mac, within 15 minutes. When the runner connects, check that both screens show the same fingerprint, then approve; once it joins, the laptop gives it the sink record, if it holds one, as soon as its service answers. With --sink it invites the sink instead, which collects the runners' telemetry: paste the invite into `sudo allmyram-warden install --role sink --name NAME --join` there (`allmyram install --role sink --name NAME --join` on a Mac), and once it joins the owner key signs a record making it the runners' sink (the owner key may ask you to approve), which goes to every runner, and the laptop sends the sink the runner list once its service answers. It needs a terminal, since nothing else can approve.", stderr)
 	configPath := configFlag(fs)
 	sink := fs.Bool("sink", false, "invite the sink rather than a runner")
 	verbose := verboseFlag(fs)
@@ -303,12 +312,16 @@ func printInfo(w io.Writer, info owner.Info, configPath string, now time.Time) {
 	fmt.Fprintf(tw, "allmyram:\t%s\n", version.Summary())
 	fmt.Fprintf(tw, "owner key:\t%s\n", info.OwnerFingerprint)
 	switch {
+	case errors.Is(info.AgentErr, owner.ErrHoardNotRunning):
+		fmt.Fprintf(tw, "agent:\tHoard isn't running\n")
 	case info.AgentErr != nil:
 		fmt.Fprintf(tw, "agent:\tcannot be reached: %v\n", info.AgentErr)
 	case info.OwnerInAgent:
 		fmt.Fprintf(tw, "agent:\toffers the owner key\n")
+	case info.OwnerAgentIsHoard:
+		fmt.Fprintf(tw, "agent:\tHoard does not offer the owner key: it is lost (make a new one in Hoard's Settings)\n")
 	default:
-		fmt.Fprintf(tw, "agent:\tdoes not offer the owner key (is Secretive running? if the key is lost, run `%s`)\n", laptopdir.Command(configPath, "init", "--new-owner"))
+		fmt.Fprintf(tw, "agent:\tdoes not offer the owner key (if it is lost, run `%s`, adding --agent-socket if that agent isn't $SSH_AUTH_SOCK's)\n", laptopdir.Command(configPath, "init", "--new-owner", "--owner-key", "SHA256:..."))
 	}
 	approval := "approval valid"
 	if !info.ApprovalOK {
@@ -375,7 +388,7 @@ func describeExpiry(end, now time.Time) string {
 }
 
 func runRenewDayKey(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("renew-day-key", "to get a new day key from the owner key now (one Touch ID prompt), whatever is left of the current one, for instance before leaving agents running overnight.", stderr)
+	fs := newFlagSet("renew-day-key", "to get a new day key from the owner key now (the owner key may ask you to approve), whatever is left of the current one, for instance before leaving agents running overnight.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
@@ -416,7 +429,7 @@ func runRenew(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRevoke(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("revoke", "KEY", "to revoke a client key for good: the owner key signs the revocation (one Touch ID prompt) and it goes to every runner and the sink. KEY is a .pub file or an authorized-key line (quote it). Runners not reached get it on the laptop's next connection; run revoke again to retry them now. To replace this laptop's own key, use rotate-client-key.", stderr)
+	fs := newFlagSetWithArgs("revoke", "KEY", "to revoke a client key for good: the owner key signs the revocation (the owner key may ask you to approve) and it goes to every runner and the sink. KEY is a .pub file or an authorized-key line (quote it). Runners not reached get it on the laptop's next connection; run revoke again to retry them now. To replace this laptop's own key, use rotate-client-key.", stderr)
 	configPath := configFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
 	if !ok {
@@ -495,7 +508,7 @@ func printReached(stdout, stderr io.Writer, cmd string, rep owner.PushReport) bo
 }
 
 func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("rotate-client-key", "when this laptop's client key may have been copied, or the laptop finds it revoked: it makes a new key, has the owner key approve it, switches to it, then has the owner key revoke the old key and sends the revocation to every runner (two Touch ID prompts, three if the day key is renewed too). The new key works at once on every runner.", stderr)
+	fs := newFlagSet("rotate-client-key", "when this laptop's client key may have been copied, or the laptop finds it revoked: it makes a new key, has the owner key approve it, switches to it, then has the owner key revoke the old key and sends the revocation to every runner (two signatures, three if the day key is renewed too). The new key works at once on every runner.", stderr)
 	configPath := configFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
@@ -518,7 +531,7 @@ func runRotateClientKey(args []string, stdout, stderr io.Writer) int {
 }
 
 func runRemove(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("remove", "NAME", "to stop trusting and using a runner or a sink: it is dropped from client.json. Nothing changes on a runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too. The sink is sent the runners left, which may ask for Touch ID to renew the day key. Removing the runners' sink first has the owner key sign a record saying there is no sink (one Touch ID prompt), which goes to every runner, so they stop keeping telemetry.", stderr)
+	fs := newFlagSetWithArgs("remove", "NAME", "to stop trusting and using a runner or a sink: it is dropped from client.json. Nothing changes on a runner, which keeps admitting this laptop's key; to retire the machine, uninstall allmyram there too. The sink is sent the runners left, which may need the owner key's approval to renew the day key. Removing the runners' sink first has the owner key sign a record saying there is no sink (the owner key may ask you to approve), which goes to every runner, so they stop keeping telemetry.", stderr)
 	configPath := configFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 1)
 	if !ok {

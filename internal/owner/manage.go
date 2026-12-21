@@ -43,7 +43,8 @@ func (l *Laptop) activeKeyError() error {
 
 // fullSetError explains a revocation set at trust.MaxRevocations.
 func (l *Laptop) fullSetError() error {
-	return fmt.Errorf("%w: run `%s` with a new owner key and rejoin every runner, which starts a new set", trust.ErrTooManyRevocations, l.command("init", "--new-owner"))
+	socket, _ := l.Dir.AgentSocket()
+	return fmt.Errorf("%w: %s, then rejoin every runner, which starts a new set", trust.ErrTooManyRevocations, l.newOwnerSteps(socket))
 }
 
 // Revoke has the owner key sign a permanent revocation of key (a prompt),
@@ -90,7 +91,7 @@ func (l *Laptop) addRevocation(ctx context.Context, key ssh.PublicKey) error {
 		if err != nil {
 			return err
 		}
-		o, err := connectOwner(l.Dir.ConfigPath, socket, revs.Owner())
+		o, err := l.connectOwner(ctx, socket, revs.Owner())
 		if err != nil {
 			return err
 		}
@@ -130,7 +131,7 @@ func (l *Laptop) SetSink(ctx context.Context, nodeKey key.NodePublic) (PushRepor
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		o, err := connectOwner(l.Dir.ConfigPath, socket, ownerPub)
+		o, err := l.connectOwner(ctx, socket, ownerPub)
 		if err != nil {
 			return nil, err
 		}
@@ -263,7 +264,7 @@ func (l *Laptop) RotateClientKey(ctx context.Context, atTerminal bool) (PushRepo
 	if err := ctx.Err(); err != nil {
 		return PushReport{}, err
 	}
-	o, err := connectOwner(l.Dir.ConfigPath, socket, revs.Owner())
+	o, err := l.connectOwner(ctx, socket, revs.Owner())
 	if err != nil {
 		return PushReport{}, err
 	}

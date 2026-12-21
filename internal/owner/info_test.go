@@ -300,3 +300,42 @@ func TestClockOffsetFailureShown(t *testing.T) {
 		t.Errorf("LaptopClock %+v, LaptopClockFailedAt %v; want a failed check at %v", info.LaptopClock, info.LaptopClockFailedAt, now)
 	}
 }
+
+func TestInfoMarksHoardsAgent(t *testing.T) {
+	l, _ := newLaptop(t, 10*time.Hour)
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.OwnerAgentIsHoard {
+		t.Error("OwnerAgentIsHoard for an agent that is not Hoard's")
+	}
+	socket, err := l.Dir.AgentSocket()
+	must(t, err)
+	l.HoardSocket = socket
+	info, err = l.Info(ctx)
+	must(t, err)
+	if !info.OwnerAgentIsHoard || !info.OwnerInAgent {
+		t.Errorf("OwnerAgentIsHoard = %v, OwnerInAgent = %v, want both", info.OwnerAgentIsHoard, info.OwnerInAgent)
+	}
+}
+
+func TestInfoStartsHoard(t *testing.T) {
+	l, hoard := newLaptop(t, 10*time.Hour)
+	start, calls := stoppedHoard(t, hoard)
+	l.HoardSocket, l.StartHoard, l.HoardWait = hoard.Socket, start, 5*time.Second
+	info, err := l.Info(ctx)
+	must(t, err)
+	if calls.Load() != 1 || !info.OwnerInAgent || info.AgentErr != nil {
+		t.Errorf("starts = %d, OwnerInAgent = %v, AgentErr = %v", calls.Load(), info.OwnerInAgent, info.AgentErr)
+	}
+}
+
+func TestInfoHoardWontStart(t *testing.T) {
+	l, hoard := newLaptop(t, 10*time.Hour)
+	_, _ = stoppedHoard(t, hoard)
+	l.HoardSocket, l.StartHoard, l.HoardWait = hoard.Socket, func() error { return nil }, 200*time.Millisecond
+	info, err := l.Info(ctx)
+	must(t, err)
+	if !errors.Is(info.AgentErr, ErrHoardNotRunning) || info.OwnerInAgent {
+		t.Errorf("AgentErr = %v, OwnerInAgent = %v", info.AgentErr, info.OwnerInAgent)
+	}
+}
