@@ -295,21 +295,15 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
    could not use the owner key just now; the Mac may be locked: unlock it
    and try again (Hoard's Settings says why)`, never that the key is lost.
    Record which.
-4. `allmyram renew-day-key`, and wait up to two minutes. Record whether it
-   renewed (it prints the new day key's end), failed (record what it
-   printed and its exit status), or is still waiting, which means Hoard
-   loaded the key and is waiting for the dialog. A command still running at
-   two minutes is pending, not failed, until you see at the Mac which dialog
-   it waits for: another allmyram command holding the day key would also
-   leave it waiting. Record the actual error text for any failure, which may
-   be a later step such as writing the certificate and not the signature. If
-   step 2 listed the key
-   and the command still failed, the handle loaded and only signing was
-   refused, so the owner sees a refused signature, not the `could not use
-   the owner key just now` message: record which of the two messages the
-   command printed.
-5. Unlock the screen at the Mac. Record whether a dialog from Hoard is
-   waiting, and if so what it says; cancel it. If the renewal was still
+4. First make sure no other allmyram command is running (`pgrep -fl allmyram`
+   shows only Hoard's own `serve`), since one holding the day key would leave
+   the renewal waiting before it reaches Hoard. Then `allmyram renew-day-key`,
+   and wait up to two minutes. Record, without interpreting: whether the
+   command had finished at two minutes; its exit status; and its last line of
+   output, exactly. Do not conclude from a command still running that Hoard
+   raised a dialog; step 5 says what to look for.
+5. Unlock the screen at the Mac. Record whether a macOS dialog was on screen
+   and, if so, which app it names and what it says; cancel it. If the renewal was still
    waiting, record what it prints now and its exit status.
 6. Quit Hoard. Lock the screen again, and from the ssh session run
    `allmyram info`, which starts Hoard. Record what it prints.
@@ -337,19 +331,23 @@ ls -d ~/.config/allmyram.check10 /tmp/check10.sock /tmp/check10-key /tmp/check10
 Every line should say `No such file or directory`. If any of the four
 exists, stop: inspect it by hand (`~/.config/allmyram.check10` may be the
 real config of an earlier attempt) and clear it before going on. Also check
-that `~/.config/allmyram` is the config you mean to keep. Then quit Hoard,
-move the config aside and start the throwaway agent:
+that `~/.config/allmyram` is the config you mean to keep. Then quit Hoard
+and run the staging, which stops at the first failing step and prints
+`staged` only when the throwaway agent holds the throwaway key:
 
 ```sh
-mv ~/.config/allmyram ~/.config/allmyram.check10
-PID=$(ssh-agent -a /tmp/check10.sock | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
-echo "agent pid: $PID"; test -n "$PID" && test -S /tmp/check10.sock && echo started
-ssh-keygen -q -t ecdsa -b 256 -N '' -f /tmp/check10-key
-SSH_AUTH_SOCK=/tmp/check10.sock ssh-add /tmp/check10-key
+mv ~/.config/allmyram ~/.config/allmyram.check10 &&
+  PID=$(ssh-agent -a /tmp/check10.sock | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p') &&
+  test -n "$PID" && test -S /tmp/check10.sock &&
+  ssh-keygen -q -t ecdsa -b 256 -N '' -f /tmp/check10-key &&
+  SSH_AUTH_SOCK=/tmp/check10.sock ssh-add /tmp/check10-key &&
+  SSH_AUTH_SOCK=/tmp/check10.sock ssh-add -l &&
+  echo "staged, agent pid $PID"
 ```
 
-Go on only if it printed `started` and a pid; otherwise put the config back
-(step 4's `if`) and stop.
+Do not go on without the `staged` line. If a step failed, look at what
+state it left: put the config back with step 4's `if` and stop the agent if
+one started (`kill "$PID"`, or `pgrep -f check10.sock`), then fix the cause.
 
 1. Open Hoard and its window. Expect the setup screen.
 2. In the same shell, `allmyram init --owner-key "$(ssh-keygen -lf
@@ -396,7 +394,13 @@ Result:
 
 ## 12. A replacement's dialog left unanswered for 5 minutes
 
-First run `allmyram info` and keep what it prints.
+First run `allmyram info` and keep what it prints (it shows the owner key,
+client key, day key and client certificate ends, revocations, runners and
+sinks), and `shasum` of Hoard's `owner-key`:
+
+```sh
+shasum "$HOME/Library/Application Support/Hoard/owner-key"
+```
 
 1. Settings, **Make a New Owner Key…**, confirm with **Make New Key**.
    Leave the first macOS dialog unanswered for over 5 minutes.
@@ -406,9 +410,11 @@ First run `allmyram info` and keep what it prints.
    is expected to take it down).
 3. Choose **Try Again**. Expect a new dialog; cancel it. Expect the sheet
    to show the failure again with **Cancel**. Choose **Cancel**. Expect the
-   sheet to close, `ls` of the Hoard directory with no `owner-key.new`, and
-   `allmyram info` to show the same owner key, client key, day key end and
-   runners as before step 1 (the time left counts down).
+   sheet to close, `ls` of the Hoard directory with no `owner-key.new`, the
+   same `shasum` of `owner-key`, and `allmyram info` to show `agent: offers
+   the owner key` and the same owner key, client key, day key and client
+   certificate end times, revocations, runners and sinks as before step 1
+   (only the time left counts down). Compare them line by line.
 
 Result:
 
@@ -495,13 +501,14 @@ after the last renewal. Quit Hoard.
    run ID:
 
    ```sh
-   (allmyram status --runner NAME RUN_ID </dev/null >/tmp/status1.txt 2>&1 &)
-   (allmyram status --runner NAME RUN_ID </dev/null >/tmp/status2.txt 2>&1 &)
+   (allmyram status --runner NAME RUN_ID </dev/null >/tmp/status1.json 2>/tmp/status1.err; echo "exit $?" >>/tmp/status1.err) &
+   (allmyram status --runner NAME RUN_ID </dev/null >/tmp/status2.json 2>/tmp/status2.err; echo "exit $?" >>/tmp/status2.err) &
    ```
 
 2. Expect Hoard to start and one macOS dialog, renewing the day key. The
    second command waits for the first's renewal, and asks for none of its
-   own: expect no second dialog after you answer. Expect both files to
+   own: expect no second dialog after you answer. Record each command's
+   `.err` file, which ends with its exit status. Expect both `.json` files to
    hold the run's state as JSON, and `allmyram info` to show a day key
    with about 24 hours left.
 
@@ -509,16 +516,24 @@ Result:
 
 ## 17. Set Up with an `owner-key` that won't load
 
-On a Mac with no `client.json`: quit Hoard, then move the config and Hoard's
-directory aside under names nothing uses, and stage a key file that decodes
-but whose handle is not one this Mac's enclave made. Do not go past a
-failing command: the staging must start only when both moves worked.
+On a Mac with no `client.json`: quit Hoard, then move whatever config and
+Hoard directory exist aside under names nothing uses, and stage a key file
+that decodes but whose handle is not one this Mac's enclave made. Each move
+happens only if its source exists, and the staging stops at the first
+failing step.
 
 ```sh
 H="$HOME/Library/Application Support/Hoard"
-ls -d ~/.config/allmyram.before17 "$H.before17" 2>&1   # both must say: No such file or directory
-mv ~/.config/allmyram ~/.config/allmyram.before17 &&
-  mv "$H" "$H.before17" &&
+C="$HOME/.config/allmyram"
+ls -d "$C.before17" "$H.before17" 2>&1   # both must say: No such file or directory
+[ -e "$C" ] && echo "config existed" ; [ -e "$H" ] && echo "hoard dir existed"
+```
+
+Write down which of the two printed; they decide step 4's restore. Then:
+
+```sh
+{ [ ! -e "$C" ] || mv "$C" "$C.before17"; } &&
+  { [ ! -e "$H" ] || mv "$H" "$H.before17"; } &&
   test ! -e "$H" &&
   mkdir -m 700 "$H" &&
   printf '{"prompts":true,"handle":"%s"}' "$(head -c 64 /dev/urandom | base64)" > "$H/owner-key" &&
@@ -527,10 +542,10 @@ mv ~/.config/allmyram ~/.config/allmyram.before17 &&
   echo staged
 ```
 
-Go on only if it printed `staged`. If any command failed, your real
-directories may still be in place: look at them and fix the cause before
-trying again, because a failed `mv` of `$H` would let the write replace the
-real `owner-key`.
+Go on only if it printed `staged`. If a step failed, your real directories
+may still be in place: look at them and fix the cause before trying again,
+because a failed `mv` of `$H` would let the write replace the real
+`owner-key`.
 
 1. Open Hoard. Expect the setup screen.
 2. Choose **Set Up**. Expect it to fail and not to make a key: the screen
@@ -543,10 +558,11 @@ real `owner-key`.
    been written.
 4. The way out is to move `owner-key` aside (`mv` it to another name),
    quit and open Hoard, and choose Set Up again: expect a new key and
-   `This laptop is set up`. Then quit Hoard and put your real ones back,
-   one at a time, checking each with `ls` first: remove the scratch
-   `~/.config/allmyram` and `"$H"` by hand, then `mv` the `.before17` names
-   back.
+   `This laptop is set up`. Then quit Hoard and restore, one directory at a
+   time, checking each with `ls` first. For a directory that existed (you
+   wrote it down), remove the scratch one by hand and `mv` its `.before17`
+   name back. For one that did not exist, there is no `.before17`: remove
+   the scratch directory this check made, and leave nothing in its place.
 
 Result:
 

@@ -63,7 +63,7 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   shows the Owner Key section as `Hoard can't use the owner key just now`,
   with the reason, and offers no new key while it does. If it stays so
   with the Mac unlocked, the file may have been restored from another Mac,
-  where it never works, and the key is lost: move `owner-key` out of
+  where it never works, and the key is lost: move `owner-key` (and `owner-key.new`, if it is there) out of
   `~/Library/Application Support/Hoard/`, keeping a copy, and Settings
   shows the key as lost with **Make a New Owner Key…**.
 - `Hoard did not answer at ...` means Hoard is running but stuck. Quit
