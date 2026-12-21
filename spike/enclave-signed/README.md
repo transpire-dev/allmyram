@@ -7,10 +7,10 @@ sensor in reach.
 ## What was run
 
 ```sh
-swiftc -O -o enclave-signed spike/enclave-signed/main.swift
+swiftc -O -o enclave-signed spike/enclave-signed/main.swift &&
 codesign --force --options runtime --timestamp=none \
-  --sign "Developer ID Application: Transpire LLC (NKU75CHVY2)" enclave-signed
-./enclave-signed silent
+  --sign "Developer ID Application: Transpire LLC (NKU75CHVY2)" enclave-signed &&
+./enclave-signed silent &&
 ./enclave-signed
 ```
 
@@ -41,6 +41,12 @@ identifier, and no entitlements. It was not notarized.
 - The reason was set on the `LAContext` the key was reloaded with
   (`init(dataRepresentation:authenticationContext:)`), not on the one it
   was made with.
+
+The run above was of an earlier `main.swift` that checked the signature
+against the reloaded key's public half and printed `valid true`. It now
+checks against the key as made and exits 1 otherwise; the silent mode was
+run again that way and printed `ok 64 handle 284`. The prompted mode was
+not run again.
 
 ## Not checked
 

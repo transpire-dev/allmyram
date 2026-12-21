@@ -35,8 +35,12 @@ do {
     let key = try SecureEnclave.P256.Signing.PrivateKey(
         dataRepresentation: made.dataRepresentation, authenticationContext: context)
     let signature = try key.signature(for: Data("x".utf8))
-    let valid = key.publicKey.isValidSignature(signature, for: Data("x".utf8))
-    print("ok", signature.rawRepresentation.count, "handle", made.dataRepresentation.count, "valid", valid)
+    // Checked against the key as made: the reloaded handle must be the same key.
+    guard made.publicKey.isValidSignature(signature, for: Data("x".utf8)) else {
+        print("failed: the reloaded key's signature does not verify under the key as made")
+        exit(1)
+    }
+    print("ok", signature.rawRepresentation.count, "handle", made.dataRepresentation.count)
 } catch {
     print("failed:", error)
     exit(1)
