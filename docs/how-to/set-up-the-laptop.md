@@ -477,6 +477,16 @@ used then.
     It saves the socket in `client.json`, so later commands don't need
     `--agent-socket`. Check the result with `allmyram info`, as above.
 
+    Pass `--agent-socket` for Hoard's sake too: Hoard's Renew Day Key runs
+    with the `SSH_AUTH_SOCK` macOS gives Hoard, which is not your shell's,
+    so without a saved socket it may ask an agent that lacks the key. Hoard
+    then says the setup names no agent, and you renew with `allmyram
+    renew-day-key` in a terminal whose `SSH_AUTH_SOCK` is that agent. No
+    command saves the socket on a laptop already set up, short of `init
+    --new-owner`; set `owner_agent_socket` in `client.json` instead, as
+    [Look after keys and
+    machines](look-after-keys-and-machines.md#the-owner-key-is-lost) says.
+
 ### A laptop already set up with another agent
 
 It keeps working untouched. Hoard's Settings has an Owner Key section that

@@ -223,8 +223,10 @@ number means anything else.
   or has ended; and once it has ended the Runs tab says so, once, with the
   same button, in place of the two notices that told you to run a command
   at a terminal. It runs `allmyram renew-day-key`, whichever agent holds
-  the owner key, and says why when it fails. Hoard renews nothing by
-  itself. `allmyram serve` marks a sink query stopped by a day key that has ended,
+  the owner key, and says why when it fails; on a laptop set up without
+  `--agent-socket` it says the agent macOS gave Hoard may not be the one
+  that holds the key. A day key that is missing or can't be used is said
+  the same way, with the same button. Hoard renews nothing by itself. `allmyram serve` marks a sink query stopped by a day key that has ended,
   is missing or can't be used with `day_key_problem` in the sink's status
   (see [hoard --json](docs/reference/hoard-json.md)); the CLI's words are
   unchanged. `allmyram renew-day-key` exits 0 whenever the renewal worked,

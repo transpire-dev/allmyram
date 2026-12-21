@@ -581,14 +581,15 @@ and Hoard has nothing to lose. Wait until the day key has ended (`allmyram
 info` shows it ended), or run this a day after the last renewal, with Hoard
 running throughout.
 
-4. Open Hoard's Runs tab. Expect one notice above the runs, `Not live: the
-   day key has ended`, saying when it ended, with **Renew Day Key** beside
-   it, and no line starting `Without the sink's figures`. Nothing in the
-   window or the menu may mention a terminal, `allmyram renew-day-key` or a
-   backtick: before this change the Runs tab showed `Not live: lost the
-   sink` with ``the day key has expired; run an allmyram command at a
-   terminal to renew it (or run `allmyram renew-day-key`)``, and a second
-   notice `Without the sink's figures:` with the same words.
+4. Open Hoard's Runs tab. Expect one notice above the runs, `Not live:
+   the day key has ended`, saying when it ended, with **Renew Day Key**
+   beside it, and no line `Without the sink's figures: the day key has
+   ended`. A `Without the sink's figures` line with another reason can be
+   left from a run list read before the day key ended; record it if so.
+   Nothing in the window or the menu may mention a terminal, `allmyram
+   renew-day-key` or a backtick, and in particular not the CLI's ``the day
+   key has expired; run an allmyram command at a terminal to renew it (or
+   run `allmyram renew-day-key`)``.
 5. Hoard tab. Expect `Not live: the day key has ended` at the head, the day
    key's row ended with **Renew Day Key**, and the sink's row `could not be
    asked`. Open the menu: expect the same head line with when it ended, and
