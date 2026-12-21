@@ -139,6 +139,38 @@ import Testing
         #expect(try client.ask(signRequest(key, Data("x".utf8))) == Data([5]))
     }
 
+    /// A client that hangs up while its signature waits on the owner
+    /// cancels it, which takes macOS's dialog down.
+    @Test func aClientThatHangsUpCancelsItsSignature() throws {
+        let place = try AgentPlace()
+        let key = BlockingKey()
+        defer { key.release() }
+        let agent = place.agent([key])
+        #expect(try agent.start())
+        defer { agent.stop() }
+
+        let client = try AgentClient(place.socket, timeout: 1)
+        client.write(framed(signRequest(key, Data("x".utf8))))
+        try #require(key.waitUntilAsked())
+        shutdown(client.fd, SHUT_RDWR)  // as a client killed mid-wait
+        #expect(key.waitUntilCancelled())
+
+        // The agent still answers others.
+        let run = try place.run("/usr/bin/ssh-add", ["-l"])
+        #expect(run.status == 0)
+    }
+
+    @Test func aSignatureThatEndsIsNotCancelled() throws {
+        let place = try AgentPlace()
+        let key = SoftwareOwnerKey(prompts: false)
+        let agent = place.agent([key])
+        #expect(try agent.start())
+        defer { agent.stop() }
+        let client = try AgentClient(place.socket)
+        let reply = try #require(try client.ask(signRequest(key, Data("x".utf8))))
+        #expect(reply.first == 14)
+    }
+
     @Test func stopEndsAWaitingSignature() throws {
         let place = try AgentPlace()
         let key = BlockingKey()
@@ -561,7 +593,7 @@ private struct RefusingKey: OwnerKeySigner {
     let inner = SoftwareOwnerKey(prompts: true)
     var publicKeyX963: Data { inner.publicKeyX963 }
     var prompts: Bool { true }
-    func signature(for data: Data, reason: String) throws -> Data { throw Refused() }
+    func signature(for data: Data, reason: String, cancel: SignatureCancel) throws -> Data { throw Refused() }
 }
 
 /// A key whose prompt waits until the test releases it.
@@ -573,7 +605,14 @@ private final class BlockingKey: OwnerKeySigner {
     var publicKeyX963: Data { inner.publicKeyX963 }
     var prompts: Bool { true }
 
-    func signature(for data: Data, reason: String) throws -> Data {
+    private let cancelled = DispatchSemaphore(value: 0)
+
+    func signature(for data: Data, reason: String, cancel: SignatureCancel) throws -> Data {
+        // A cancelled prompt ends as one the owner cancelled.
+        cancel.onCancel { [answered, cancelled] in
+            cancelled.signal()
+            answered.signal()
+        }
         asked.signal()
         answered.wait()
         throw Refused()
@@ -581,5 +620,7 @@ private final class BlockingKey: OwnerKeySigner {
 
     /// False if the agent never called the signer.
     func waitUntilAsked() -> Bool { asked.wait(timeout: .now() + 10) == .success }
+    /// False if the agent never cancelled the signature.
+    func waitUntilCancelled() -> Bool { cancelled.wait(timeout: .now() + 5) == .success }
     func release() { answered.signal() }
 }

@@ -77,6 +77,15 @@ import Testing
         #expect(state.ownerAgentSocket == host.socket.path)
     }
 
+    @Test func timeoutsReadAsTheOwnerWouldSayThem() {
+        #expect(LinkCommand.words(.seconds(300)) == "5 minutes")
+        #expect(LinkCommand.words(.seconds(60)) == "1 minute")
+        #expect(LinkCommand.words(.seconds(90)) == "90 seconds")
+        #expect(LinkCommand.words(.seconds(10)) == "10 seconds")
+        #expect(LinkCommand.words(.seconds(1)) == "1 second")
+        #expect(LinkCommand.words(.milliseconds(500)) == "0.5 seconds")
+    }
+
     @Test func aCommandOverItsTimeoutIsKilledAndSaysSo() async throws {
         let place = try SetupPlace()
         // An agent that takes connections and never answers: init waits on it.
@@ -97,7 +106,7 @@ import Testing
                 newOwner: false, timeout: .milliseconds(500), environment: place.environment)
             Issue.record("init finished")
         } catch let error as CLILinkError {
-            #expect(error.description.contains("did not finish within"), "\(error)")
+            #expect(error.description == "allmyram init did not finish within 0.5 seconds", "\(error)")
         }
     }
 }

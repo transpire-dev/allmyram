@@ -330,14 +330,16 @@ public final class OwnerKeyAgent: Sendable {
         while let header = Self.read(connection, count: 4) {
             let length = header.reduce(0) { $0 << 8 | Int($1) }
             guard length <= Self.maxMessage, let body = Self.read(connection, count: length) else { return }
-            let reply = answer(body)
+            let reply = answer(body, from: connection)
             var framed = SSHWire.string(reply)
             let written = framed.withUnsafeMutableBytes { Self.writeAll(connection, $0) }
             guard written else { return }
         }
     }
 
-    func answer(_ request: Data) -> Data {
+    /// The reply to `request`, which came on `connection`; nil for none,
+    /// as in a test.
+    func answer(_ request: Data, from connection: Int32? = nil) -> Data {
         switch request.first {
         case MessageType.requestIdentities:
             guard let held = heldKeys() else { return Data([MessageType.failure]) }
@@ -350,7 +352,7 @@ public final class OwnerKeyAgent: Sendable {
             }
             return reply
         case MessageType.signRequest:
-            return sign(request.dropFirst()) ?? Data([MessageType.failure])
+            return sign(request.dropFirst(), from: connection) ?? Data([MessageType.failure])
         default:
             return Data([MessageType.failure])
         }
@@ -367,15 +369,58 @@ public final class OwnerKeyAgent: Sendable {
     /// The sign response, or nil for a malformed request, keys that can't
     /// be used, a key the agent doesn't hold, or a signature the signer
     /// refused (a cancelled prompt).
-    private func sign(_ body: Data) -> Data? {
+    private func sign(_ body: Data, from connection: Int32?) -> Data? {
         var reader = WireReader(body)
         guard let blob = reader.string(), let data = reader.string(), reader.uint32() != nil, reader.isAtEnd
         else { return nil }
         // The flags only choose RSA hashes, which a P-256 key has no use for.
         guard let key = heldKeys()?.first(where: { SSHWire.publicKeyBlob($0.publicKeyX963) == blob }) else { return nil }
         let reason = SigningRequest.reason(for: data, timeZone: .current)
-        guard let rawRS = try? key.signature(for: data, reason: reason) else { return nil }
+        let cancel = SignatureCancel()
+        let stopWatching = connection.map { Self.cancelOnHangUp($0, cancel) }
+        defer { stopWatching?() }
+        guard let rawRS = try? key.signature(for: data, reason: reason, cancel: cancel) else { return nil }
         return Data([MessageType.signResponse]) + SSHWire.string(SSHWire.signatureBlob(rawRS: rawRS))
+    }
+
+    /// Watches `connection` while a signature waits on the owner, and
+    /// cancels it if the client hangs up (Ctrl-C, a kill) or `stop()` shuts
+    /// the connection down: macOS's dialog must not stay up to sign for
+    /// nobody. Returns the function that ends the watch, which waits for the
+    /// watching thread, so it never looks at the descriptor once it is closed.
+    private static func cancelOnHangUp(_ connection: Int32, _ cancel: SignatureCancel) -> () -> Void {
+        let done = Mutex(false)
+        let ended = DispatchSemaphore(value: 0)
+        let thread = Thread {
+            defer { ended.signal() }
+            var fds = [pollfd(fd: connection, events: Int16(POLLIN), revents: 0)]
+            while !done.withLock({ $0 }) {
+                fds[0].revents = 0
+                guard poll(&fds, 1, 50) > 0 else { continue }
+                if fds[0].revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0 {
+                    cancel.cancel()
+                    return
+                }
+                var byte: UInt8 = 0
+                let peeked = recv(connection, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+                if peeked == 0 {
+                    cancel.cancel()  // the client closed its end
+                    return
+                }
+                // Another request waits behind this one: the client is there.
+                if peeked > 0 { return }
+                if errno != EAGAIN && errno != EINTR {
+                    cancel.cancel()
+                    return
+                }
+            }
+        }
+        thread.name = "Hoard agent hang-up watch"
+        thread.start()
+        return {
+            done.withLock { $0 = true }
+            ended.wait()
+        }
     }
 
     /// Exactly `count` bytes, or nil if the connection ends first.

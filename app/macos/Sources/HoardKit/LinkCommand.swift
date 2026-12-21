@@ -60,7 +60,7 @@ enum LinkCommand {
         }
         stopper.cancel()
         if await stopper.value {
-            throw CLILinkError("allmyram \(command) did not finish within \(timeout)")
+            throw CLILinkError("allmyram \(command) did not finish within \(words(timeout))")
         }
 
         let state = try? HoardJSON.decode(State.self, from: stdout)
@@ -76,6 +76,17 @@ enum LinkCommand {
             throw CLILinkError("allmyram \(command) wrote what Hoard cannot read: \(String(decoding: stdout.prefix(200), as: UTF8.self))")
         }
         throw CLILinkError("allmyram \(command) exited with status \(status)")
+    }
+
+    /// A timeout as the owner reads it: "5 minutes", "10 seconds", "0.5 seconds".
+    static func words(_ duration: Duration) -> String {
+        let (whole, attoseconds) = duration.components
+        if attoseconds == 0, whole >= 60, whole % 60 == 0 {
+            return whole == 60 ? "1 minute" : "\(whole / 60) minutes"
+        }
+        let seconds = Double(whole) + Double(attoseconds) / 1e18
+        let number = seconds == seconds.rounded() ? String(Int64(seconds)) : String(seconds)
+        return number == "1" ? "1 second" : "\(number) seconds"
     }
 
     /// Everything a pipe gives until it ends, read on a dispatch thread so

@@ -5,6 +5,7 @@ import CryptoKit
 import Foundation
 import LocalAuthentication
 import Security
+import Synchronization
 
 /// Build-time choices about the owner key.
 public enum OwnerKeyBuild {
@@ -19,8 +20,50 @@ public protocol OwnerKeySigner: Sendable {
     var publicKeyX963: Data { get }
     /// Whether each signature needs the owner's approval.
     var prompts: Bool { get }
-    /// The ECDSA signature as raw `r || s`, 64 bytes.
-    func signature(for data: Data, reason: String) throws -> Data
+    /// The ECDSA signature as raw `r || s`, 64 bytes. `cancel` calls off a
+    /// signature still waiting on the owner.
+    func signature(for data: Data, reason: String, cancel: SignatureCancel) throws -> Data
+}
+
+extension OwnerKeySigner {
+    public func signature(for data: Data, reason: String) throws -> Data {
+        try signature(for: data, reason: reason, cancel: SignatureCancel())
+    }
+}
+
+/// Calls off a signature that waits on the owner. The agent cancels one
+/// whose client has hung up, so macOS's dialog doesn't stay up to sign for
+/// nobody.
+public final class SignatureCancel: Sendable {
+    private struct State {
+        var cancelled = false
+        var action: (@Sendable () -> Void)?
+    }
+
+    private let state = Mutex(State())
+
+    public init() {}
+
+    /// Runs `action` when cancelled, or now if already cancelled.
+    public func onCancel(_ action: @escaping @Sendable () -> Void) {
+        let already = state.withLock { s in
+            if !s.cancelled { s.action = action }
+            return s.cancelled
+        }
+        if already { action() }
+    }
+
+    public func cancel() {
+        let action = state.withLock { s -> (@Sendable () -> Void)? in
+            guard !s.cancelled else { return nil }
+            s.cancelled = true
+            defer { s.action = nil }
+            return s.action
+        }
+        action?()
+    }
+
+    public var isCancelled: Bool { state.withLock { $0.cancelled } }
 }
 
 /// A CryptoKit P-256 key in memory, for tests.
@@ -39,7 +82,7 @@ public struct SoftwareOwnerKey: OwnerKeySigner {
 
     public var publicKeyX963: Data { key.publicKey.x963Representation }
 
-    public func signature(for data: Data, reason: String) throws -> Data {
+    public func signature(for data: Data, reason: String, cancel: SignatureCancel) throws -> Data {
         try key.signature(for: data).rawRepresentation
     }
 }
@@ -60,11 +103,15 @@ public struct EnclaveOwnerKey: OwnerKeySigner {
 
     /// A prompting key is loaded afresh for each signature with a context
     /// that carries `reason`, so macOS asks the owner each time and says why.
-    public func signature(for data: Data, reason: String) throws -> Data {
+    /// Cancelling invalidates the context, which takes macOS's dialog down.
+    public func signature(for data: Data, reason: String, cancel: SignatureCancel) throws -> Data {
         var context: LAContext?
         if prompts {
             let c = LAContext()
             c.localizedReason = reason
+            // LAContext may be invalidated from any thread.
+            nonisolated(unsafe) let invalidated = c
+            cancel.onCancel { invalidated.invalidate() }
             context = c
         }
         let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle, authenticationContext: context)
