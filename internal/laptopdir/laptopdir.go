@@ -141,6 +141,12 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
 }
 
+// HoardAgentSocket is where the Hoard app's ssh-agent listens for the user
+// whose home directory is home.
+func HoardAgentSocket(home string) string {
+	return home + "/Library/Application Support/Hoard/agent.sock"
+}
+
 // Command is the command line to tell the user to run on the laptop: allmyram
 // with subcommand sub and operands args, each quoted for the shell. It carries
 // --config PATH, placed after sub because flags must come before operands,

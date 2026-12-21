@@ -6,12 +6,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -42,16 +44,14 @@ func openLaptop(configPath string) (*owner.Laptop, error) {
 }
 
 func runInit(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("init", "once on the laptop, to set it up from the owner key held in an ssh-agent (such as a Secretive key), named by its SHA256 fingerprint. It makes the client key and the tailcat key, has the owner key approve the client key and make the first day key (two Touch ID prompts), and writes client.json last. To replace the owner key, after losing it, add --new-owner: every runner is dropped and must rejoin.", stderr)
+	fs := newFlagSet("init", "once on the laptop, to set it up from the owner key. Without --owner-key the key is the one Hoard holds (on a Mac, with Hoard running); with it, the key is in an ssh-agent (such as a Secretive key), named by its SHA256 fingerprint. It makes the client key and the tailcat key, has the owner key approve the client key and make the first day key (two Touch ID prompts), and writes client.json last. To replace the owner key, after losing it, add --new-owner: every runner is dropped and must rejoin.", stderr)
 	configPath := configFlag(fs)
-	ownerKey := fs.String("owner-key", "", "the owner key's fingerprint, SHA256:... (ssh-add -l lists them)")
-	agentSocket := fs.String("agent-socket", "", "the ssh-agent socket holding the owner key, saved in client.json (default $SSH_AUTH_SOCK, read on each use)")
+	ownerKey := fs.String("owner-key", "", "the owner key's fingerprint, SHA256:... (ssh-add -l lists them); without it, Hoard's key")
+	agentSocket := fs.String("agent-socket", "", "the ssh-agent socket holding the owner key, saved in client.json (default $SSH_AUTH_SOCK, read on each use); needs --owner-key")
 	newOwner := fs.Bool("new-owner", false, "replace this laptop's owner key, dropping its runners and revocations")
+	asJSON := fs.Bool("json", false, "print the result as one JSON object")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
-	}
-	if !requireFlags(fs, stderr, requiredFlag{"owner-key", *ownerKey}) {
-		return 2
 	}
 	path := *configPath
 	if path == "" {
@@ -61,12 +61,35 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	res, err := owner.Init(context.Background(), owner.InitOptions{
+	opts := owner.InitOptions{
 		ConfigPath: path, AgentSocket: *agentSocket, OwnerFingerprint: *ownerKey, NewOwner: *newOwner,
-	})
+	}
+	// Hoard is a Mac app; elsewhere the owner key is always named.
+	if runtime.GOOS == "darwin" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			fmt.Fprintf(stderr, "allmyram init: %v\n", err)
+			return 1
+		}
+		opts.HoardSocket = laptopdir.HoardAgentSocket(home)
+	}
+	res, err := owner.Init(context.Background(), opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram init: %v\n", err)
 		return 1
+	}
+	if *asJSON {
+		out := struct {
+			OwnerFingerprint     string   `json:"owner_fingerprint"`
+			ClientKeyFingerprint string   `json:"client_key_fingerprint"`
+			DroppedRunners       []string `json:"dropped_runners"`
+			DroppedSinks         []string `json:"dropped_sinks"`
+		}{res.OwnerFingerprint, res.ClientKeyFingerprint, nonNil(res.DroppedRunners), nonNil(res.DroppedSinks)}
+		if err := json.NewEncoder(stdout).Encode(out); err != nil {
+			fmt.Fprintf(stderr, "allmyram init: %v\n", err)
+			return 1
+		}
+		return 0
 	}
 	fmt.Fprintf(stdout, "owner key:  %s\nclient key: %s\n", res.OwnerFingerprint, res.ClientKeyFingerprint)
 	if len(res.DroppedRunners) > 0 {
@@ -76,6 +99,14 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "dropped sinks trusted under the old setup; rejoin each with `%s` and "+sinkInstallCommand("NAME")+": %s\n", laptopdir.Command(path, "invite", "--sink"), strings.Join(res.DroppedSinks, ", "))
 	}
 	return 0
+}
+
+// nonNil is s, or an empty slice for nil, so that JSON shows [] and not null.
+func nonNil(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
 }
 
 func runInvite(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

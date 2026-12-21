@@ -5,11 +5,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +42,7 @@ func TestOwnerCommandsHelp(t *testing.T) {
 		args  []string
 		flags []string
 	}{
-		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-config"}},
+		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-json", "-config"}},
 		{[]string{"invite", "-h"}, []string{"-sink", "-config"}},
 		{[]string{"revoke", "-h"}, []string{"-config"}},
 		{[]string{"rotate-client-key", "-h"}, []string{"-config"}},
@@ -64,7 +66,6 @@ func TestOwnerCommandsHelp(t *testing.T) {
 
 func TestOwnerCommandsUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
-		{"init"},
 		{"revoke"},
 		{"revoke", "a", "b"},
 		{"renew"},
@@ -798,5 +799,64 @@ func TestHintsOfTheDefaultConfigNameNoConfig(t *testing.T) {
 				t.Errorf("%v: code=%d stderr=%q, want the warning to say to run `allmyram sync-sink`, with no --config", args, code, errs)
 			}
 		})
+	}
+}
+
+// scratchHome points HOME at a short scratch directory, where Hoard's socket
+// path still fits a unix socket's length limit, so that init never looks at
+// the real Hoard.
+func scratchHome(t *testing.T) string {
+	t.Helper()
+	home, err := os.MkdirTemp("/tmp", "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	return home
+}
+
+func TestInitCommandWithoutKeyNeedsHoard(t *testing.T) {
+	scratchHome(t)
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, _, errs := runCmd(t, "init", "--config", configPath)
+	if code != 1 || !strings.Contains(errs, "Hoard") && !strings.Contains(errs, "--owner-key") {
+		t.Errorf("init without a key: code=%d stderr=%q, want 1 pointing at Hoard or --owner-key", code, errs)
+	}
+}
+
+func TestInitCommandUsesHoardKeyAndPrintsJSON(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Hoard is a Mac app")
+	}
+	home := scratchHome(t)
+	hoard := trusttest.StartAgent(t)
+	ownerPub := hoard.AddP256Owner(t)
+	socket := laptopdir.HoardAgentSocket(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hoard.Socket, socket); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, out, errs := runCmd(t, "init", "--json", "--config", configPath)
+	if code != 0 {
+		t.Fatalf("init: code=%d stderr=%q", code, errs)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("init --json printed %q: %v", out, err)
+	}
+	if got["owner_fingerprint"] != ssh.FingerprintSHA256(ownerPub) || got["client_key_fingerprint"] == "" {
+		t.Errorf("init --json = %v", got)
+	}
+	for _, k := range []string{"dropped_runners", "dropped_sinks"} {
+		if list, ok := got[k].([]any); !ok || len(list) != 0 {
+			t.Errorf("%s = %#v, want []", k, got[k])
+		}
+	}
+	if !strings.Contains(out, `"dropped_runners":[]`) {
+		t.Errorf("output %q should show an empty array, not null", out)
 	}
 }

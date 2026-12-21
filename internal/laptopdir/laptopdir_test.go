@@ -840,3 +840,9 @@ func TestLockDayKeyTakesTheLockWhenReleased(t *testing.T) {
 		t.Fatal("LockDayKey did not take the lock within 2s of its release")
 	}
 }
+
+func TestHoardAgentSocket(t *testing.T) {
+	if got, want := HoardAgentSocket("/Users/gavin"), "/Users/gavin/Library/Application Support/Hoard/agent.sock"; got != want {
+		t.Errorf("HoardAgentSocket = %q, want %q", got, want)
+	}
+}

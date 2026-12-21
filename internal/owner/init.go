@@ -4,6 +4,7 @@
 package owner
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -33,8 +34,12 @@ type InitOptions struct {
 	// AgentSocket is the ssh-agent that holds the owner key. Empty means
 	// $SSH_AUTH_SOCK.
 	AgentSocket string
-	// OwnerFingerprint picks the owner key in the agent (SHA256:...).
+	// OwnerFingerprint picks the owner key in the agent (SHA256:...). Empty
+	// means the one key Hoard's agent offers.
 	OwnerFingerprint string
+	// HoardSocket is where Hoard's ssh-agent listens. Empty means there is
+	// none to use (not a Mac, or a test).
+	HoardSocket string
 	// NewOwner replaces an existing owner: the runners and revocations of the
 	// old owner are dropped and the client key is replaced.
 	NewOwner bool
@@ -56,16 +61,37 @@ type InitResult struct {
 // first day key, and both are made before any file is changed, so a refused
 // prompt leaves the laptop as it was. client.json is written last.
 func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
-	socket := opts.AgentSocket // stored as given; the fallback is not
-	if socket == "" {
-		socket = os.Getenv("SSH_AUTH_SOCK")
-	}
-	if socket == "" {
-		return InitResult{}, errors.New("no ssh-agent for the owner key: pass its socket or set SSH_AUTH_SOCK")
-	}
-	ownerPub, err := findAgentKey(ctx, socket, opts.OwnerFingerprint)
-	if err != nil {
-		return InitResult{}, err
+	// storedSocket is what client.json records as owner_agent_socket: the
+	// socket as given, not the $SSH_AUTH_SOCK fallback.
+	socket, storedSocket := opts.AgentSocket, opts.AgentSocket
+	var ownerPub ssh.PublicKey
+	var err error
+	if opts.OwnerFingerprint == "" {
+		// No key is named, so the key is Hoard's. A named agent holds
+		// other keys, so it needs the key named too.
+		if opts.AgentSocket != "" {
+			return InitResult{}, errors.New("--agent-socket needs --owner-key to say which key in that agent is the owner key")
+		}
+		if opts.HoardSocket == "" {
+			return InitResult{}, errors.New("no owner key named: pass --owner-key")
+		}
+		listing, cancel := context.WithTimeout(ctx, hoardListTimeout)
+		ownerPub, err = HoardKey(listing, opts.HoardSocket)
+		cancel()
+		if err != nil {
+			return InitResult{}, err
+		}
+		socket, storedSocket = opts.HoardSocket, opts.HoardSocket
+	} else {
+		if socket == "" {
+			socket = os.Getenv("SSH_AUTH_SOCK")
+		}
+		if socket == "" {
+			return InitResult{}, errors.New("no ssh-agent for the owner key: pass its socket or set SSH_AUTH_SOCK")
+		}
+		if ownerPub, err = findAgentKey(ctx, socket, opts.OwnerFingerprint); err != nil {
+			return InitResult{}, err
+		}
 	}
 	if err := trust.CheckOwnerKeyType(ownerPub); err != nil {
 		return InitResult{}, err
@@ -88,15 +114,29 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	defer unlock()
 
-	ownerPubPath := dir.File(laptopdir.OwnerPubFile)
-	if _, err := os.Stat(ownerPubPath); err == nil && !opts.NewOwner {
-		return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", ownerPubPath)
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return InitResult{}, err
-	}
 	old, err := dir.ReadConfig()
+	configExists := err == nil
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return InitResult{}, err
+	}
+	ownerPubPath := dir.File(laptopdir.OwnerPubFile)
+	heldPub, err := os.ReadFile(ownerPubPath)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return InitResult{}, err
+	}
+	hasOwnerPub := err == nil
+	// An owner.pub without a client.json is a first setup that stopped
+	// before the end; it may be finished.
+	if hasOwnerPub && configExists && !opts.NewOwner {
+		return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", ownerPubPath)
+	}
+	// Replacing the owner with the key it already has would only drop the
+	// runners. When the key was not named, that is likely a slip; naming the
+	// key, as a stopped replacement needs, goes ahead.
+	if opts.NewOwner && opts.OwnerFingerprint == "" && hasOwnerPub {
+		if held, _, _, _, err := ssh.ParseAuthorizedKey(heldPub); err == nil && bytes.Equal(held.Marshal(), ownerPub.Marshal()) {
+			return InitResult{}, fmt.Errorf("%s is already this laptop's owner key; --new-owner would only drop its runners. To replace the owner key with Hoard's new one, finish the replacement in Hoard's Settings first, or name the key with --owner-key to go ahead", ssh.FingerprintSHA256(ownerPub))
+		}
 	}
 
 	tailcatPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.TailcatKey, laptopdir.TailcatKeyFile)
@@ -175,7 +215,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		// which has nothing to do with the owner.
 		*c = laptopdir.Config{
 			Runners:          map[string]laptopdir.RunnerEntry{},
-			OwnerAgentSocket: opts.AgentSocket,
+			OwnerAgentSocket: storedSocket,
 			TailcatKey:       old.TailcatKey,
 			NTPServer:        old.NTPServer,
 		}
@@ -185,6 +225,31 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 	return res, nil
+}
+
+// ErrNoHoardKey is HoardKey's error when Hoard's agent offers no key, or more
+// than one.
+var ErrNoHoardKey = errors.New("no single owner key from Hoard")
+
+// hoardListTimeout bounds the wait for Hoard to list its keys.
+const hoardListTimeout = 5 * time.Second
+
+// HoardKey returns the one key the Hoard agent at socket offers. It wraps
+// ErrNoHoardKey when the agent offers none or two, and the dial error when
+// nobody answers.
+func HoardKey(ctx context.Context, socket string) (ssh.PublicKey, error) {
+	keys, err := trust.AgentKeys(ctx, socket)
+	if err != nil {
+		return nil, fmt.Errorf("Hoard's ssh-agent at %s did not answer (is Hoard running?): %w", socket, err)
+	}
+	switch len(keys) {
+	case 1:
+		return keys[0], nil
+	case 0:
+		return nil, fmt.Errorf("%w: Hoard has none; open Hoard and choose Set Up, or pass --owner-key", ErrNoHoardKey)
+	default:
+		return nil, fmt.Errorf("%w: Hoard is replacing its owner key; finish that in Hoard's Settings first", ErrNoHoardKey)
+	}
 }
 
 // findAgentKey returns the key in the agent with the given fingerprint. The
