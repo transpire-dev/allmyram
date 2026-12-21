@@ -133,12 +133,25 @@ first setup and what the key's prompt protects. The section reads:
   the same line about a new key.
 - `The owner key is in another ssh-agent`, with `Its socket is` the path, or
   `The agent at $SSH_AUTH_SOCK`.
+
+Three more lines say why this copy of Hoard can't set up the laptop or
+replace the key:
+
+- `Another copy of Hoard was running Hoard's agent when this one opened`,
+  with `Only that copy can set up this laptop or replace the owner key. If
+  it has quit, open this one again.` Only one Hoard serves the key at a
+  time; quit the other, or use it.
+- `Hoard could not serve the owner key`, with the agent's reason and `Hoard
+  can't set up this laptop or replace the key until it is opened again.`
+  The agent couldn't start. One reason is `something other than a socket is
+  at the agent's socket path:` followed by the path: Hoard leaves a file it
+  didn't make alone, so move or delete that file (`agent.sock` in Hoard's
+  directory), then quit and open Hoard again. Another is a socket path
+  over macOS's limit of 103 bytes, which the reason also names.
 - `This copy of Hoard can't hold the owner key`, with `Only Hoard.app keeps
-  the owner key, so it can't set up this laptop or replace the key`, when
-  this Hoard cannot serve or manage the owner key: a copy that is not the
-  installed app, such as a developer build, an agent that failed to start
-  (for instance a file in the way of `agent.sock`), or a missing bundled
-  `allmyram`.
+  the owner key, so it can't set up this laptop or replace the key`, for a
+  Hoard with no agent of its own, such as a `just app` developer build,
+  which has no `allmyram` inside it.
 
 It offers:
 

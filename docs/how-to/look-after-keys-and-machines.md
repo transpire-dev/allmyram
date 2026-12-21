@@ -71,6 +71,10 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   holds the key, set `owner_agent_socket` to the right one and run `info`
   again. If it is, and the owner key isn't listed, the key is gone.
 
+If a command that needs the owner key fails and the Mac's screen is locked,
+unlock the Mac and try again: the owner key in Hoard is expected to be
+unusable while the Mac is locked, whatever the prompt setting.
+
 A key whose agent has an unlock mode that a change on this Mac ends for good
 (Secretive's "current biometry" mode after you add or remove a fingerprint
 in System Settings) is lost too: if every command that needs it now fails
@@ -89,9 +93,10 @@ To start again with a new owner key, in Hoard:
    agent's key); the dialog's own Cancel stops. Hoard makes a key and runs
    `allmyram init --new-owner` in a sheet. The new key asks you to approve
    twice during this. If `init` fails, the sheet shows the error with **Try
-   Again**, and **Cancel** while the laptop does not yet name the new key;
-   after `init` has written it the sheet offers **Close** and Try Again, and
-   Try Again finishes. Cancel says why when it keeps the key. If a runner or
+   Again**, and **Cancel** while Hoard can verify that the laptop does not
+   yet name the new key; otherwise the sheet offers **Close**, which
+   dismisses it and keeps the new key for later, and Try Again, which
+   finishes. Cancel says why when it keeps the key. If a runner or
    sink joined, or the owner key changed, since you confirmed, Try Again
    runs nothing and says `This laptop's runners, sinks or owner key have
    changed since you confirmed`; Try Again once more shows the question with

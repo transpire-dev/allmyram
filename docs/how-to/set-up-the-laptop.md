@@ -337,6 +337,14 @@ allmyram renew-day-key
 It prints the new day key's end. [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 
+The owner key can be used only while the Mac is unlocked: it is made with
+the access rule "when unlocked, this device only". While the screen is
+locked the Secure Enclave refuses to use it, whatever the prompt setting,
+so a renewal from an ssh session or a script is expected to fail until
+someone unlocks the Mac. (Making a key while the Mac is locked has been
+seen to fail; using an existing key while locked has not been tried.)
+Unlock the Mac and run the command again.
+
 ## Install the agent skill
 
 If a coding agent works in your checkouts, install the `using-allmyram`
