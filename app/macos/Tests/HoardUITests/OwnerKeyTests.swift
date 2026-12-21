@@ -1,0 +1,662 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import HoardFixtures
+import HoardKit
+import Synchronization
+import Testing
+@testable import HoardUI
+
+/// The owner key's setup and replacement, with software keys in a temporary
+/// directory and a stand-in for the `allmyram` commands.
+@MainActor
+@Suite struct OwnerKeyTests {
+    nonisolated static let socket = "/Users/someone/Library/Application Support/Hoard/agent.sock"
+    nonisolated static let otherSocket = "/Users/someone/Library/Containers/agent.sock"
+
+    final class Dir {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hoard-ownerkey-ui-\(UUID().uuidString)")
+        var owner: URL { url.appendingPathComponent("owner-key") }
+        var store: OwnerKeyStore { OwnerKeyStore(directory: url, maker: SoftwareKeyMaker()) }
+        deinit { try? FileManager.default.removeItem(at: url) }
+    }
+
+    /// Stands in for `allmyram setup-state` and `allmyram init`: it records
+    /// each `init` and answers as the commands would, from a laptop state it
+    /// keeps.
+    final class FakeCLI: Sendable {
+        struct Call: Equatable {
+            var fingerprint: String
+            var newOwner: Bool
+        }
+
+        struct Laptop {
+            var state: SetupState
+            /// `setup-state` fails with this.
+            var stateError: String?
+            /// `init` fails with this.
+            var initError: String?
+            /// A failing `init` got far enough to record the new owner.
+            var recordsOwnerBeforeFailing = false
+            /// Run during a successful `init`, as something else on the Mac might.
+            var duringInit: (@Sendable () -> Void)?
+            var calls: [Call] = []
+        }
+
+        let laptop: Mutex<Laptop>
+
+        init(_ state: SetupState) { laptop = Mutex(Laptop(state: state)) }
+
+        var calls: [Call] { laptop.withLock { $0.calls } }
+
+        func change(_ f: (inout Laptop) -> Void) { laptop.withLock { f(&$0) } }
+
+        func state() throws -> SetupState {
+            try laptop.withLock {
+                if let e = $0.stateError { throw CLILinkError(e) }
+                return $0.state
+            }
+        }
+
+        func initLaptop(_ fingerprint: String, _ newOwner: Bool) throws -> InitOutcome {
+            let (outcome, during): (InitOutcome, (@Sendable () -> Void)?) = try laptop.withLock {
+                $0.calls.append(Call(fingerprint: fingerprint, newOwner: newOwner))
+                if let e = $0.initError {
+                    if $0.recordsOwnerBeforeFailing { $0.state.ownerFingerprint = fingerprint }
+                    throw CLILinkError(e)
+                }
+                let old = $0.state
+                $0.state = SetupState(setUp: true, ownerFingerprint: fingerprint, ownerAgentSocket: OwnerKeyTests.socket,
+                                      runners: [], sinks: [])
+                return (InitOutcome(ownerFingerprint: fingerprint, clientKeyFingerprint: "SHA256:client",
+                                    droppedRunners: newOwner ? old.runners : [], droppedSinks: newOwner ? old.sinks : []),
+                        $0.duringInit)
+            }
+            during?()
+            return outcome
+        }
+    }
+
+    nonisolated static func state(setUp: Bool = true, owner: String = "SHA256:old", socket: String = socket,
+                                  runners: [String] = ["smaug", "onyx"], sinks: [String] = ["smaug-sink"]) -> SetupState {
+        SetupState(setUp: setUp, ownerFingerprint: owner, ownerAgentSocket: socket, runners: runners, sinks: sinks)
+    }
+
+    nonisolated static let notSetUp = state(setUp: false, owner: "", socket: "", runners: [], sinks: [])
+
+    func model(_ dir: Dir?, _ cli: FakeCLI, buildPrompts: Bool = true) -> OwnerKeyModel {
+        OwnerKeyModel(store: dir?.store, agentSocket: Self.socket, buildPrompts: buildPrompts,
+                      state: { try cli.state() }, initLaptop: { try cli.initLaptop($0, $1) })
+    }
+
+    func fingerprint(_ key: any OwnerKeySigner) -> String { SSHWire.fingerprint(key.publicKeyX963) }
+
+    /// A laptop set up with an owner key in Hoard that prompts as asked.
+    func inHoard(_ dir: Dir, prompts: Bool = true) throws -> (FakeCLI, String) {
+        let fp = fingerprint(try dir.store.makeOwner(prompts: prompts))
+        return (FakeCLI(Self.state(owner: fp)), fp)
+    }
+
+    // MARK: where the key is
+
+    @Test func unknownBeforeTheFirstRefresh() {
+        let m = model(Dir(), FakeCLI(Self.notSetUp))
+        #expect(m.place == .unknown)
+        #expect(!m.needsSetup)
+        #expect(m.lines.isEmpty)
+        #expect(m.replaceButtonTitle == nil)
+    }
+
+    @Test func notSetUp() async {
+        let m = model(Dir(), FakeCLI(Self.notSetUp))
+        await m.refresh()
+        #expect(m.place == .notSetUp)
+        #expect(m.needsSetup)
+        #expect(m.canSetUp)
+        #expect(m.replaceButtonTitle == nil)
+        #expect(m.lines == [NoticeLine(Mark(Symbols.attention, .attention), "This laptop is not set up",
+                                       detail: "Set it up from Hoard's window.")])
+    }
+
+    @Test(arguments: [true, false]) func inHoardWithTheKeysOwnPolicy(prompts: Bool) async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir, prompts: prompts)
+        // The build's policy is the other one: the key's own is what counts.
+        let m = model(dir, cli, buildPrompts: !prompts)
+        await m.refresh()
+        #expect(m.place == .inHoard(prompts: prompts))
+        #expect(!m.needsSetup)
+        #expect(!m.canSetUp)
+        #expect(m.replaceButtonTitle == "Make a New Owner Key…")
+    }
+
+    @Test func lostWhenTheFileIsGarbage() async throws {
+        let dir = Dir()
+        try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
+        try Data("not a key".utf8).write(to: dir.owner)
+        let m = model(dir, FakeCLI(Self.state()))
+        await m.refresh()
+        #expect(m.place == .lost)
+        #expect(m.replaceButtonTitle == "Make a New Owner Key…")
+    }
+
+    @Test func lostWhenTheFileIsMissing() async {
+        let m = model(Dir(), FakeCLI(Self.state()))
+        await m.refresh()
+        #expect(m.place == .lost)
+    }
+
+    @Test func lostWhenHoardHoldsADifferentKey() async throws {
+        let dir = Dir()
+        _ = try dir.store.makeOwner(prompts: true)
+        let m = model(dir, FakeCLI(Self.state(owner: "SHA256:someone-else")))
+        await m.refresh()
+        #expect(m.place == .lost)
+    }
+
+    @Test func otherAgent() async throws {
+        let dir = Dir()
+        // A key in Hoard does not matter while the laptop trusts another agent's.
+        _ = try dir.store.makeOwner(prompts: true)
+        let m = model(dir, FakeCLI(Self.state(socket: Self.otherSocket)))
+        await m.refresh()
+        #expect(m.place == .otherAgent(socket: Self.otherSocket))
+        #expect(m.replaceButtonTitle == "Move to Hoard…")
+    }
+
+    @Test func theFixturesLaptop() async throws {
+        let dir = Dir()
+        let fp = fingerprint(try dir.store.makeOwner(prompts: true))
+        let m = Fixtures.ownerKey(store: dir.store, state: Fixtures.setupState(owner: fp))
+        await m.refresh()
+        #expect(m.place == .inHoard(prompts: true))
+        #expect(m.replaceQuestion.contains("the runners alpha, bravo and charlie, and the sink collector;"))
+        await m.replace()
+        #expect(m.outcome == .failed("no allmyram inside Hoard"))
+        #expect(m.canCancelReplace)
+
+        let fresh = Fixtures.ownerKey(store: Dir().store, state: Fixtures.setupState(setUp: false))
+        await fresh.refresh()
+        #expect(fresh.needsSetup)
+    }
+
+    @Test func theAppModelHasAnOwnerKeyThatCannotBeMade() async {
+        let app = AppModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell),
+                           settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"))
+        await app.ownerKey.refresh()
+        #expect(app.ownerKey.place == .unknown)
+        #expect(!app.ownerKey.needsSetup)
+        #expect(!app.ownerKey.canSetUp)
+        #expect(app.ownerKey.replaceButtonTitle == nil)
+    }
+
+    @Test func emptySocketIsTheAgentAtSSHAuthSock() async {
+        let m = model(Dir(), FakeCLI(Self.state(socket: "")))
+        await m.refresh()
+        #expect(m.place == .otherAgent(socket: ""))
+        #expect(m.lines == [NoticeLine(Mark(Symbols.allWell, .ok), "The owner key is in another ssh-agent",
+                                       detail: "The agent at $SSH_AUTH_SOCK")])
+    }
+
+    @Test func aFailedRefreshIsUnknownAndNeverTheSetupScreen() async {
+        let cli = FakeCLI(Self.notSetUp)
+        cli.change { $0.stateError = "allmyram setup-state: client.json: permission denied" }
+        let m = model(Dir(), cli)
+        await m.refresh()
+        #expect(m.place == .unknown)
+        #expect(!m.needsSetup)
+        #expect(!m.canSetUp)
+        #expect(m.lines == [NoticeLine(Mark(Symbols.wrong, .wrong), "Could not read this laptop's setup",
+                                       detail: "allmyram setup-state: client.json: permission denied")])
+    }
+
+    @Test func aFailedRefreshAfterAGoodOneIsUnknown() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.refresh()
+        #expect(m.place == .unknown)
+        #expect(m.replaceButtonTitle == nil)
+    }
+
+    // MARK: the Settings lines
+
+    @Test func inHoardLinesSayWhetherItPrompts() async throws {
+        let dir = Dir()
+        let (cli, fp) = try inHoard(dir, prompts: true)
+        let m = model(dir, cli, buildPrompts: true)
+        await m.refresh()
+        #expect(m.lines == [
+            NoticeLine(Mark(Symbols.allWell, .ok), "The owner key is in Hoard", detail: "\(fp), in this Mac's Secure Enclave"),
+            NoticeLine(Mark(Symbols.certificate, .neutral), "macOS asks you to approve each signature"),
+            NoticeLine(Mark(Symbols.certificate, .neutral), "A new owner key would ask too"),
+        ])
+    }
+
+    @Test func linesSayWhetherANewKeyWouldPrompt() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir, prompts: true)
+        let m = model(dir, cli, buildPrompts: false)
+        await m.refresh()
+        #expect(m.lines.dropFirst().map(\.text) == [
+            "macOS asks you to approve each signature",
+            "A new owner key would not ask you to approve its signatures",
+        ])
+
+        let quiet = Dir()
+        let (quietCLI, _) = try inHoard(quiet, prompts: false)
+        let q = model(quiet, quietCLI, buildPrompts: true)
+        await q.refresh()
+        #expect(q.lines.dropFirst().map(\.text) == [
+            "Nothing asks you to approve its signatures",
+            "A new owner key would ask you to approve each signature",
+        ])
+
+        let same = model(quiet, quietCLI, buildPrompts: false)
+        await same.refresh()
+        #expect(same.lines.last?.text == "A new owner key would not ask either")
+    }
+
+    @Test func lostLinesSayWhatANewKeyWouldDo() async {
+        let m = model(Dir(), FakeCLI(Self.state()), buildPrompts: false)
+        await m.refresh()
+        #expect(m.lines == [
+            NoticeLine(Mark(Symbols.wrong, .wrong), "The owner key is lost",
+                       detail: "Hoard has no key for SHA256:old. Make a new owner key, then rejoin each runner and the sink."),
+            NoticeLine(Mark(Symbols.certificate, .neutral), "A new owner key would not ask you to approve its signatures"),
+        ])
+    }
+
+    @Test func otherAgentLinesSayNothingOfPrompting() async {
+        let m = model(Dir(), FakeCLI(Self.state(socket: Self.otherSocket)))
+        await m.refresh()
+        #expect(m.lines == [NoticeLine(Mark(Symbols.allWell, .ok), "The owner key is in another ssh-agent",
+                                       detail: "Its socket is \(Self.otherSocket)")])
+        for line in m.lines {
+            #expect(!line.text.contains("ask") && !(line.detail ?? "").contains("ask"))
+        }
+    }
+
+    // MARK: first setup
+
+    @Test func setUpMakesKeyAndRunsInit() async throws {
+        let dir = Dir()
+        let cli = FakeCLI(Self.notSetUp)
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        await m.setUp()
+        let owner = try #require(dir.store.owner)
+        let fp = fingerprint(owner)
+        #expect(owner.prompts)
+        #expect(cli.calls == [.init(fingerprint: fp, newOwner: false)])
+        #expect(m.outcome == .done(InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:client",
+                                                droppedRunners: [], droppedSinks: [])))
+        #expect(changed == 1)
+        #expect(m.place == .inHoard(prompts: true))
+        #expect(!m.needsSetup)
+        #expect(!m.isWorking)
+        #expect(m.outcomeLines == [
+            NoticeLine(Mark(Symbols.allWell, .ok), "This laptop is set up"),
+            NoticeLine(Mark(Symbols.certificate, .neutral), "Owner key", detail: fp),
+            NoticeLine(Mark(Symbols.certificate, .neutral), "Client key", detail: "SHA256:client"),
+            NoticeLine(Mark(Symbols.runnerUp, .neutral), "Next, add a runner",
+                       detail: "Run `allmyram invite` in a terminal, then paste the invite into `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --name NAME --join` on a Mac)."),
+        ])
+    }
+
+    @Test func setUpUsesTheBuildsPolicyForANewKey() async throws {
+        let dir = Dir()
+        let m = model(dir, FakeCLI(Self.notSetUp), buildPrompts: false)
+        await m.refresh()
+        await m.setUp()
+        #expect(try #require(dir.store.owner).prompts == false)
+        #expect(m.place == .inHoard(prompts: false))
+    }
+
+    @Test func setUpFailureKeepsKey() async throws {
+        let dir = Dir()
+        let cli = FakeCLI(Self.notSetUp)
+        cli.change { $0.initError = "allmyram init: the owner key refused to sign" }
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        await m.setUp()
+        #expect(m.outcome == .failed("allmyram init: the owner key refused to sign"))
+        #expect(m.outcomeLines == [NoticeLine(Mark(Symbols.wrong, .wrong), "Setup did not finish",
+                                              detail: "allmyram init: the owner key refused to sign")])
+        #expect(m.setupButtonTitle == "Try Again")
+        #expect(m.needsSetup)
+        #expect(changed == 0)
+        let fp = fingerprint(try #require(dir.store.owner))
+
+        cli.change { $0.initError = nil }
+        await m.setUp()
+        #expect(cli.calls == [.init(fingerprint: fp, newOwner: false), .init(fingerprint: fp, newOwner: false)])
+        #expect(m.outcome?.isDone == true)
+        #expect(changed == 1)
+    }
+
+    @Test func setUpReusesAKeyThatLoadsWhateverItsPolicy() async throws {
+        let dir = Dir()
+        let fp = fingerprint(try dir.store.makeOwner(prompts: false))
+        let cli = FakeCLI(Self.notSetUp)
+        let m = model(dir, cli, buildPrompts: true)
+        await m.refresh()
+        await m.setUp()
+        #expect(cli.calls == [.init(fingerprint: fp, newOwner: false)])
+        #expect(m.place == .inHoard(prompts: false))
+    }
+
+    @Test func setUpFailsWhenTheKeyFileCannotBeRead() async throws {
+        let dir = Dir()
+        _ = try dir.store.makeOwner(prompts: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.owner.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dir.owner.path) }
+        let cli = FakeCLI(Self.notSetUp)
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.setUp()
+        #expect(cli.calls.isEmpty)
+        guard case .failed(let text)? = m.outcome else {
+            Issue.record("setUp with an unreadable key file should fail, got \(String(describing: m.outcome))")
+            return
+        }
+        #expect(text.hasPrefix("Hoard could not make the owner key: "))
+    }
+
+    @Test func setupParagraphDescribesTheKeyItWillUse() async throws {
+        let asks = "Hoard keeps allmyram's owner key in this Mac's Secure Enclave. The key never leaves this Mac. macOS asks for your password, Touch ID or Apple Watch each time it signs."
+        let quiet = "Hoard keeps allmyram's owner key in this Mac's Secure Enclave. The key never leaves this Mac, and nothing asks you to approve its use."
+
+        let fresh = model(Dir(), FakeCLI(Self.notSetUp), buildPrompts: true)
+        await fresh.refresh()
+        #expect(fresh.setupParagraph == asks)
+
+        let freshQuiet = model(Dir(), FakeCLI(Self.notSetUp), buildPrompts: false)
+        await freshQuiet.refresh()
+        #expect(freshQuiet.setupParagraph == quiet)
+
+        // A key left by an earlier attempt is the one Set Up will use.
+        let dir = Dir()
+        _ = try dir.store.makeOwner(prompts: false)
+        let kept = model(dir, FakeCLI(Self.notSetUp), buildPrompts: true)
+        await kept.refresh()
+        #expect(kept.setupParagraph == quiet)
+
+        #expect(fresh.setupTitle == "Set up this laptop")
+        #expect(fresh.setupButtonTitle == "Set Up")
+        #expect(fresh.setupAlternative == "Already keep an owner key in an ssh-agent?\nRun `allmyram init --owner-key …` in a terminal instead.")
+        #expect(fresh.setupLines.isEmpty)
+    }
+
+    // MARK: no key store
+
+    @Test func noStoreOffersNothing() async {
+        let cli = FakeCLI(Self.notSetUp)
+        let m = model(nil, cli)
+        await m.refresh()
+        #expect(m.needsSetup)
+        #expect(!m.canSetUp)
+        let why = NoticeLine(Mark(Symbols.attention, .attention), "This copy of Hoard can't hold the owner key",
+                             detail: "Only Hoard.app keeps the owner key, so it can't set up this laptop or replace the key.")
+        #expect(m.setupLines == [why])
+        await m.setUp()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == nil)
+
+        let other = model(nil, FakeCLI(Self.state(socket: Self.otherSocket)))
+        await other.refresh()
+        #expect(other.replaceButtonTitle == nil)
+        #expect(other.lines.last == why)
+        await other.replace()
+        #expect(other.outcome == nil)
+    }
+
+    // MARK: replacement
+
+    @Test func replaceQuestionNamesRunnersAndSinks() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        #expect(m.replaceQuestion == "Hoard will make a new owner key and set this laptop up with it. This laptop will drop the runners smaug and onyx, and the sink smaug-sink; rejoin each one afterwards.")
+        #expect(m.replaceConfirmTitle == "Make New Key")
+
+        cli.change { $0.state.runners = ["smaug", "onyx", "alpha"]; $0.state.sinks = [] }
+        await m.refresh()
+        #expect(m.replaceQuestion.contains("the runners smaug, onyx and alpha; rejoin"))
+
+        cli.change { $0.state.runners = []; $0.state.sinks = [] }
+        await m.refresh()
+        #expect(m.replaceQuestion == "Hoard will make a new owner key and set this laptop up with it. No runners or sinks have joined, so nothing will be dropped.")
+    }
+
+    @Test func moveToHoardQuestion() async {
+        let m = model(Dir(), FakeCLI(Self.state(socket: Self.otherSocket, runners: ["smaug"], sinks: [])))
+        await m.refresh()
+        #expect(m.replaceQuestion == "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key in the other ssh-agent. This laptop will drop the runner smaug; rejoin each one afterwards.")
+        #expect(m.replaceConfirmTitle == "Move to Hoard")
+    }
+
+    @Test func replacePromotesOnSuccess() async throws {
+        let dir = Dir()
+        let (cli, oldFP) = try inHoard(dir)
+        let m = model(dir, cli, buildPrompts: false)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        await m.replace()
+        let owner = try #require(dir.store.owner)
+        let newFP = fingerprint(owner)
+        #expect(newFP != oldFP)
+        #expect(owner.prompts == false)
+        #expect(cli.calls == [.init(fingerprint: newFP, newOwner: true)])
+        #expect(dir.store.candidate == nil)
+        #expect(m.place == .inHoard(prompts: false))
+        #expect(changed == 1)
+        #expect(m.outcome == .done(InitOutcome(ownerFingerprint: newFP, clientKeyFingerprint: "SHA256:client",
+                                                droppedRunners: ["smaug", "onyx"], droppedSinks: ["smaug-sink"])))
+        #expect(m.rejoinSteps == [
+            "Rejoin smaug: run `allmyram invite` here, then paste the invite into `sudo allmyram-warden install --name smaug --join` on smaug (`allmyram install --name smaug --join` on a Mac).",
+            "Rejoin onyx: run `allmyram invite` here, then paste the invite into `sudo allmyram-warden install --name onyx --join` on onyx (`allmyram install --name onyx --join` on a Mac).",
+            "Rejoin the sink smaug-sink: run `allmyram invite --sink` here, then paste the invite into `sudo allmyram-warden install --role sink --name smaug-sink --join` on smaug-sink (`allmyram install --role sink --name smaug-sink --join` on a Mac).",
+        ])
+        #expect(m.outcomeLines.first == NoticeLine(Mark(Symbols.allWell, .ok), "Hoard holds the new owner key"))
+    }
+
+    @Test func replaceFromAnotherAgentAndFromALostKey() async throws {
+        let other = Dir()
+        let otherCLI = FakeCLI(Self.state(socket: Self.otherSocket))
+        let m = model(other, otherCLI)
+        await m.refresh()
+        await m.replace()
+        let fp = fingerprint(try #require(other.store.owner))
+        #expect(otherCLI.calls == [.init(fingerprint: fp, newOwner: true)])
+        #expect(m.place == .inHoard(prompts: true))
+
+        let lost = Dir()
+        let lostCLI = FakeCLI(Self.state())
+        let l = model(lost, lostCLI)
+        await l.refresh()
+        await l.replace()
+        let lostFP = fingerprint(try #require(lost.store.owner))
+        #expect(lostCLI.calls == [.init(fingerprint: lostFP, newOwner: true)])
+        #expect(l.place == .inHoard(prompts: true))
+    }
+
+    @Test func replaceFailureKeepsOldOwner() async throws {
+        let dir = Dir()
+        let (cli, oldFP) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: the owner key refused to sign" }
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        await m.replace()
+        #expect(m.outcome == .failed("allmyram init: the owner key refused to sign"))
+        #expect(m.outcomeLines == [NoticeLine(Mark(Symbols.wrong, .wrong), "The owner key was not replaced",
+                                              detail: "allmyram init: the owner key refused to sign")])
+        #expect(fingerprint(try #require(dir.store.owner)) == oldFP)
+        let candidateFP = fingerprint(try #require(dir.store.candidate))
+        #expect(m.canCancelReplace)
+        #expect(changed == 0)
+        #expect(m.rejoinSteps.isEmpty)
+
+        // Try Again offers the same new key.
+        await m.replace()
+        #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true), .init(fingerprint: candidateFP, newOwner: true)])
+
+        await m.cancelReplace()
+        #expect(dir.store.candidate == nil)
+        #expect(fingerprint(try #require(dir.store.owner)) == oldFP)
+        #expect(m.outcome == nil)
+        #expect(!m.canCancelReplace)
+    }
+
+    @Test func noCancelOnceOwnerPubNamesCandidate() async throws {
+        let dir = Dir()
+        let (cli, oldFP) = try inHoard(dir)
+        cli.change {
+            $0.initError = "allmyram init: the owner key refused to sign"
+            $0.recordsOwnerBeforeFailing = true
+        }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.replace()
+        let candidateFP = fingerprint(try #require(dir.store.candidate))
+        #expect(!m.canCancelReplace)
+        // The laptop names the candidate, which Hoard still holds.
+        #expect(m.place == .inHoard(prompts: true))
+        #expect(m.outcomeLines.last == NoticeLine(Mark(Symbols.attention, .attention), "This laptop already trusts the new key",
+                                                  detail: "Try Again to finish. Cancelling now would lose the key it trusts."))
+
+        await m.cancelReplace()
+        #expect(dir.store.candidate != nil)
+        #expect(fingerprint(try #require(dir.store.owner)) == oldFP)
+
+        cli.change { $0.initError = nil }
+        await m.replace()
+        #expect(cli.calls.last == .init(fingerprint: candidateFP, newOwner: true))
+        #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
+        #expect(dir.store.candidate == nil)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    @Test func noCancelWhenTheStateCannotBeReadAfterAFailure() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.replace()
+        #expect(!m.canCancelReplace)
+        await m.cancelReplace()
+        #expect(dir.store.candidate != nil)
+    }
+
+    @Test func cancelReadsTheStateAgainBeforeDiscarding() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change { $0.initError = "allmyram init: no" }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.replace()
+        #expect(m.canCancelReplace)
+        // Something else finished the replacement since.
+        let candidateFP = fingerprint(try #require(dir.store.candidate))
+        cli.change { $0.state.ownerFingerprint = candidateFP }
+        await m.cancelReplace()
+        #expect(dir.store.candidate != nil)
+        #expect(!m.canCancelReplace)
+    }
+
+    @Test func aCandidateThatDoesNotLoadIsReplaced() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        try Data("not a key".utf8).write(to: dir.url.appendingPathComponent("owner-key.new"))
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.replace()
+        let fp = fingerprint(try #require(dir.store.owner))
+        #expect(cli.calls == [.init(fingerprint: fp, newOwner: true)])
+        #expect(dir.store.candidate == nil)
+    }
+
+    /// `init` took the new key but Hoard could not save it as the owner key:
+    /// Try Again finishes by saving it, without running `init` again.
+    @Test func replaceFinishesWhenOnlyThePromotionFailed() async throws {
+        let dir = Dir()
+        let (cli, oldFP) = try inHoard(dir)
+        let owner = dir.owner
+        // A non-empty directory where owner-key was: the rename onto it fails.
+        cli.change {
+            $0.duringInit = {
+                try? FileManager.default.removeItem(at: owner)
+                try? FileManager.default.createDirectory(at: owner.appendingPathComponent("in-the-way"),
+                                                         withIntermediateDirectories: true)
+            }
+        }
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        await m.replace()
+        let candidateFP = fingerprint(try #require(dir.store.candidate))
+        #expect(candidateFP != oldFP)
+        guard case .failed(let text)? = m.outcome else {
+            Issue.record("a failed promotion should be a failure, got \(String(describing: m.outcome))")
+            return
+        }
+        #expect(text.hasPrefix("allmyram now trusts the new key, but Hoard could not save it as the owner key: "))
+        #expect(!m.canCancelReplace)
+        #expect(changed == 0)
+
+        try FileManager.default.removeItem(at: owner)
+        cli.change { $0.duringInit = nil }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
+        #expect(dir.store.candidate == nil)
+        #expect(m.outcome == .done(InitOutcome(ownerFingerprint: candidateFP, clientKeyFingerprint: "SHA256:client",
+                                                droppedRunners: ["smaug", "onyx"], droppedSinks: ["smaug-sink"])))
+        #expect(m.rejoinSteps.count == 3)
+        #expect(changed == 1)
+    }
+
+    @Test func callsWhileWorkingDoNothing() async throws {
+        let dir = Dir()
+        let gate = AsyncStream<Void>.makeStream()
+        let calls = Mutex(0)
+        let m = OwnerKeyModel(store: dir.store, agentSocket: Self.socket, state: { Self.notSetUp }, initLaptop: { fp, _ in
+            calls.withLock { $0 += 1 }
+            for await _ in gate.stream { break }
+            return InitOutcome(ownerFingerprint: fp, clientKeyFingerprint: "SHA256:client", droppedRunners: [], droppedSinks: [])
+        })
+        await m.refresh()
+        let first = Task { await m.setUp() }
+        while !m.isWorking { await Task.yield() }
+        #expect(!m.canSetUp)
+        await m.setUp()
+        await m.replace()
+        await m.cancelReplace()
+        #expect(calls.withLock { $0 } == 1)
+        #expect(m.isWorking)
+        gate.continuation.yield()
+        await first.value
+        #expect(!m.isWorking)
+    }
+}
+
+extension OwnerKeyModel.Outcome {
+    var isDone: Bool {
+        if case .done = self { return true }
+        return false
+    }
+}

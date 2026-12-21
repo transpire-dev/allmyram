@@ -316,6 +316,31 @@ public enum Fixtures {
         decode(Event.self, #"{"type":"\#(type)","time":"\#(t("14:07"))",\#(body)}"#)
     }
 
+    // MARK: the owner key
+
+    /// Hoard's agent socket on the fixtures' laptop.
+    public static let agentSocket = "/Users/someone/Library/Application Support/Hoard/agent.sock"
+
+    /// What `allmyram setup-state` says of the fixtures' laptop: set up from
+    /// `owner` in the agent at `socket`, with its runners and sink joined.
+    public static func setupState(setUp: Bool = true, owner: String = "SHA256:k2Jd6XqfVv0m3tqG1n2b8YbW7sCq5c1o9GJ9m0eTZ4E",
+                                  socket: String = agentSocket) -> SetupState {
+        setUp ? SetupState(setUp: true, ownerFingerprint: owner, ownerAgentSocket: socket,
+                           runners: ["alpha", "bravo", "charlie"], sinks: ["collector"])
+              : SetupState(setUp: false, ownerFingerprint: "", ownerAgentSocket: "", runners: [], sinks: [])
+    }
+
+    /// An owner key model over `store` whose `setup-state` answers `state`
+    /// and whose `init` answers `initAnswer`, or fails as when Hoard has no
+    /// `allmyram` inside it.
+    @MainActor
+    public static func ownerKey(store: OwnerKeyStore?, state: SetupState,
+                                initAnswer: Result<InitOutcome, CLILinkError> = .failure(CLILinkError("no allmyram inside Hoard")),
+                                buildPrompts: Bool = OwnerKeyBuild.prompts) -> OwnerKeyModel {
+        OwnerKeyModel(store: store, agentSocket: agentSocket, buildPrompts: buildPrompts,
+                      state: { state }, initLaptop: { _, _ in try initAnswer.get() })
+    }
+
     /// A store that has had a snapshot of `health` and the run list `runs`,
     /// as the session gives them.
     @MainActor

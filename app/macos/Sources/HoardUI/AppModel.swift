@@ -34,6 +34,8 @@ public final class AppModel {
     public let commandLineTool: CommandLineToolModel
     /// Settings' agent skill section.
     public let agentSkill: AgentSkillModel
+    /// The owner key: the setup screen and Settings' Owner Key section.
+    public let ownerKey: OwnerKeyModel
     /// Which tab the window shows.
     public var tab: WindowTab = .runs
     /// Whether the Runs tab's detail inspector is shown.
@@ -46,9 +48,11 @@ public final class AppModel {
 
     /// `actions`, when given, stands in for the client of the running
     /// `serve`, as for previews and tests. With no `commandLineTool` or
-    /// `agentSkill` that section is not shown.
+    /// `agentSkill` that section is not shown; with no `ownerKey` the owner
+    /// key can't be read or made.
     public init(store: HoardStore, settings: SettingsModel, commandLineTool: CommandLineToolModel? = nil,
-                agentSkill: AgentSkillModel? = nil, actions: (@MainActor () -> (any RunActions)?)? = nil) {
+                agentSkill: AgentSkillModel? = nil, ownerKey: OwnerKeyModel? = nil,
+                actions: (@MainActor () -> (any RunActions)?)? = nil) {
         self.store = store
         self.settings = settings
         self.commandLineTool = commandLineTool ?? CommandLineToolModel(available: false, home: "") { _, _ in
@@ -57,6 +61,11 @@ public final class AppModel {
         self.agentSkill = agentSkill ?? AgentSkillModel(available: false, home: "") { _ in
             throw CLILinkError("no allmyram inside Hoard")
         }
+        self.ownerKey = ownerKey ?? OwnerKeyModel(store: nil, agentSocket: "", state: {
+            throw CLILinkError("no allmyram inside Hoard")
+        }, initLaptop: { _, _ in
+            throw CLILinkError("no allmyram inside Hoard")
+        })
         // The closure reads self later, once init is done.
         weak var me: AppModel?
         self.runs = RunsModel(store: store, actions: actions ?? { me?.link?.client })
