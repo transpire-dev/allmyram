@@ -220,6 +220,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func start() {
         var config = model.settings.configuration
         config.configPath = ownerKeyPlace.config
+        // A scratch root's HOME and TMPDIR for serve too, so a real serve
+        // keeps its state there; the rest of Hoard's environment, PATH
+        // included, as usual.
+        if let scratch = ownerKeyPlace.environment {
+            config.environment = ProcessInfo.processInfo.environment
+                .merging(scratch.filter { $0.key != "PATH" }) { $1 }
+        }
         model.notFound = nil
         model.translocated = false
         switch ServeProcess.find(config) {

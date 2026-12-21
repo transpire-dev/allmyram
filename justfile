@@ -333,7 +333,9 @@ app:
     [[ -x $bin ]] || { echo "app: no binary at $bin" >&2; exit 1; }
     # The UI tests' scratch root (OwnerKeyPlace.forApp) is Debug only: a
     # release Hoard must not be steerable into software keys by its environment.
-    if strings "$bin" | grep -q HOARD_E2E_; then
+    # Scanned into a file first: grep -q on a pipe can stop strings early.
+    strings "$bin" > "$log" || { echo "app: cannot scan $bin for HOARD_E2E_ variables" >&2; exit 1; }
+    if grep -q HOARD_E2E_ "$log"; then
         echo "app: the release binary honours HOARD_E2E_ variables; they must be Debug only" >&2; exit 1
     fi
     app=build/Hoard.app

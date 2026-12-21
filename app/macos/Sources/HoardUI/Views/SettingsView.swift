@@ -99,7 +99,16 @@ public struct SettingsView: View {
             _ = await (tool, skill, owner)
         }
         .frame(width: 540)
+        // As tall as its sections, but no taller than the screen: past that
+        // the form scrolls. Clamped before fixedSize, which asks for the
+        // ideal height.
+        .frame(maxHeight: Self.tallest)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The screen's height, less room for the title bar.
+    private static var tallest: CGFloat {
+        (NSScreen.main?.visibleFrame.height ?? 800) - 40
     }
 
     private func choose() {

@@ -146,6 +146,7 @@ import Testing
         #expect(OwnerKeyPlace.standard(home: "/Users/someone", bundledCLI: nil).setupCLI == nil)
     }
 
+    #if DEBUG
     @Test func aScratchRootHoldsEverything() throws {
         let place = try HostPlace()
         let chosen = OwnerKeyPlace.forApp(environment: ["HOARD_E2E_ROOT": place.dir.path, "HOARD_E2E_SETUP_CLI": "/bin/sh"],
@@ -177,6 +178,18 @@ import Testing
             try OwnerKeyPlace.scratch(root: place.dir.path, setupCLI: place.dir.path + "/nothing", bundledCLI: nil)
         }
     }
+    #else
+    /// A release build has no scratch root: the variables change nothing.
+    @Test func aReleaseBuildIgnoresTheScratchRoot() throws {
+        let place = try HostPlace()
+        let chosen = OwnerKeyPlace.forApp(environment: ["HOARD_E2E_ROOT": place.dir.path, "HOARD_E2E_SETUP_CLI": "/bin/sh"],
+                                          home: "/Users/someone", bundledCLI: nil)
+        #expect(chosen.directory.path == "/Users/someone/Library/Application Support/Hoard")
+        #expect(chosen.maker is EnclaveKeyMaker)
+        #expect(chosen.setupCLI == nil)
+        #expect(chosen.config == nil)
+    }
+    #endif
 
     /// The app's launch: settles only when this Hoard serves the key.
     func launch(_ host: OwnerKeyHost, state: @Sendable () async throws -> SetupState) async -> OwnerKeyHost.Started {
