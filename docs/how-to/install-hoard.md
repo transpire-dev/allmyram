@@ -119,17 +119,32 @@ copy is only yours to remove. A Mac runner keeps its own copy under
 
 ## The owner key
 
-Settings' Owner Key section says where the laptop's owner key is: in Hoard,
-in another ssh-agent, or lost. [Set up the laptop](set-up-the-laptop.md)
-covers first setup and what the key's prompt protects. For a key in Hoard
-the section says whether macOS asks you to approve each signature and
-whether a new key would. It offers:
+Settings' Owner Key section (the window scrolls, so scroll to it) says where
+the laptop's owner key is. [Set up the laptop](set-up-the-laptop.md) covers
+first setup and what the key's prompt protects. The section reads:
+
+- `The owner key is in Hoard`, with the fingerprint and `in this Mac's
+  Secure Enclave`; then `macOS asks you to approve each signature` or
+  `Nothing asks you to approve its signatures`, and whether a new key would
+  (`A new owner key would ask too`, `would not ask either`, or `would ask
+  you to approve each signature`, `would not ask you to approve its
+  signatures`).
+- `The owner key is lost`, with `Hoard has no key for` the fingerprint, and
+  the same line about a new key.
+- `The owner key is in another ssh-agent`, with `Its socket is` the path, or
+  `The agent at $SSH_AUTH_SOCK`.
+- `This copy of Hoard can't hold the owner key`, with `Only Hoard.app keeps
+  the owner key, so it can't set up this laptop or replace the key`, for a
+  copy that is not the installed app, such as a developer build.
+
+It offers:
 
 - **Make a New Owner Key…**, for a key in Hoard whether it works or is
-  lost. A working key has to be replaced to change whether it asks. Hoard names the runners and
-  sinks that will be dropped, asks you to confirm, makes a key, runs
-  `allmyram init --new-owner` and lists how to rejoin each runner and the
-  sink. [The owner key is
+  lost. A working key has to be replaced to change whether it asks. A dialog
+  names the key it replaces and the runners and sinks that will be dropped,
+  and asks you to confirm with **Make New Key**; Hoard then makes a key,
+  runs `allmyram init --new-owner` and lists how to rejoin each runner and
+  the sink. [The owner key is
   lost](look-after-keys-and-machines.md#the-owner-key-is-lost) has the
   steps.
 - **Move to Hoard…**, for a key in another ssh-agent such as Secretive's.

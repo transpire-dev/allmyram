@@ -59,9 +59,10 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   answer at ...`.
 - `cannot be reached: ` followed by anything else means a key in another
   ssh-agent: the agent isn't running, or `client.json` names the wrong
-  socket. Read the reason after `cannot be reached:`: start the agent, or,
-  when no socket is set, set `owner_agent_socket` or `SSH_AUTH_SOCK`, and
-  check again.
+  socket. Read the reason after `cannot be reached:`: start the agent, or
+  correct `owner_agent_socket` in `client.json` if it names the wrong path.
+  `SSH_AUTH_SOCK` is used only when `owner_agent_socket` is unset; when no
+  socket is set at all, set one of them. Then check again.
 - `does not offer the owner key (if it is lost, run ...` means the agent at
   the socket in `client.json` (`owner_agent_socket`, or `$SSH_AUTH_SOCK` when
   that is unset) doesn't hold it. (Hoard's own lost-key line is the one
@@ -77,16 +78,25 @@ with `the ssh-agent would not sign`, treat it as lost.
 
 To start again with a new owner key, in Hoard:
 
-1. Open Hoard's Settings. In the Owner Key section choose **Make a New Owner
+1. Open Hoard's Settings from its menu-bar item, and scroll to the Owner Key
+   section. Choose **Make a New Owner
    Key…**, which is there whether the key in Hoard works or is lost, since a
    working key has to be replaced to change whether it asks. For a laptop
    whose key is in another ssh-agent the button is **Move to Hoard…**, which
    does the same.
-2. Hoard names the runners and sinks that will be dropped. Confirm. It makes
-   a key and runs `allmyram init --new-owner`. The new key asks you to
-   approve twice during this. If `init` fails, the sheet offers Try Again
-   and Cancel; Cancel is offered only while the laptop still trusts the old
-   key. Once `init` has written the new key, the way out is Try Again.
+2. A dialog names the key it replaces and each runner and sink that will be
+   dropped. Confirm with **Make New Key** (**Move to Hoard** for another
+   agent's key); the dialog's own Cancel stops. Hoard makes a key and runs
+   `allmyram init --new-owner` in a sheet. The new key asks you to approve
+   twice during this. If `init` fails, the sheet shows the error with **Try
+   Again**, and **Cancel** while the laptop does not yet name the new key;
+   after `init` has written it the sheet offers **Close** and Try Again, and
+   Try Again finishes. Cancel says why when it keeps the key. If a runner or
+   sink joined, or the owner key changed, since you confirmed, Try Again
+   runs nothing and says `This laptop's runners, sinks or owner key have
+   changed since you confirmed`; Try Again once more shows the question with
+   what it would drop now. When it succeeds the sheet says `Hoard holds the
+   new owner key` and lists the rejoin steps; choose **Done**.
 3. Rejoin what Hoard lists. Each runner needs `allmyram invite` on the
    laptop and the invite pasted into `sudo allmyram-warden install --name
    NAME --join` on a [Linux](add-a-linux-runner.md#rejoin-a-runner) runner

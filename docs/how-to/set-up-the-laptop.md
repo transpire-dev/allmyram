@@ -137,14 +137,23 @@ With Hoard:
    never leaves this Mac, and that macOS asks for your password, Touch ID
    or Apple Watch each time it signs.
 
-2. Choose **Set Up**. Hoard makes the owner key, or reuses one it already
-   made, and runs `allmyram init` with it. macOS asks you to approve twice:
-   once to approve the client key, once for the first day key. The screen
-   then shows the owner key's and the client key's fingerprints, and what to
-   do next: add a runner. Choose Done.
+   Under the Set Up button the screen says `Already keep an owner key in an
+   ssh-agent?` and `Run `allmyram init --owner-key …` in a terminal
+   instead.`
 
-    If `init` fails, the screen shows its error text and a **Try Again**
-    button. The key Hoard made is kept and reused.
+2. Choose **Set Up**. Hoard makes the owner key, or reuses one it already
+   made, and runs `allmyram init` with it, showing `Setting this laptop up
+   with the owner key…`. macOS asks you to approve twice: once to approve
+   the client key, once for the first day key. The screen then says `This
+   laptop is set up`, with the fingerprints of the owner key and the client
+   key, and `Next, add a runner`, which tells you to run `allmyram invite`
+   in a terminal and paste the invite into `sudo allmyram-warden install
+   --name NAME --join` on the runner (`allmyram install --name NAME --join`
+   on a Mac). Choose **Done**; the window then shows the runs.
+
+    If `init` fails, the screen says `Setup did not finish` with `init`'s
+    error text, and the button reads **Try Again**. The key Hoard made is
+    kept and reused.
 
 3. Check the result in a terminal, if you've installed the command-line
    tool:
@@ -233,7 +242,8 @@ Watch. macOS accepts the account password alone for this prompt, so a
 closed lid with an external keyboard needs no fingerprint. The key is made this way by a build-time setting of
 Hoard that is on in this build. A key keeps the policy it was made with for
 life: a later build with the setting off changes nothing for a laptop already
-set up. Settings, under Owner Key, says whether the key in Hoard asks and
+set up. Settings (from the menu-bar item; the window scrolls, so scroll
+to the Owner Key section) says whether the key in Hoard asks and
 whether a new one would.
 
 The key can't be copied off the Mac whether or not it asks. Any process
@@ -260,14 +270,15 @@ Hoard, Try Again does that.
 - **`Hoard holds the owner key and isn't running; open Hoard and try again;
   open Hoard and choose Set Up, or pass --owner-key`** Hoard couldn't be
   started: there is no Hoard on this Mac, or nobody is logged in at the
-  screen. A launch that failed adds its error after the first part. What to
-  do depends on the laptop: for a first setup, open Hoard and choose Set
-  Up, then run `init` again if you are in a terminal; the last part then
-  reads `open Hoard and choose Set Up, or pass --owner-key`. On a laptop
-  that is already set up, the last part reads `open Hoard and make a new
-  owner key in its Settings, or pass --owner-key`, which replaces the owner
-  key and drops the runners; to keep the key you have, open Hoard and
-  repeat the command. Without Hoard, pass `--owner-key` and
+  screen. A launch that failed adds its error after the first part. On a
+  first setup the last part reads `open Hoard and choose Set Up, or pass
+  --owner-key`: open Hoard and choose Set Up, which finishes the setup.
+  Check it with `allmyram info`; run `init` again only for a second config
+  (`init --config PATH`) that is not set up yet. On a laptop that is
+  already set up, the last part reads `open Hoard and make a new owner key
+  in its Settings, or pass --owner-key`: that replaces the owner key and
+  drops the runners, so choose it only to replace the key; otherwise open
+  Hoard and repeat your command. Without Hoard, pass `--owner-key` and
   `--agent-socket` for a key in another agent.
 - **`no single owner key from Hoard: Hoard has none; ...`** Hoard hasn't
   made a key. Open Hoard and choose Set Up, or pass `--owner-key` for a key
@@ -422,9 +433,10 @@ used then.
 
 It keeps working untouched. Hoard's Settings has an Owner Key section that
 says where the key is: in another ssh-agent, at its socket. To move to
-Hoard's key, choose **Move to Hoard…**. It names the runners and sinks that
-will be dropped and asks you to confirm; Hoard then makes a key and runs
-`allmyram init --new-owner`. Every runner and the sink must rejoin afterwards,
+Hoard's key, choose **Move to Hoard…**. A dialog names the key it replaces,
+and each runner and sink that will be dropped, and asks you to confirm with
+**Move to Hoard**; Hoard then makes a key and runs `allmyram init
+--new-owner`. Every runner and the sink must rejoin afterwards,
 as after any `--new-owner`: Hoard lists the steps. A Secure Enclave key is
 made in the enclave, so the old key can't be moved in and the runners can't
 be kept.

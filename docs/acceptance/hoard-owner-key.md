@@ -61,9 +61,10 @@ this build of Hoard installed over it and the old `client.json` in place.
    key as before; nothing was changed by installing Hoard.
 2. `allmyram renew-day-key`. Expect Secretive's prompt, not macOS's dialog
    from Hoard, and a new day key end on the command line.
-3. Open Hoard and then Settings. Expect the Owner Key section to say `The
-   owner key is in another ssh-agent` with `Its socket is` Secretive's
-   socket, and a **Move to Hoard…** button. The window shows the runs, not
+3. Open Hoard, then Settings from its menu-bar item (the window scrolls;
+   scroll to Owner Key). Expect the section to say `The owner key is in
+   another ssh-agent` with `Its socket is` Secretive's socket, and a **Move
+   to Hoard…** button. The window shows the runs, not
    the setup screen. Do not choose Move to Hoard… yet.
 4. Quit Hoard if it is running, then `allmyram renew-day-key` again.
    Expect it to work as in step 2 and Hoard not to start.
@@ -71,9 +72,12 @@ this build of Hoard installed over it and the old `client.json` in place.
 Result:
 
 Then, if this Mac is to continue to the other checks, choose **Move to
-Hoard…**: expect the question to name every joined runner and sink and
-ask for confirmation; confirm; expect two macOS prompts, then the rejoin
-steps. Or leave the Mac as it is and run the other checks on another one.
+Hoard…**: expect a dialog that begins `Hoard will make a new owner key in
+this Mac's Secure Enclave and set this laptop up with it, in place of the
+key SHA256:... in the other ssh-agent.` and names every joined runner and
+sink; confirm with **Move to Hoard**; expect two macOS prompts, then a
+sheet that says `Hoard holds the new owner key` with the rejoin steps, and
+**Done**. Or leave the Mac as it is and run the other checks on another one.
 
 Result:
 
@@ -82,17 +86,19 @@ Result:
 On a Mac with no `client.json` and no Hoard directory (see above), with
 Hoard in Applications and no other tool installed or running.
 
-1. Open Hoard. Expect the window to show `Set up this laptop`, with a
-   paragraph that says the key never leaves this Mac and that macOS asks for
-   your password, Touch ID or Apple Watch each time it signs, a **Set Up**
-   button, and `Already keep an owner key in an ssh-agent?` with `Run
-   `allmyram init --owner-key …` in a terminal instead.`
-2. Choose **Set Up** and cancel the first macOS prompt. Expect the screen to
-   show that setup did not finish, with the error text, and a **Try Again**
-   button.
+1. Open Hoard. Expect the window to show `Set up this laptop`, with the
+   paragraph `Hoard keeps allmyram's owner key in this Mac's Secure Enclave.
+   The key never leaves this Mac. macOS asks for your password, Touch ID or
+   Apple Watch each time it signs.`, a **Set Up** button, and under it
+   `Already keep an owner key in an ssh-agent?` and `Run `allmyram init
+   --owner-key …` in a terminal instead.`
+2. Choose **Set Up**. Expect the line `Setting this laptop up with the owner
+   key…` while it works. Cancel the first macOS prompt. Expect `Setup did
+   not finish` with the error text, and the button to read **Try Again**.
 3. Choose **Try Again** and answer both prompts with the account password.
-   Expect the screen to show `This laptop is set up`, the owner key's and
-   the client key's fingerprints, and `Next, add a runner`.
+   Expect the screen to show `This laptop is set up`, `Owner key` and
+   `Client key` with their fingerprints, `Next, add a runner` with the
+   invite steps, and a **Done** button. Choose Done and expect the runs.
 4. `ls -ld "$HOME/Library/Application Support/Hoard"` and `ls -l` inside it.
    Expect the directory `drwx------` and `owner-key` `-rw-------`, with
    `agent.sock` and `agent.lock`; no `owner-key.new`.
@@ -183,15 +189,19 @@ with a sink](../how-to/collect-telemetry-with-a-sink.md).
 `allmyram info` then lists it.
 
 1. Hoard's Settings, Owner Key. Expect `The owner key is in Hoard`, the
-   fingerprint, a line saying macOS asks you to approve each signature, a
-   line that a new owner key would ask too, and **Make a New Owner Key…**.
-2. Choose it. Expect a question that names the owner key and says `This
-   laptop will drop the runner NAME` (and the sink, if any) `; rejoin each
-   one afterwards.` Choose Cancel on the question, and `allmyram info`.
-   Expect nothing changed and `ls` of the Hoard directory with no
-   `owner-key.new`.
-3. Choose it again and confirm. Answer both macOS prompts. Expect `Hoard
-   holds the new owner key`, the new fingerprints, and one rejoin step for
+   fingerprint with `in this Mac's Secure Enclave`, `macOS asks you to
+   approve each signature`, `A new owner key would ask too`, and **Make a
+   New Owner Key…**.
+2. Choose it. Expect a dialog that says `Hoard will make a new owner key and
+   set this laptop up with it, in place of the owner key SHA256:....
+   This laptop will drop the runner NAME` (and `, and the sink NAME`, if
+   any) `; rejoin each one afterwards.` Dismiss it with its Cancel, and
+   `allmyram info`. Expect nothing changed and `ls` of the Hoard directory
+   with no `owner-key.new`.
+3. Choose it again and confirm with **Make New Key**. A sheet shows `Setting
+   this laptop up with the new owner key…`. Answer both macOS prompts.
+   Expect `Hoard holds the new owner key`, `Owner key` and `Client key`
+   with the new fingerprints, a **Done** button, and one rejoin step for
    the runner (and the sink): run `allmyram invite` here, paste the invite
    into `sudo allmyram-warden install --name NAME --join` on a Linux runner
    (`allmyram install --name NAME --join` on a Mac); for the sink,
@@ -204,10 +214,23 @@ with a sink](../how-to/collect-telemetry-with-a-sink.md).
 5. Rejoin the runner as the step says. Expect `NAME joined`, and `allmyram
    run --runner NAME ...` to work. Rejoin the sink too, if there was one,
    with its own invite: compare the fingerprints, approve the invite and
-   then the sink-record signature (the line `sink NAME joined` can appear
-   before that signature, so cancelling it still prints it, and the command
-   exits non-zero), and check that `allmyram hoard` shows the sink and the
-   runners reporting to it.
+   then the sink-record signature (after a successful join, cancelling the signature can still print `sink
+   NAME joined`, followed by an activation error, and the command exits
+   non-zero). Then show telemetry reaching the sink after the rejoin, by
+   running a job on the runner and seeing its output in the sink's data
+   (`allmyram hoard` reads the sink only with DuckDB set up, see [Collect
+   telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md); a
+   runner shown `up` by `hoard` may only have a recent heartbeat).
+6. Optional: the question asked again from the sheet. Repeat step 3 with
+   a second disposable runner ready to join, and cancel the first macOS
+   prompt: the sheet shows `The owner key was not replaced` with the error,
+   **Cancel** and **Try Again**. Before Try Again, join that second runner
+   to this laptop from a terminal (`allmyram invite`, answered with the old
+   owner key, which the laptop still trusts). Choose Try Again: expect
+   `This laptop's runners, sinks or owner key have changed since you
+   confirmed. Try Again to see what it would drop now.` and nothing run.
+   Choose Try Again once more: expect the dialog again, now naming the new
+   runner too. Confirm, and continue as in step 3.
 
 Result:
 
