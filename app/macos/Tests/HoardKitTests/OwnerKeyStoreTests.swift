@@ -1,8 +1,10 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
+import CoreGraphics
 import CryptoKit
 import Foundation
+import Security
 import Testing
 @testable import HoardKit
 
@@ -244,12 +246,27 @@ import Testing
     /// Only with prompts: false, which raises no system dialog.
     @Test(.enabled(if: SecureEnclave.isAvailable))
     func enclaveRoundTrip() throws {
-        let made = try EnclaveKeyMaker().make(prompts: false)
+        let made: (handle: Data, key: any OwnerKeySigner)
+        do {
+            made = try EnclaveKeyMaker().make(prompts: false)
+        } catch let error as NSError where error.domain == NSOSStatusErrorDomain
+            && error.code == Int(errSecInteractionNotAllowed) && Self.screenIsLocked {
+            // The owner key is kSecAttrAccessibleWhenUnlockedThisDeviceOnly:
+            // the Secure Enclave makes and uses it only while the Mac is
+            // unlocked, so a run with the screen locked can't test it.
+            try Test.cancel("The screen is locked, and the Secure Enclave makes no owner key until it is unlocked: \(error)")
+        }
         let loaded = try EnclaveKeyMaker().load(handle: made.handle, prompts: false)
         #expect(loaded.publicKeyX963 == made.key.publicKeyX963)
         let message = Data("enclave".utf8)
         let sig = try loaded.signature(for: message, reason: "test")
         let pub = try P256.Signing.PublicKey(x963Representation: loaded.publicKeyX963)
         #expect(pub.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: sig), for: message))
+    }
+
+    /// Whether this login session's screen is locked, as loginwindow says.
+    static var screenIsLocked: Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] as? Bool ?? false
     }
 }
