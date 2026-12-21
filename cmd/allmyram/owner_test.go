@@ -5,11 +5,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -40,7 +44,8 @@ func TestOwnerCommandsHelp(t *testing.T) {
 		args  []string
 		flags []string
 	}{
-		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-config"}},
+		{[]string{"init", "-h"}, []string{"-owner-key", "-agent-socket", "-new-owner", "-json", "-config"}},
+		{[]string{"setup-state", "-h"}, []string{"-config"}},
 		{[]string{"invite", "-h"}, []string{"-sink", "-config"}},
 		{[]string{"revoke", "-h"}, []string{"-config"}},
 		{[]string{"rotate-client-key", "-h"}, []string{"-config"}},
@@ -64,7 +69,6 @@ func TestOwnerCommandsHelp(t *testing.T) {
 
 func TestOwnerCommandsUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
-		{"init"},
 		{"revoke"},
 		{"revoke", "a", "b"},
 		{"renew"},
@@ -766,8 +770,8 @@ func TestInfoHintsSinkRenewal(t *testing.T) {
 func TestInfoHintsNameTheConfig(t *testing.T) {
 	info := owner.Info{OwnerFingerprint: "SHA256:owner", ClientKeyFingerprint: "SHA256:client", ClientKeyRevoked: true}
 	for _, tc := range []struct{ configPath, init, rotate string }{
-		{"", "`allmyram init --new-owner`", "run `allmyram rotate-client-key`"},
-		{"/srv/laptop/client.json", "`allmyram init --config /srv/laptop/client.json --new-owner`", "run `allmyram rotate-client-key --config /srv/laptop/client.json`"},
+		{"", "`allmyram init --new-owner --owner-key SHA256:...`", "run `allmyram rotate-client-key`"},
+		{"/srv/laptop/client.json", "`allmyram init --config /srv/laptop/client.json --new-owner --owner-key SHA256:...`", "run `allmyram rotate-client-key --config /srv/laptop/client.json`"},
 	} {
 		var b strings.Builder
 		printInfo(&b, info, tc.configPath, time.Now())
@@ -798,5 +802,227 @@ func TestHintsOfTheDefaultConfigNameNoConfig(t *testing.T) {
 				t.Errorf("%v: code=%d stderr=%q, want the warning to say to run `allmyram sync-sink`, with no --config", args, code, errs)
 			}
 		})
+	}
+}
+
+// scratchHome points HOME at a short scratch directory, where Hoard's socket
+// path still fits a unix socket's length limit, so that init never looks at
+// the real Hoard.
+func scratchHome(t *testing.T) string {
+	t.Helper()
+	home, err := os.MkdirTemp("/tmp", "h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	return home
+}
+
+func TestInitCommandWithoutKeyNeedsHoard(t *testing.T) {
+	scratchHome(t)
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, _, errs := runCmd(t, "init", "--config", configPath)
+	if code != 1 {
+		t.Errorf("init without a key: code=%d stderr=%q, want 1", code, errs)
+	}
+	// Off a Mac there is no Hoard to name; the other text holds there too.
+	if runtime.GOOS == "darwin" && !strings.Contains(errs, "open Hoard and choose Set Up, or pass --owner-key") {
+		t.Errorf("stderr %q lacks the way forward", errs)
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("init wrote files after a refusal (stat: %v)", err)
+	}
+}
+
+func TestInitCommandUsesHoardKeyAndPrintsJSON(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Hoard is a Mac app")
+	}
+	home := scratchHome(t)
+	hoard := trusttest.StartAgent(t)
+	ownerPub := hoard.AddP256Owner(t)
+	socket := laptopdir.HoardAgentSocket(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hoard.Socket, socket); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, out, errs := runCmd(t, "init", "--json", "--config", configPath)
+	if code != 0 {
+		t.Fatalf("init: code=%d stderr=%q", code, errs)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("init --json printed %q: %v", out, err)
+	}
+	if got["owner_fingerprint"] != ssh.FingerprintSHA256(ownerPub) || got["client_key_fingerprint"] == "" {
+		t.Errorf("init --json = %v", got)
+	}
+	for _, k := range []string{"dropped_runners", "dropped_sinks"} {
+		if list, ok := got[k].([]any); !ok || len(list) != 0 {
+			t.Errorf("%s = %#v, want []", k, got[k])
+		}
+	}
+	if !strings.Contains(out, `"dropped_runners":[]`) {
+		t.Errorf("output %q should show an empty array, not null", out)
+	}
+}
+
+// init --json names each dropped runner and sink in its own array.
+func TestInitJSONReportsDroppedRunnersAndSinks(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	addSink(t, configPath, "collector")
+	other := agent.AddEd25519Owner(t)
+	code, out, errs := runCmd(t, "init", "--json", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(other), "--new-owner")
+	if code != 0 {
+		t.Fatalf("init --json --new-owner: code=%d stderr=%q", code, errs)
+	}
+	var got struct {
+		OwnerFingerprint string   `json:"owner_fingerprint"`
+		DroppedRunners   []string `json:"dropped_runners"`
+		DroppedSinks     []string `json:"dropped_sinks"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	if got.OwnerFingerprint != ssh.FingerprintSHA256(other) || !slices.Equal(got.DroppedRunners, []string{"smaug"}) || !slices.Equal(got.DroppedSinks, []string{"collector"}) {
+		t.Errorf("init --json = %+v, want runner smaug and sink collector in their own arrays", got)
+	}
+}
+
+// info's agent line says what is wrong in the words of the agent the owner
+// key is in: Hoard's key is lost in Hoard's Settings, another agent's is
+// replaced by naming the new key to init.
+func TestInfoAgentLineWords(t *testing.T) {
+	info := owner.Info{OwnerFingerprint: "SHA256:owner", ClientKeyFingerprint: "SHA256:client"}
+	for _, tc := range []struct {
+		name  string
+		info  owner.Info
+		want  []string
+		avoid []string
+	}{
+		{"another agent without the key", info,
+			[]string{"does not offer the owner key", "--owner-key SHA256:...", "--agent-socket"}, []string{"Secretive", "Hoard"}},
+		{"Hoard without the key", withHoard(info, nil),
+			[]string{"Hoard does not offer the owner key: it is lost (make a new one in Hoard's Settings)"}, []string{"init", "Secretive"}},
+		{"Hoard not running", withHoard(info, owner.ErrHoardNotRunning),
+			[]string{"Hoard isn't running"}, []string{"init", "failed"}},
+		{"Hoard would not start", withHoard(info, fmt.Errorf("%w: %w", owner.ErrHoardNotRunning, errors.New("open: no such app"))),
+			[]string{"Hoard isn't running, and starting it failed: open: no such app"}, []string{"init"}},
+		{"Hoard with the key", func() owner.Info { i := withHoard(info, nil); i.OwnerInAgent = true; return i }(),
+			[]string{"offers the owner key"}, nil},
+	} {
+		var b strings.Builder
+		printInfo(&b, tc.info, "", time.Now())
+		line := infoLine(t, b.String(), "agent:")
+		for _, w := range tc.want {
+			if !strings.Contains(line, w) {
+				t.Errorf("%s: agent line %q lacks %q", tc.name, line, w)
+			}
+		}
+		for _, w := range tc.avoid {
+			if strings.Contains(line, w) {
+				t.Errorf("%s: agent line %q has %q", tc.name, line, w)
+			}
+		}
+	}
+}
+
+func withHoard(i owner.Info, agentErr error) owner.Info {
+	i.OwnerAgentIsHoard, i.AgentErr = true, agentErr
+	return i
+}
+
+func TestSetupStateNotSetUp(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, out, errs := runCmd(t, "setup-state", "--config", configPath)
+	if code != 0 || errs != "" {
+		t.Fatalf("setup-state: code=%d stderr=%q", code, errs)
+	}
+	want := `{"set_up":false,"owner_fingerprint":"","owner_agent_socket":"","runners":[],"sinks":[]}` + "\n"
+	if out != want {
+		t.Errorf("setup-state = %q, want %q", out, want)
+	}
+	if _, err := os.Stat(filepath.Dir(configPath)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("setup-state made files (stat: %v)", err)
+	}
+}
+
+func TestSetupStateSetUp(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	addSink(t, configPath, "collector")
+	signsBefore := agent.Signs()
+	code, out, errs := runCmd(t, "setup-state", "--config", configPath)
+	if code != 0 || errs != "" {
+		t.Fatalf("setup-state: code=%d stderr=%q", code, errs)
+	}
+	var got struct {
+		SetUp            bool     `json:"set_up"`
+		OwnerFingerprint string   `json:"owner_fingerprint"`
+		OwnerAgentSocket string   `json:"owner_agent_socket"`
+		Runners          []string `json:"runners"`
+		Sinks            []string `json:"sinks"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("setup-state printed %q: %v", out, err)
+	}
+	keys, err := agent.List()
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("agent keys %v, %v", keys, err)
+	}
+	if !got.SetUp || got.OwnerFingerprint != ssh.FingerprintSHA256(keys[0]) ||
+		got.OwnerAgentSocket != agent.Socket || !slices.Equal(got.Runners, []string{"smaug"}) || !slices.Equal(got.Sinks, []string{"collector"}) {
+		t.Errorf("setup-state = %+v", got)
+	}
+	if agent.Signs() != signsBefore {
+		t.Errorf("setup-state asked the agent to sign")
+	}
+}
+
+func TestSetupStateTakesNoArguments(t *testing.T) {
+	if code, _, _ := runCmd(t, "setup-state", "extra"); code != 2 {
+		t.Errorf("setup-state extra: code = %d, want 2", code)
+	}
+}
+
+// A key named in Hoard's own agent starts Hoard, as an unnamed key does.
+func TestInitNamedKeyInHoardsAgentStartsHoard(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Hoard is a Mac app")
+	}
+	home := scratchHome(t)
+	hoard := trusttest.StartAgent(t)
+	ownerPub := hoard.AddP256Owner(t)
+	socket := laptopdir.HoardAgentSocket(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	starts := 0
+	old := startHoard
+	t.Cleanup(func() { startHoard = old })
+	// Launching Hoard brings its socket up.
+	startHoard = func() error { starts++; return os.Symlink(hoard.Socket, socket) }
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, _, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
+	if code != 0 || starts != 1 {
+		t.Fatalf("init: code=%d starts=%d stderr=%q", code, starts, errs)
+	}
+}
+
+// Init with an external agent never starts Hoard, and needs no home directory.
+func TestInitNamedKeyOtherAgentWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	agent := trusttest.StartAgent(t)
+	ownerPub := agent.AddP256Owner(t)
+	old := startHoard
+	t.Cleanup(func() { startHoard = old })
+	startHoard = func() error { t.Error("started Hoard for another agent"); return nil }
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, _, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
+	if code != 0 {
+		t.Fatalf("init: code=%d stderr=%q", code, errs)
 	}
 }

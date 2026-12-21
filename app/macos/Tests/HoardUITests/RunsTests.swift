@@ -215,13 +215,13 @@ import Testing
         s.applyRunList(Fixtures.decode(RunList.self, #"""
         {"runs":[],"ledger":{"skipped_lines":2,"unread_files":["2026-W50.jsonl.zst"]},
          "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":true,
-                 "error":"the day key is in use by another allmyram process, which may be waiting for Touch ID"}}
+                 "error":"the day key is in use by another allmyram process, which may be waiting for you to approve a signature"}}
         """#))
         let m = RunsModel(store: s, actions: { nil })
         #expect(m.warnings(runsError: nil) == [
             "2 lines of the ledger could not be read.",
             "Ledger files not read to the end: 2026-W50.jsonl.zst.",
-            "Without the sink's figures: the day key is in use by another allmyram process, which may be waiting for Touch ID.",
+            "Without the sink's figures: the day key is in use by another allmyram process, which may be waiting for you to approve a signature.",
         ])
         #expect(model().warnings(runsError: "serve answered 500: boom") == ["The run list could not be read: serve answered 500: boom"])
     }

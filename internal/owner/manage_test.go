@@ -539,7 +539,7 @@ func wantFullSetError(t *testing.T, l *Laptop, err error) {
 	if !errors.Is(err, trust.ErrTooManyRevocations) {
 		t.Fatalf("err = %v, want trust.ErrTooManyRevocations", err)
 	}
-	if want := "`" + cmdFor(l, "init", "--new-owner") + "`"; !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "rejoin") {
+	if want := "`" + cmdFor(l, "init", "--new-owner", "--owner-key", "SHA256:...") + "`"; !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "rejoin") {
 		t.Errorf("error %q should say to run %s with a new owner key and rejoin", err, want)
 	}
 }

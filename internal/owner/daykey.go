@@ -4,6 +4,7 @@
 package owner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -73,12 +74,12 @@ func (l *Laptop) loadDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 
 // makeDayKey has the owner key, in the ssh-agent, certify a new day key and
 // saves it. The agent may ask the owner for Touch ID.
-func (l *Laptop) makeDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
+func (l *Laptop) makeDayKey(ctx context.Context, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, error) {
 	socket, err := l.Dir.AgentSocket()
 	if err != nil {
 		return trust.DayKey{}, err
 	}
-	day, keyPEM, err := newDayKey(l.Dir.ConfigPath, socket, ownerPub, now)
+	day, keyPEM, err := l.newDayKey(ctx, socket, ownerPub, now)
 	if err != nil {
 		return trust.DayKey{}, err
 	}
@@ -86,8 +87,8 @@ func (l *Laptop) makeDayKey(ownerPub ssh.PublicKey, now time.Time) (trust.DayKey
 }
 
 // newDayKey has the owner key in the agent at socket certify a new day key.
-func newDayKey(configPath, socket string, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, []byte, error) {
-	o, err := connectOwner(configPath, socket, ownerPub)
+func (l *Laptop) newDayKey(ctx context.Context, socket string, ownerPub ssh.PublicKey, now time.Time) (trust.DayKey, []byte, error) {
+	o, err := l.connectOwner(ctx, socket, ownerPub)
 	if err != nil {
 		return trust.DayKey{}, nil, err
 	}

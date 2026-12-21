@@ -39,7 +39,7 @@ enum Fixture {
     {"runs":[\(runningElsewhere),\(endedRun),\(noReply)],
      "ledger":{"skipped_lines":2,"unread_files":["2026-W50.jsonl.zst"],"cache_error":"disk full"},
      "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":true,
-             "error":"the day key is in use by another allmyram process, which may be waiting for Touch ID"}}
+             "error":"the day key is in use by another allmyram process, which may be waiting for you to approve a signature"}}
     """
 
     static func runner(_ name: String, state: String?, activeRunIds: [String] = [], age: Double = 0.4) -> String {

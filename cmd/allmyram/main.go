@@ -28,9 +28,10 @@ commands:
   serve              answer the hoard's questions over HTTP on loopback, for the Mac app
   client-key         print this client's tailcat node key, creating it the first time
 
-  init               set up this laptop from the owner key in an ssh-agent
+  init               set up this laptop from the owner key (Hoard's, or one in an ssh-agent)
   invite             invite a runner to join, and approve it
   info               print the laptop's keys, certificates, runners and revocations
+  setup-state        print, as JSON, whether this laptop is set up (for Hoard)
   renew-day-key      get a new day key now, before leaving agents running
   renew              send a runner or the sink a new host certificate after it expired
   revoke             revoke a client key on every runner
@@ -124,6 +125,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runProxy(args[1:], stdout, stderr)
 	case "install":
 		return runInstall(args[1:], stdin, stdout, stderr)
+	case "setup-state":
+		return runSetupState(args[1:], stdout, stderr)
 	case "link-cli":
 		return runLinkCLI(args[1:], stdout, stderr)
 	case "link-skill":

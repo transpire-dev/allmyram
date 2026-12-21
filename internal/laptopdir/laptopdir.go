@@ -141,6 +141,12 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
 }
 
+// HoardAgentSocket is where the Hoard app's ssh-agent listens for the user
+// whose home directory is home.
+func HoardAgentSocket(home string) string {
+	return home + "/Library/Application Support/Hoard/agent.sock"
+}
+
 // Command is the command line to tell the user to run on the laptop: allmyram
 // with subcommand sub and operands args, each quoted for the shell. It carries
 // --config PATH, placed after sub because flags must come before operands,
@@ -377,7 +383,7 @@ type RevocationsReset struct {
 // ErrDayKeyBusy is LockDayKey's error when its ctx ended while another
 // process held the day key lock. The error also wraps ctx's, but says only
 // this: nothing else was tried.
-var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for Touch ID")
+var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for you to approve a signature")
 
 // dayKeyBusy is ErrDayKeyBusy with the ctx error that ended the wait.
 type dayKeyBusy struct{ ctxErr error }

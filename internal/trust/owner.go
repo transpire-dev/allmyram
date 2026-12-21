@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -48,6 +49,15 @@ func dialAgent(ctx context.Context, socket string) (agent.ExtendedAgent, net.Con
 // it, without signing. It returns ErrOwnerKeyMissing if the agent lacks it.
 // Close the Owner when done.
 func ConnectOwner(socket string, pub ssh.PublicKey) (*Owner, error) {
+	return ConnectOwnerWithin(socket, pub, 0)
+}
+
+// ConnectOwnerWithin is ConnectOwner for an agent that may never answer:
+// when listWait is positive, listing the agent's keys fails with an error
+// wrapping os.ErrDeadlineExceeded after that long. The wait ends with the
+// listing; signing through the Owner waits as long as the agent takes, so the
+// owner can answer a prompt at leisure.
+func ConnectOwnerWithin(socket string, pub ssh.PublicKey, listWait time.Duration) (*Owner, error) {
 	if err := CheckOwnerKeyType(pub); err != nil {
 		return nil, err
 	}
@@ -55,7 +65,18 @@ func ConnectOwner(socket string, pub ssh.PublicKey) (*Owner, error) {
 	if err != nil {
 		return nil, err
 	}
+	began := time.Now()
+	if listWait > 0 {
+		conn.SetDeadline(began.Add(listWait))
+	}
 	signers, err := client.Signers()
+	if listWait > 0 {
+		conn.SetDeadline(time.Time{})
+		// The agent client flattens the connection's timeout into text.
+		if err != nil && time.Since(began) >= listWait {
+			err = fmt.Errorf("no answer in %v: %w", listWait, os.ErrDeadlineExceeded)
+		}
+	}
 	if err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("trust: list the ssh-agent's keys: %w", err)

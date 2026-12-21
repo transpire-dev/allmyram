@@ -36,6 +36,10 @@ type Info struct {
 	OwnerFingerprint string
 	OwnerInAgent     bool
 	AgentErr         error
+	// OwnerAgentIsHoard says the agent is Hoard's, which Info started if it
+	// was not running; AgentErr then wraps ErrHoardNotRunning if it would not
+	// start.
+	OwnerAgentIsHoard bool
 	// ClientKeyFingerprint is the active client key's. ApprovalOK says its
 	// saved approval is of this key and verifies under owner.pub;
 	// ClientKeyRevoked that the laptop holds a revocation of it.
@@ -81,7 +85,19 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	if socket, err := l.Dir.AgentSocket(); err != nil {
 		info.AgentErr = err
 	} else {
-		info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(ctx, socket, ownerPub)
+		info.OwnerAgentIsHoard = l.isHoard(socket)
+		if info.AgentErr = l.reachHoard(ctx, socket); info.AgentErr == nil {
+			listing := ctx
+			if info.OwnerAgentIsHoard {
+				var cancel context.CancelFunc
+				listing, cancel = context.WithTimeout(ctx, l.hoardListWait())
+				defer cancel()
+			}
+			info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(listing, socket, ownerPub)
+			if info.OwnerAgentIsHoard && errors.Is(info.AgentErr, context.DeadlineExceeded) && ctx.Err() == nil {
+				info.AgentErr = hoardDidNotAnswer(socket, info.AgentErr)
+			}
+		}
 	}
 
 	active, err := l.clientKey(cfg)

@@ -5,6 +5,9 @@ package trust_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"io"
 	"net"
@@ -12,6 +15,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
@@ -193,5 +199,70 @@ func TestAgentKeysWithADeadline(t *testing.T) {
 	must(t, err)
 	if len(keys) != 1 || string(keys[0].Marshal()) != string(pub.Marshal()) {
 		t.Errorf("AgentKeys = %v, want just the owner key", keys)
+	}
+}
+
+// A listing that outlasts ConnectOwnerWithin's wait fails with a timeout
+// instead of waiting for ever.
+func TestConnectOwnerWithinGivesUpOnASilentAgent(t *testing.T) {
+	socket, _ := silentAgent(t)
+	pub := trusttest.Ed25519Signer(t).PublicKey()
+	began := time.Now()
+	_, err := trust.ConnectOwnerWithin(socket, pub, 200*time.Millisecond)
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("gave up after %v", took)
+	}
+}
+
+// slowSigner is an agent whose signing takes a while, as the owner answering
+// a prompt does.
+type slowSigner struct {
+	agent.ExtendedAgent
+	delay time.Duration
+}
+
+func (s slowSigner) Sign(k ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	time.Sleep(s.delay)
+	return s.ExtendedAgent.Sign(k, data)
+}
+
+func (s slowSigner) SignWithFlags(k ssh.PublicKey, data []byte, f agent.SignatureFlags) (*ssh.Signature, error) {
+	time.Sleep(s.delay)
+	return s.ExtendedAgent.SignWithFlags(k, data, f)
+}
+
+// The wait bounds the listing only: a signature may take as long as the owner
+// needs.
+func TestConnectOwnerWithinDoesNotBoundSigning(t *testing.T) {
+	dir, err := os.MkdirTemp("", "agent")
+	must(t, err)
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", socket)
+	must(t, err)
+	t.Cleanup(func() { ln.Close() })
+	keyring := agent.NewKeyring().(agent.ExtendedAgent)
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	must(t, err)
+	must(t, keyring.Add(agent.AddedKey{PrivateKey: k}))
+	signer, err := ssh.NewSignerFromKey(k)
+	must(t, err)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer c.Close(); agent.ServeAgent(slowSigner{keyring, 600 * time.Millisecond}, c) }()
+		}
+	}()
+	o, err := trust.ConnectOwnerWithin(socket, signer.PublicKey(), 200*time.Millisecond)
+	must(t, err)
+	defer o.Close()
+	if _, err := o.Signer().Sign(nil, []byte("data")); err != nil {
+		t.Fatalf("signing after the listing wait: %v", err)
 	}
 }
