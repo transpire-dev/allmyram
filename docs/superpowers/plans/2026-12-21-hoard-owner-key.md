@@ -181,7 +181,7 @@ The spec's first risk. No product code.
 - Test: `app/macos/Tests/HoardKitTests/SigningRequestTests.swift`
 
 **Interfaces:**
-- Produces: `public enum SigningRequest { public static func reason(for data: Data, now: Date, timeZone: TimeZone) -> String }`. macOS puts the app's name in front (wording as Task 1 recorded), so reasons are verb phrases:
+- Produces: `public enum SigningRequest { public static func reason(for data: Data, timeZone: TimeZone) -> String }`. macOS puts the app's name in front (wording as Task 1 recorded), so reasons are verb phrases:
   - day-key certificate (key type `ssh-ed25519-cert-v01@openssh.com`, key ID `allmyram day key`): `renew allmyram's day key, good from <after> until <before>`, times as `yyyy-MM-dd HH:mm`.
   - any other certificate: `sign a certificate named "<key id>", good from <after> until <before>`.
   - `allmyram-client-key-v1\0`: `approve the client key <fingerprint>`.
@@ -293,7 +293,7 @@ The spec's first risk. No product code.
   }
   ```
 - Rules: `place` is `.lost` when the state's socket is Hoard's and the store has no key with the state's fingerprint. `setUp()` after a failed `init` reuses the key. `replace()` discards nothing on failure: Try Again calls `replace()` again and reuses the candidate; Cancel calls `cancelReplace()`.
-- Copy for the setup screen is the spec's sketch; when the key it will use does not prompt (an existing key's own policy, else `buildPrompts`), its second sentence is `The key never leaves this Mac, and nothing asks you to approve its use.`
+- Copy for the setup screen is the spec's sketch, whose paragraph is `Hoard keeps allmyram's owner key in this Mac's Secure Enclave. The key never leaves this Mac. macOS asks for your password, Touch ID or Apple Watch each time it signs.` When the key it will use does not prompt (an existing key's own policy, else `buildPrompts`), the whole paragraph is `Hoard keeps allmyram's owner key in this Mac's Secure Enclave. The key never leaves this Mac, and nothing asks you to approve its use.`
 
 - [ ] **Step 1: Failing tests** with `SoftwareKeyMaker` and closures:
   - place for each state: not set up, in Hoard (prompts on and off), lost (file garbage; file missing), other agent.

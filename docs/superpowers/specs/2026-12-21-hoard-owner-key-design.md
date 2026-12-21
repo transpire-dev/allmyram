@@ -65,9 +65,9 @@ the Hoard window shows a setup screen in place of the runs:
 ```
         Set up this laptop
 
-  Hoard makes an owner key in this Mac's Secure Enclave.
-  The key never leaves this Mac. macOS asks for your
-  password, Touch ID or Apple Watch each time it signs.
+  Hoard keeps allmyram's owner key in this Mac's Secure
+  Enclave. The key never leaves this Mac. macOS asks for
+  your password, Touch ID or Apple Watch each time it signs.
 
                  [ Set Up ]
 
