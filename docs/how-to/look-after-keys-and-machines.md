@@ -59,7 +59,9 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   answer at ...`.
 - `cannot be reached: ` followed by anything else means a key in another
   ssh-agent: the agent isn't running, or `client.json` names the wrong
-  socket. Start the agent and check again.
+  socket. Read the reason after `cannot be reached:`: start the agent, or,
+  when no socket is set, set `owner_agent_socket` or `SSH_AUTH_SOCK`, and
+  check again.
 - `does not offer the owner key (if it is lost, run ...` means the agent at
   the socket in `client.json` (`owner_agent_socket`, or `$SSH_AUTH_SOCK` when
   that is unset) doesn't hold it. (Hoard's own lost-key line is the one

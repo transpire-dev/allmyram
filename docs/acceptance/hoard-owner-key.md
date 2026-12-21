@@ -33,11 +33,15 @@ mv ~/.config/allmyram ~/.config/allmyram.before
 mv ~/Library/Application\ Support/Hoard ~/Library/Application\ Support/Hoard.before
 ```
 
-`allmyram` in the commands below is the copy inside Hoard. Use Settings'
-Install Command-Line Tool once Hoard is installed, which puts it on the
-`PATH` (check 2 runs `allmyram info` after setup, so install it before
-then), or run `/Applications/Hoard.app/Contents/Helpers/allmyram` in its
-place.
+The build under test must have Hoard's production owner-key wiring: the Set
+Up screen and Settings' Owner Key section. Record the commit.
+
+`allmyram` in the commands below is the copy inside Hoard, so use its full
+path to be sure which build runs, `/Applications/Hoard.app/Contents/Helpers/allmyram`
+(Settings' Install Command-Line Tool links it at `~/.local/bin/allmyram`,
+which is on the `PATH` only if you put it there, and an older `allmyram`
+earlier on the `PATH` would run instead). Joins on a runner or sink use that
+host's own release binary.
 
 Hoard's socket, in the commands below:
 
@@ -160,19 +164,22 @@ Result:
    since it asks the agent whether it holds the owner key, and to print
    `agent: offers the owner key`. Quit Hoard once more.
 4. With nobody logged in at the screen (log out at the Mac, then ssh in
-   from another machine), `allmyram renew-day-key`. Expect it to fail with a message that begins `Hoard holds the owner key and
-   isn't running; open Hoard and try again` (when Hoard's launch itself failed
+   from another machine), `allmyram renew-day-key`. Expect it to fail with `allmyram renew-day-key: ` and a message that begins
+   `Hoard holds the owner key and isn't running; open Hoard and try again` (when Hoard's launch itself failed
    the launch error follows), and no Hoard window. This variant needs Remote
-   Login turned on, to ssh in with nobody at the screen.
+   Login turned on, to ssh in with nobody at the screen. Log back in at the
+   Mac before the next check, which needs the desktop.
 
 Result:
 
 ## 7. Make a New Owner Key with a runner joined, then rejoin it
 
-First join a runner to this laptop with [Add a Linux
-runner](../how-to/add-a-linux-runner.md) or [Add a Mac
-runner](../how-to/add-a-mac-runner.md), and the sink if you have one
-([Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md)).
+First join a disposable runner to this laptop, and a disposable sink if you
+test the sink path: joining a host to this laptop's owner key replaces the
+trust it had, and deletes the telemetry a runner has buffered. Use [Add a
+Linux runner](../how-to/add-a-linux-runner.md) or [Add a Mac
+runner](../how-to/add-a-mac-runner.md), and for the sink [Collect telemetry
+with a sink](../how-to/collect-telemetry-with-a-sink.md).
 `allmyram info` then lists it.
 
 1. Hoard's Settings, Owner Key. Expect `The owner key is in Hoard`, the
@@ -196,7 +203,11 @@ runner](../how-to/add-a-mac-runner.md), and the sink if you have one
    `owner-key.new`.
 5. Rejoin the runner as the step says. Expect `NAME joined`, and `allmyram
    run --runner NAME ...` to work. Rejoin the sink too, if there was one,
-   with its own invite, and expect `sink NAME joined`.
+   with its own invite: compare the fingerprints, approve the invite and
+   then the sink-record signature (the line `sink NAME joined` can appear
+   before that signature, so cancelling it still prints it, and the command
+   exits non-zero), and check that `allmyram hoard` shows the sink and the
+   runners reporting to it.
 
 Result:
 

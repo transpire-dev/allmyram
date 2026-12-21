@@ -185,6 +185,9 @@ shares Hoard's key:
 allmyram init --config PATH
 ```
 
+`PATH` is a `client.json` in a directory of its own: the config's keys and
+state live beside it, so two configs must not share a directory.
+
 A Mac where Hoard has made no key gets an error that says to open Hoard and
 choose Set Up, or to pass `--owner-key` for a key in another agent. Hoard
 starts if it isn't running. `--json` prints the result as one JSON object.
@@ -216,8 +219,8 @@ A command that needs the owner key, or that asks the agent for it, such as
 includes commands run from scripts or over ssh whose day key has expired,
 such as `cancel`, `status` and `attach`, so such a command
 can open the Hoard app on the Mac. `runs`, `hoard`, `watch` and `serve`
-never ask for the owner key and never start Hoard; with an expired day key
-they say to run `allmyram renew-day-key`. If Hoard can't be started, for
+never ask for the owner key and never start Hoard; a query to the sink with
+an expired day key says to run `allmyram renew-day-key`. If Hoard can't be started, for
 instance in an ssh session with nobody logged in at the screen, the command
 fails with `Hoard holds the owner key and isn't running; open Hoard and try
 again`. Hoard is not a login item: after a reboot, the first command that
@@ -257,9 +260,15 @@ Hoard, Try Again does that.
 - **`Hoard holds the owner key and isn't running; open Hoard and try again;
   open Hoard and choose Set Up, or pass --owner-key`** Hoard couldn't be
   started: there is no Hoard on this Mac, or nobody is logged in at the
-  screen. On a laptop that is already set up the last part reads `open Hoard
-  and make a new owner key in its Settings, or pass --owner-key`. Open
-  Hoard, then run `init` again.
+  screen. A launch that failed adds its error after the first part. What to
+  do depends on the laptop: for a first setup, open Hoard and choose Set
+  Up, then run `init` again if you are in a terminal; the last part then
+  reads `open Hoard and choose Set Up, or pass --owner-key`. On a laptop
+  that is already set up, the last part reads `open Hoard and make a new
+  owner key in its Settings, or pass --owner-key`, which replaces the owner
+  key and drops the runners; to keep the key you have, open Hoard and
+  repeat the command. Without Hoard, pass `--owner-key` and
+  `--agent-socket` for a key in another agent.
 - **`no single owner key from Hoard: Hoard has none; ...`** Hoard hasn't
   made a key. Open Hoard and choose Set Up, or pass `--owner-key` for a key
   in another agent.
