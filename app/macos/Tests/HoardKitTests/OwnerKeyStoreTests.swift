@@ -1,0 +1,157 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import CryptoKit
+import Foundation
+import Testing
+@testable import HoardKit
+
+/// The owner key's files, with software keys and a temporary directory.
+@Suite struct OwnerKeyStoreTests {
+    final class Dir {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("hoard-ownerkey-\(UUID().uuidString)")
+        var owner: URL { url.appendingPathComponent("owner-key") }
+        var candidate: URL { url.appendingPathComponent("owner-key.new") }
+        deinit { try? FileManager.default.removeItem(at: url) }
+    }
+
+    func store(_ dir: Dir) -> OwnerKeyStore {
+        OwnerKeyStore(directory: dir.url, maker: SoftwareKeyMaker())
+    }
+
+    func mode(_ url: URL) throws -> Int {
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        return (attrs[.posixPermissions] as! NSNumber).intValue
+    }
+
+    @Test func makeOwnerWritesPrivateFile() throws {
+        let dir = Dir()
+        let key = try store(dir).makeOwner(prompts: true)
+        #expect(try mode(dir.owner) == 0o600)
+        #expect(try mode(dir.url) == 0o700)
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: dir.owner)) as? [String: Any])
+        #expect(json["prompts"] as? Bool == true)
+        #expect(json["handle"] is String)
+        #expect(key.prompts)
+    }
+
+    @Test func makeOwnerReusesWorkingKey() throws {
+        let dir = Dir()
+        let s = store(dir)
+        let first = try s.makeOwner(prompts: true)
+        let again = try s.makeOwner(prompts: true)
+        #expect(again.publicKeyX963 == first.publicKeyX963)
+        let other = try s.makeOwner(prompts: false)
+        #expect(other.publicKeyX963 != first.publicKeyX963)
+        #expect(!other.prompts)
+        #expect(s.owner?.publicKeyX963 == other.publicKeyX963)
+    }
+
+    @Test func ownerLostWhenHandleDoesNotLoad() throws {
+        let dir = Dir()
+        let s = store(dir)
+        try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
+        try Data(#"{"prompts": true, "handle": "AAEC"}"#.utf8).write(to: dir.owner)
+        #expect(s.owner == nil)
+        #expect(s.ownerFileExists)
+        #expect(s.keys.isEmpty)
+        let made = try s.makeOwner(prompts: true)
+        #expect(s.owner?.publicKeyX963 == made.publicKeyX963)
+    }
+
+    @Test func unparseableFileCountsAsLost() throws {
+        let dir = Dir()
+        let s = store(dir)
+        try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: dir.owner)
+        #expect(s.owner == nil)
+        #expect(s.ownerFileExists)
+    }
+
+    @Test func noFileMeansNoOwner() {
+        let s = store(Dir())
+        #expect(s.owner == nil)
+        #expect(!s.ownerFileExists)
+        #expect(s.candidate == nil)
+        #expect(s.keys.isEmpty)
+    }
+
+    @Test func candidateBesideOwner() throws {
+        let dir = Dir()
+        let s = store(dir)
+        let old = try s.makeOwner(prompts: true)
+        let new = try s.makeCandidate(prompts: true)
+        #expect(try mode(dir.candidate) == 0o600)
+        #expect(s.keys.map(\.publicKeyX963) == [old.publicKeyX963, new.publicKeyX963])
+
+        let replaced = try s.makeCandidate(prompts: false)
+        #expect(s.candidate?.publicKeyX963 == replaced.publicKeyX963)
+        #expect(replaced.publicKeyX963 != new.publicKeyX963)
+
+        try s.discardCandidate()
+        #expect(s.candidate == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.candidate.path))
+        #expect(s.keys.map(\.publicKeyX963) == [old.publicKeyX963])
+
+        let again = try s.makeCandidate(prompts: true)
+        try s.promoteCandidate()
+        #expect(s.keys.map(\.publicKeyX963) == [again.publicKeyX963])
+        #expect(s.owner?.publicKeyX963 == again.publicKeyX963)
+        #expect(!FileManager.default.fileExists(atPath: dir.candidate.path))
+    }
+
+    @Test func promoteWithoutCandidateFails() throws {
+        let s = store(Dir())
+        #expect(throws: (any Error).self) { try s.promoteCandidate() }
+    }
+
+    @Test func discardWithoutCandidateIsFine() throws {
+        try store(Dir()).discardCandidate()
+    }
+
+    @Test func settleLeftoverPromotes() throws {
+        let dir = Dir()
+        let s = store(dir)
+        _ = try s.makeOwner(prompts: true)
+        let new = try s.makeCandidate(prompts: true)
+        s.settleLeftover(ownerFingerprint: SSHWire.fingerprint(new.publicKeyX963))
+        #expect(s.owner?.publicKeyX963 == new.publicKeyX963)
+        #expect(s.candidate == nil)
+    }
+
+    @Test func settleLeftoverDeletes() throws {
+        let dir = Dir()
+        let s = store(dir)
+        let old = try s.makeOwner(prompts: true)
+        _ = try s.makeCandidate(prompts: true)
+        s.settleLeftover(ownerFingerprint: SSHWire.fingerprint(old.publicKeyX963))
+        #expect(s.owner?.publicKeyX963 == old.publicKeyX963)
+        #expect(s.candidate == nil)
+        #expect(!FileManager.default.fileExists(atPath: dir.candidate.path))
+
+        _ = try s.makeCandidate(prompts: true)
+        s.settleLeftover(ownerFingerprint: nil)
+        #expect(s.candidate == nil)
+        #expect(s.owner?.publicKeyX963 == old.publicKeyX963)
+    }
+
+    @Test func softwareKeySignsVerifiably() throws {
+        let key = SoftwareOwnerKey(prompts: false)
+        let sig = try key.signature(for: Data("hello".utf8), reason: "test")
+        #expect(sig.count == 64)
+        let pub = try P256.Signing.PublicKey(x963Representation: key.publicKeyX963)
+        #expect(pub.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: sig), for: Data("hello".utf8)))
+    }
+
+    /// Only with prompts: false, which raises no system dialog.
+    @Test(.enabled(if: SecureEnclave.isAvailable))
+    func enclaveRoundTrip() throws {
+        let made = try EnclaveKeyMaker().make(prompts: false)
+        let loaded = try EnclaveKeyMaker().load(handle: made.handle, prompts: false)
+        #expect(loaded.publicKeyX963 == made.key.publicKeyX963)
+        let message = Data("enclave".utf8)
+        let sig = try loaded.signature(for: message, reason: "test")
+        let pub = try P256.Signing.PublicKey(x963Representation: loaded.publicKeyX963)
+        #expect(pub.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: sig), for: message))
+    }
+}

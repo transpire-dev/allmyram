@@ -1,0 +1,113 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+/// The owner key's files in Hoard's directory: `owner-key`, and beside it
+/// `owner-key.new` while a replacement key is waiting to be adopted. Each
+/// holds `{"prompts": Bool, "handle": base64}`, mode 0600.
+public final class OwnerKeyStore: Sendable {
+    private struct KeyFile: Codable {
+        var prompts: Bool
+        var handle: Data
+    }
+
+    private let directory: URL
+    private let maker: any OwnerKeyMaker
+
+    public init(directory: URL, maker: any OwnerKeyMaker) {
+        self.directory = directory
+        self.maker = maker
+    }
+
+    private var ownerURL: URL { directory.appendingPathComponent("owner-key") }
+    private var candidateURL: URL { directory.appendingPathComponent("owner-key.new") }
+
+    /// The key in `url`, or nil when the file is missing, unreadable or its
+    /// handle doesn't load (for instance a file copied from another Mac).
+    private func load(_ url: URL) -> (any OwnerKeySigner)? {
+        guard let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(KeyFile.self, from: data)
+        else { return nil }
+        return try? maker.load(handle: file.handle, prompts: file.prompts)
+    }
+
+    /// Writes a file only the owner can read, by renaming a finished
+    /// private temporary file over `url`.
+    private func write(handle: Data, prompts: Bool, to url: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        // An existing directory keeps whatever mode it had; Hoard's must be private.
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let data = try JSONEncoder().encode(KeyFile(prompts: prompts, handle: handle))
+        let temp = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
+        guard fm.createFile(atPath: temp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do { try rename(temp, to: url) } catch {
+            try? fm.removeItem(at: temp)
+            throw error
+        }
+    }
+
+    private func rename(_ from: URL, to: URL) throws {
+        if Darwin.rename(from.path, to.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private func remove(_ url: URL) throws {
+        do { try FileManager.default.removeItem(at: url) } catch CocoaError.fileNoSuchFile {}
+    }
+
+    /// nil: no file, or it doesn't load.
+    public var owner: (any OwnerKeySigner)? { load(ownerURL) }
+
+    /// True with `owner` nil means the key is lost.
+    public var ownerFileExists: Bool { FileManager.default.fileExists(atPath: ownerURL.path) }
+
+    public var candidate: (any OwnerKeySigner)? { load(candidateURL) }
+
+    /// First setup. Reuses a key that loads and has this policy, and
+    /// replaces any other.
+    public func makeOwner(prompts: Bool) throws -> any OwnerKeySigner {
+        if let existing = owner, existing.prompts == prompts { return existing }
+        let made = try maker.make(prompts: prompts)
+        try write(handle: made.handle, prompts: prompts, to: ownerURL)
+        return made.key
+    }
+
+    /// Writes `owner-key.new`, replacing any there.
+    public func makeCandidate(prompts: Bool) throws -> any OwnerKeySigner {
+        let made = try maker.make(prompts: prompts)
+        try write(handle: made.handle, prompts: prompts, to: candidateURL)
+        return made.key
+    }
+
+    /// `owner-key.new` becomes `owner-key`, atomically.
+    public func promoteCandidate() throws {
+        try rename(candidateURL, to: ownerURL)
+    }
+
+    public func discardCandidate() throws {
+        try remove(candidateURL)
+    }
+
+    /// At launch: a candidate left by an interrupted rotation is promoted
+    /// if it is the key allmyram trusts, and deleted if not.
+    public func settleLeftover(ownerFingerprint: String?) {
+        guard FileManager.default.fileExists(atPath: candidateURL.path) else { return }
+        if let ownerFingerprint, let key = candidate,
+           SSHWire.fingerprint(key.publicKeyX963) == ownerFingerprint,
+           (try? promoteCandidate()) != nil {
+            return
+        }
+        try? discardCandidate()
+    }
+
+    /// The owner then the candidate, those that load.
+    public var keys: [any OwnerKeySigner] {
+        [owner, candidate].compactMap { $0 }
+    }
+}
