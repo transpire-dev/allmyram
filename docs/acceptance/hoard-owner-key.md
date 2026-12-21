@@ -17,8 +17,9 @@ owner says so; check 9 decides whether it can be.
 
 Every check but 3 needs someone at the Mac's screen, to answer macOS's
 dialog or to look at Hoard. Check 6's step 4 and check 9 also need an ssh
-session from another machine (Remote Login on), and check 14 needs this
-repository checked out on the Mac, to build Hoard with `just app`.
+session from another machine (Remote Login on), and the optional second half
+of check 14 needs this repository checked out on the Mac, to build Hoard
+with `just app`.
 
 | | |
 |---|---|
@@ -286,7 +287,9 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
    in. Hoard's socket variable is set again in that shell.
 2. `SSH_AUTH_SOCK="$HOARD" ssh-add -l`. Expect either the key listed, as in
    check 3, or `error fetching identities` (Hoard refuses a listing when its
-   key won't load); never `The agent has no identities.` Record which.
+   key won't load); never `The agent has no identities.` Record which: it
+   tells whether the key's handle loads while the screen is locked, with
+   only signing refused, or does not load at all.
 3. `allmyram info`. Expect `agent: offers the owner key` or `agent: Hoard
    could not use the owner key just now; the Mac may be locked: unlock it
    and try again (Hoard's Settings says why)`, never that the key is lost.
@@ -294,7 +297,11 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
 4. `allmyram renew-day-key`, and wait up to two minutes. Record whether it
    renewed (it prints the new day key's end), failed (record what it
    printed and its exit status), or is still waiting, which means Hoard
-   loaded the key and is waiting for the dialog.
+   loaded the key and is waiting for the dialog. If step 2 listed the key
+   and the command still failed, the handle loaded and only signing was
+   refused, so the owner sees a refused signature, not the `could not use
+   the owner key just now` message: record which of the two messages the
+   command printed.
 5. Unlock the screen at the Mac. Record whether a dialog from Hoard is
    waiting, and if so what it says; cancel it. If the renewal was still
    waiting, record what it prints now and its exit status.
@@ -310,17 +317,31 @@ Result:
 ## 10. Set up from a terminal while Hoard shows the setup screen
 
 The terminal setup uses a throwaway key in a throwaway agent, then the
-laptop's config is put back. Quit Hoard, then move the config aside:
+laptop's config is put back. Run the commands in bash or zsh, in one shell
+window that stays open until the end, since the agent is stopped by the
+`SSH_AGENT_PID` that window holds.
+
+First check that nothing is left from an earlier attempt:
+
+```sh
+ls -d ~/.config/allmyram.check10 /tmp/check10.sock /tmp/check10-key /tmp/check10-key.pub 2>&1
+```
+
+Every line should say `No such file or directory`. If any of the four
+exists, stop: inspect it by hand (`~/.config/allmyram.check10` may be the
+real config of an earlier attempt) and clear it before going on. Also check
+that `~/.config/allmyram` is the config you mean to keep. Then quit Hoard,
+move the config aside and start the throwaway agent:
 
 ```sh
 mv ~/.config/allmyram ~/.config/allmyram.check10
-ssh-agent -a /tmp/check10.sock
+eval "$(ssh-agent -a /tmp/check10.sock)"
 ssh-keygen -q -t ecdsa -b 256 -N '' -f /tmp/check10-key
-SSH_AUTH_SOCK=/tmp/check10.sock ssh-add /tmp/check10-key
+ssh-add /tmp/check10-key
 ```
 
 1. Open Hoard and its window. Expect the setup screen.
-2. In the terminal, `allmyram init --owner-key "$(ssh-keygen -lf
+2. In the same shell, `allmyram init --owner-key "$(ssh-keygen -lf
    /tmp/check10-key.pub | cut -d' ' -f2)" --agent-socket /tmp/check10.sock`.
    Expect `owner key:` with the throwaway key's fingerprint and `client
    key:` on the command line.
@@ -329,13 +350,23 @@ SSH_AUTH_SOCK=/tmp/check10.sock ssh-add /tmp/check10-key
    Hoard, and no `allmyram serve exited with status 1` among them.
    Settings' Owner Key shows `The owner key is in another ssh-agent` with
    `Its socket is /tmp/check10.sock`.
-4. Put the laptop back: quit Hoard, then
+4. Put the laptop back. Quit Hoard, then in the same shell:
 
    ```sh
-   rm -rf ~/.config/allmyram && mv ~/.config/allmyram.check10 ~/.config/allmyram
-   SSH_AUTH_SOCK=/tmp/check10.sock ssh-agent -k || pkill -f check10.sock
+   ssh-agent -k
    rm -f /tmp/check10-key /tmp/check10-key.pub
+   if [ -d ~/.config/allmyram.check10 ]; then
+     rm -rf ~/.config/allmyram && mv ~/.config/allmyram.check10 ~/.config/allmyram
+   fi
+   ls -d ~/.config/allmyram ~/.config/allmyram.check10
    ```
+
+   `ssh-agent -k` stops the throwaway agent and removes its socket. The `if`
+   does nothing once `allmyram.check10` is gone, so the commands are safe to
+   run again. The last line should list only `~/.config/allmyram` and say
+   `No such file or directory` for `.check10`. If the shell was closed, find
+   the agent with `pgrep -f check10.sock`, stop it with `kill PID`, and
+   `rm -f /tmp/check10.sock`.
 
    Open Hoard and `allmyram info`: `agent: offers the owner key`, Hoard's.
 
@@ -382,20 +413,39 @@ Result:
 
 ## 14. A second copy of Hoard
 
-With /Applications/Hoard.app running, build a developer copy from this
-repository with `just app` and note the Hoard directory:
+With Hoard running and the laptop set up with Hoard's key, note the Hoard
+directory:
 
 ```sh
 ls -l "$HOME/Library/Application Support/Hoard"
+shasum "$HOME/Library/Application Support/Hoard"/owner-key*
 ```
 
-1. `open build/Hoard.app`, and its Settings. Expect the Owner Key section
-   to show `Could not read this laptop's setup` with `Hoard has no
-   allmyram inside it`, and `This copy of Hoard can't hold the owner key`
-   with `Only Hoard.app keeps the owner key, so it can't set up this laptop
-   or replace the key`; no **Make a New Owner Key…** button.
-2. Quit the copy. `ls -l` of the Hoard directory again: expect it as noted,
-   with no `owner-key.new`.
+1. `open -n /Applications/Hoard.app`, which starts a second Hoard beside
+   the first. Open Settings in the second copy (from its own window or menu-bar
+   item; record how you told the two apart). Expect
+   the Owner Key section to show `Another copy of Hoard was running Hoard's
+   agent when this one opened` with `Only that copy can set up this laptop
+   or replace the owner key. If it has quit, open this one again.`, and no
+   **Make a New Owner Key…** or **Move to Hoard…** button.
+2. Run `ls -l` and `shasum` again. Expect the same output as noted: the
+   second copy changed nothing.
+3. Quit the first copy and run both commands once more. Expect the same
+   output again: the second copy neither settles a leftover candidate nor
+   deletes anything. `SSH_AUTH_SOCK="$HOARD" ssh-add -l` now has no agent
+   to answer; record what it prints, and open Hoard again afterwards.
+4. Quit the second copy.
+
+Result:
+
+Optional, for a different case: a developer copy built with `just app` has
+no `allmyram` inside it, so it starts no agent and never contends for the
+lock. With /Applications/Hoard.app running, `open build/Hoard.app` and its
+Settings. Expect the Owner Key section to show `Could not read this
+laptop's setup` with `Hoard has no allmyram inside it`, and `This copy of
+Hoard can't hold the owner key` with `Only Hoard.app keeps the owner key,
+so it can't set up this laptop or replace the key`; no **Make a New Owner
+Key…** button. Quit the copy and expect the directory as noted.
 
 Result:
 
@@ -439,6 +489,39 @@ after the last renewal. Quit Hoard.
    own: expect no second dialog after you answer. Expect both files to
    hold the run's state as JSON, and `allmyram info` to show a day key
    with about 24 hours left.
+
+Result:
+
+## 17. Set Up with an `owner-key` that won't load
+
+On a Mac with no `client.json`, as for check 2: quit Hoard, then move the
+config and Hoard's directory aside (the commands in the note before check
+2, or, if `.before` directories already hold your real ones, move them to
+other names). Then stage a key file that decodes but whose handle is not one
+this Mac's enclave made:
+
+```sh
+mkdir -m 700 "$HOME/Library/Application Support/Hoard"
+printf '{"prompts":true,"handle":"%s"}' "$(head -c 64 /dev/urandom | base64)" \
+  > "$HOME/Library/Application Support/Hoard/owner-key"
+chmod 600 "$HOME/Library/Application Support/Hoard/owner-key"
+shasum "$HOME/Library/Application Support/Hoard/owner-key"
+```
+
+1. Open Hoard. Expect the setup screen.
+2. Choose **Set Up**. Expect it to fail and not to make a key: the screen
+   shows `Setup did not finish` with a message that begins `Hoard could not
+   make the owner key:` and the system's reason. Its wording is known to be
+   imperfect; record what the screen says.
+3. `shasum` of `owner-key` again. Expect the same output as before: the file
+   is left alone, because it may hold a key the laptop trusts.
+   `allmyram info`: record what it prints. No `client.json` should have
+   been written.
+4. The way out is to move `owner-key` aside (`mv` it to another name),
+   quit and open Hoard, and choose Set Up again: expect a new key and
+   `This laptop is set up`. Then put your real config and Hoard directory
+   back, with the same care as in check 10: do not `rm -rf` a directory you
+   have not looked at.
 
 Result:
 
