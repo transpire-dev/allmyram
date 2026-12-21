@@ -482,7 +482,8 @@ func loadClientIdentity(configPath, keyPath, certPath string, owner ssh.PublicKe
 		return nil, fmt.Errorf("%s is not an SSH client certificate", certPath)
 	}
 	if before := time.Unix(int64(cert.ValidBefore), 0); !now.Before(before) {
-		return nil, fmt.Errorf("client certificate %s expired at %s; run an allmyram command at a terminal, or `%s`, to renew it", certPath, before.Format(time.DateTime), laptopdir.Command(configPath, "renew-day-key"))
+		// It lasts as long as the day key that signed it: a new day key mends it.
+		return nil, laptopdir.DayKeyEnded(fmt.Sprintf("client certificate %s expired at %s; run an allmyram command at a terminal, or `%s`, to renew it", certPath, before.Format(time.DateTime), laptopdir.Command(configPath, "renew-day-key")))
 	}
 	if after := time.Unix(int64(cert.ValidAfter), 0); now.Before(after) {
 		return nil, fmt.Errorf("client certificate %s is not valid until %s", certPath, after.Format(time.DateTime))

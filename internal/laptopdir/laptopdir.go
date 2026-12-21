@@ -393,6 +393,22 @@ type dayKeyBusy struct{ ctxErr error }
 func (e dayKeyBusy) Error() string   { return ErrDayKeyBusy.Error() }
 func (e dayKeyBusy) Unwrap() []error { return []error{ErrDayKeyBusy, e.ctxErr} }
 
+// ErrDayKeyEnded is in every error that stops a command because the day key,
+// or the client certificate it signed, has ended, so that only a new day key
+// (`allmyram renew-day-key`) mends it. serve reports it as
+// hoard.SinkStatus.DayKeyEnded, so Hoard can offer the renewal without
+// reading the error's words.
+var ErrDayKeyEnded = errors.New("the day key has ended")
+
+// DayKeyEnded is an error that says text, for a person at a terminal, and
+// is ErrDayKeyEnded.
+func DayKeyEnded(text string) error { return dayKeyEnded(text) }
+
+type dayKeyEnded string
+
+func (e dayKeyEnded) Error() string { return string(e) }
+func (e dayKeyEnded) Unwrap() error { return ErrDayKeyEnded }
+
 // dayKeyLockPoll is how often LockDayKey tries the lock again.
 const dayKeyLockPoll = 50 * time.Millisecond
 

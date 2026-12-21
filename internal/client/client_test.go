@@ -1629,6 +1629,10 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "`allmyram renew-day-key"+g.cfg()+"`") {
 		t.Errorf("expired client certificate: %v, want a refusal naming renew-day-key with the config", err)
 	}
+	// A new day key is the remedy, so serve can tell Hoard by this.
+	if _, err := Load(g.configPath, runnerName, Options{}); !errors.Is(err, laptopdir.ErrDayKeyEnded) {
+		t.Errorf("expired client certificate: %v, want ErrDayKeyEnded", err)
+	}
 }
 
 func TestSubmitReplayAfterLostReply(t *testing.T) {

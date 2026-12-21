@@ -221,6 +221,16 @@ func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
 	if want := laptopdir.Command(l.Dir.ConfigPath, "renew-day-key"); err == nil || !contains(err.Error(), want) {
 		t.Fatalf("RefreshClientCert = %v, want an error naming %q", err, want)
 	}
+	// serve tells Hoard so by this, never by the words.
+	if !errors.Is(err, laptopdir.ErrDayKeyEnded) {
+		t.Errorf("RefreshClientCert = %v, want ErrDayKeyEnded", err)
+	}
+	if want := "the day key has expired; run an allmyram command at a terminal to renew it"; !strings.HasPrefix(err.Error(), want) {
+		t.Errorf("RefreshClientCert = %q, want it to start %q, for a terminal", err, want)
+	}
+	if _, err := l.CurrentDayKey(); !errors.Is(err, laptopdir.ErrDayKeyEnded) {
+		t.Errorf("CurrentDayKey = %v, want ErrDayKeyEnded", err)
+	}
 	wantSigns(t, agent, 0)
 }
 

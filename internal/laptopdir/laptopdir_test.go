@@ -854,3 +854,18 @@ func TestHoardAgentSocket(t *testing.T) {
 		}
 	}
 }
+
+// An ended day key's error says its own words, for a terminal, and is
+// ErrDayKeyEnded, so serve can say so without reading them.
+func TestDayKeyEndedKeepsItsWords(t *testing.T) {
+	err := DayKeyEnded("the day key has expired; renew it")
+	if err.Error() != "the day key has expired; renew it" {
+		t.Errorf("Error() = %q, want the words given", err.Error())
+	}
+	if wrapped := fmt.Errorf("%w (or run that)", err); !errors.Is(wrapped, ErrDayKeyEnded) {
+		t.Errorf("%v is not ErrDayKeyEnded", wrapped)
+	}
+	if errors.Is(errors.New("the day key has expired; renew it"), ErrDayKeyEnded) {
+		t.Error("an error with the same words but not made by DayKeyEnded is ErrDayKeyEnded")
+	}
+}

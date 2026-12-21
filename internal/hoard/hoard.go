@@ -92,6 +92,11 @@ type SinkStatus struct {
 	// because another allmyram process held the day key: the sink was not
 	// slow or unable, only never reached. Error then says so.
 	DayKeyBusy bool `json:"day_key_busy"`
+	// DayKeyEnded is true when the query stopped before it reached the sink
+	// because the laptop's day key, or the client certificate it signed,
+	// has ended (laptopdir.ErrDayKeyEnded): a new day key mends it. Error
+	// then says so. Left out when false.
+	DayKeyEnded bool `json:"day_key_ended,omitempty"`
 	// TooOld is true when the sink is too old for what the laptop asked: its
 	// query or follow command. Error then says so. Left out when false.
 	TooOld bool `json:"too_old,omitempty"`
@@ -154,7 +159,8 @@ func (h *Hoard) currentSink() (string, error) {
 // (a caller may wrap it to add words, such as how many runs were left
 // unasked). ErrNoSink gives Asked false and its text in Skipped. Every
 // other error gives Asked true and: for laptopdir.ErrDayKeyBusy, which also
-// wraps the context's error, DayKeyBusy and its own text; for context.DeadlineExceeded,
+// wraps the context's error, DayKeyBusy and its own text; for
+// laptopdir.ErrDayKeyEnded, DayKeyEnded and its own text; for context.DeadlineExceeded,
 // "the sink did not answer within 10s" (h.budget), with any words the
 // caller wrapped around it; for any other, a failed CurrentSink included,
 // its text.
@@ -168,6 +174,8 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 		// The wait for the day key ran out before the sink was reached:
 		// its words say so, and nothing of the sink not answering.
 		return SinkStatus{Name: name, Asked: true, DayKeyBusy: true, Error: err.Error()}
+	case errors.Is(err, laptopdir.ErrDayKeyEnded):
+		return SinkStatus{Name: name, Asked: true, DayKeyEnded: true, Error: err.Error()}
 	case errors.Is(err, sinkquery.ErrUnsupported) || errors.Is(err, sinkquery.ErrFollowUnsupported):
 		return SinkStatus{Name: name, Asked: true, TooOld: true, Error: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):

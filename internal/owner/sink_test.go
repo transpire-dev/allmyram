@@ -1353,3 +1353,30 @@ func TestCurrentSinkWithoutAnOwnerKey(t *testing.T) {
 		t.Errorf("a sink in client.json, no owner key: CurrentSink = %q, %v; want the owner key's error", name, err)
 	}
 }
+
+// With the day key ended, QuerySink and FollowSink stop before the sink is
+// dialled, with an error serve tells Hoard of as day_key_ended.
+func TestSinkQueriesStopOnAnEndedDayKey(t *testing.T) {
+	l, agent := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	rn.sinkQuery = usageQuery
+	followHub(t, rn)
+	sink := rn.addSink("collector")
+	later := time.Now().Add(21 * time.Hour)
+	l.Now = func() time.Time { return later }
+
+	n := signsDuring(agent, func() {
+		if _, err := l.QuerySink(ctx, sinkquery.Request{Name: sinkquery.Usage, Hours: 24}); !errors.Is(err, laptopdir.ErrDayKeyEnded) {
+			t.Errorf("QuerySink = %v, want laptopdir.ErrDayKeyEnded", err)
+		}
+		if err := l.FollowSink(ctx, func([]byte) error { return nil }); !errors.Is(err, laptopdir.ErrDayKeyEnded) {
+			t.Errorf("FollowSink = %v, want laptopdir.ErrDayKeyEnded", err)
+		}
+	})
+	if n != 0 {
+		t.Errorf("the owner key was asked for %d signatures, want none", n)
+	}
+	if d := sink.dials.Load(); d != 0 {
+		t.Errorf("the sink was dialled %d times", d)
+	}
+}

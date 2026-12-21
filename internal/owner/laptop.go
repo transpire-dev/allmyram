@@ -216,7 +216,7 @@ func (l *Laptop) currentDayKeyLocked(ownerPub ssh.PublicKey) (trust.DayKey, erro
 	case errors.Is(err, errNoDayKey):
 		return trust.DayKey{}, fmt.Errorf("the laptop has no day key yet; run an allmyram command at a terminal to make one")
 	case errors.Is(err, errDayKeyExpired):
-		return trust.DayKey{}, fmt.Errorf("the day key has expired; run an allmyram command at a terminal to renew it")
+		return trust.DayKey{}, laptopdir.DayKeyEnded("the day key has expired; run an allmyram command at a terminal to renew it")
 	}
 	return day, err
 }
