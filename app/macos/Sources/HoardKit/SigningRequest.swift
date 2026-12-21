@@ -21,7 +21,16 @@ public enum SigningRequest {
     /// 9999-12-31T23:59:59Z.
     static let lastFormattableSecond: UInt64 = 253_402_300_799
 
-    static let dayKeyID = "allmyram day key"
+    /// The one principal of a day key's certificate (internal/trust
+    /// DayKeyPrincipal).
+    static let dayKeyPrincipal = "allmyram-day-key"
+
+    /// SSH_CERT_TYPE_USER and SSH_CERT_TYPE_HOST.
+    static let userCertificate: UInt32 = 1
+    static let hostCertificate: UInt32 = 2
+
+    /// How many characters of a requester's own words the prompt shows.
+    static let wordsShown = 60
 
     /// How many ssh strings a certificate's public key takes, by certificate
     /// type; the key's own fields are the only ones that differ between types.
@@ -74,25 +83,65 @@ public enum SigningRequest {
             let keyFields = keyFieldCounts[type], reader.string() != nil  // nonce
         else { return nil }
         for _ in 0..<keyFields where reader.string() == nil { return nil }
-        guard reader.uint64() != nil, reader.uint32() != nil,  // serial, user or host
+        guard reader.uint64() != nil, let certType = reader.uint32(),  // serial, user or host
             let keyIDBytes = reader.string(), let keyID = String(data: keyIDBytes, encoding: .utf8),
-            reader.string() != nil,  // principals
+            let principalsField = reader.string(), let principals = principals(principalsField),
             let after = reader.uint64(), let before = reader.uint64(),
             reader.string() != nil, reader.string() != nil, reader.string() != nil,  // options, extensions, reserved
             reader.string() != nil,  // the signing key
             reader.isAtEnd
         else { return nil }
-        // OpenSSH's "no end" is the all-ones value. Hoard treats any time past
-        // the end of 9999 the same way, as its own display policy, because no
-        // such date formats sensibly: an end that late reads "with no end",
-        // and a start that late makes the request unrecognized.
+        // The all-ones end is OpenSSH's "forever", and the only end the
+        // verifier takes as never expiring. No date past 9999 formats
+        // sensibly, which is Hoard's own limit: a finite end that late is
+        // "after the year 9999", and a start that late makes the request
+        // unrecognized.
         guard after <= lastFormattableSecond else { return nil }
-        let validity = "good from \(time(after, timeZone)) " + (
-            before > lastFormattableSecond ? "with no end" : "until \(time(before, timeZone))")
-        if type == "ssh-ed25519-cert-v01@openssh.com", keyID == dayKeyID {
+        let end = switch before {
+        case UInt64.max: "with no end"
+        case (lastFormattableSecond + 1)...: "until after the year 9999"
+        default: "until \(time(before, timeZone))"
+        }
+        let validity = "good from \(time(after, timeZone)) \(end)"
+        // A day key is what a runner takes for one (internal/trust/verify.go
+        // checkDayCert): a user certificate whose only principal is the day
+        // key's. Its key ID and key type decide nothing.
+        if certType == userCertificate, principals == [dayKeyPrincipal] {
             return "renew allmyram's day key, \(validity)"
         }
-        return "sign a certificate named \"\(keyID)\", \(validity)"
+        let kind = switch certType {
+        case userCertificate: "a user certificate"
+        case hostCertificate: "a host certificate"
+        default: "a certificate"
+        }
+        let names = principals.isEmpty ? "any principal" : "\"\(shown(principals.joined(separator: ", ")))\""
+        return "sign \(kind) that is not allmyram's day key, named \"\(shown(keyID))\", for \(names), \(validity)"
+    }
+
+    /// A certificate's principals field: ssh strings to its end.
+    private static func principals(_ field: Data) -> [String]? {
+        var reader = WireReader(field)
+        var names: [String] = []
+        while !reader.isAtEnd {
+            guard let bytes = reader.string(), let name = String(data: bytes, encoding: .utf8) else { return nil }
+            names.append(name)
+        }
+        return names
+    }
+
+    /// The requester's own words as the prompt may show them, inside its
+    /// quotes: control and format characters (newlines, bidi overrides)
+    /// become spaces, double quotes become single, and past `wordsShown`
+    /// characters it is cut, so it can't pass for the prompt's own words.
+    private static func shown(_ words: String) -> String {
+        var tamed = String(String.UnicodeScalarView(words.unicodeScalars.map { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: " "
+            default: scalar == "\"" ? "'" : scalar
+            }
+        }))
+        if tamed.count > wordsShown { tamed = tamed.prefix(wordsShown) + "…" }
+        return tamed
     }
 
     /// `yyyy-MM-dd HH:mm` in `timeZone`, from seconds since the epoch.

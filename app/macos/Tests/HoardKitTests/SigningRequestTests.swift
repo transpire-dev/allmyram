@@ -79,7 +79,9 @@ import Testing
     }
 
     @Test func truncatedBodiesAreNotRecognized() throws {
-        for name in ["approval.bin", "revocation.bin", "sink-record.bin", "sink-record-clear.bin", "daykey-cert.bin"] {
+        for name in ["approval.bin", "revocation.bin", "sink-record.bin", "sink-record-clear.bin", "daykey-cert.bin",
+                     "daykey-other-key-id.bin", "daykey-id-other-principals.bin", "host-cert-day-key-principal.bin",
+                     "long-key-id.bin"] {
             let data = try Self.fixture(name)
             for cut in [1, 5, data.count / 2, data.count - 1] {
                 #expect(Self.reason(data.prefix(data.count - cut)) == Self.unrecognized, "\(name) minus \(cut)")
@@ -107,26 +109,85 @@ import Testing
             == Self.unrecognized)
     }
 
+    // MARK: what makes a day key
+
+    /// A day key is what a runner takes for one (internal/trust/verify.go
+    /// checkDayCert): a user certificate whose only principal is
+    /// allmyram-day-key. Its key ID says nothing.
+    @Test func aDayKeyCertificateWithAnyKeyIDIsARenewal() throws {
+        #expect(Self.reason(try Self.fixture("daykey-other-key-id.bin"))
+            == "renew allmyram's day key, good from 2026-12-21 22:00 until 2026-12-22 22:00")
+    }
+
+    @Test func theDayKeysIDWithOtherPrincipalsIsNotADayKey() throws {
+        #expect(Self.reason(try Self.fixture("daykey-id-other-principals.bin"))
+            == #"sign a user certificate that is not allmyram's day key, named "allmyram day key", for "allmyram-day-key, root", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
+    }
+
+    @Test func aHostCertificateIsNotADayKey() throws {
+        #expect(Self.reason(try Self.fixture("host-cert-day-key-principal.bin"))
+            == #"sign a host certificate that is not allmyram's day key, named "allmyram day key", for "allmyram-day-key", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
+    }
+
+    /// A key ID is the requester's own words: its control characters and
+    /// quotes go, and it is cut short, so it can't pass for the prompt's.
+    @Test func aLongMultiLineKeyIDIsTamed() throws {
+        let name = "deploy renew allmyram's day key " + String(repeating: "x", count: 28) + "…"
+        #expect(Self.reason(try Self.fixture("long-key-id.bin"))
+            == #"sign a user certificate that is not allmyram's day key, named "\#(name)", for "deploy, root", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
+    }
+
+    @Test func quotesAndControlsInAKeyIDAndPrincipals() {
+        let data = Self.certificate(keyID: "a\"b\tc\u{202E}d", principals: ["p\"1", "p\n2"], after: 0, before: 1)
+        #expect(Self.reason(data)
+            == #"sign a user certificate that is not allmyram's day key, named "a'b c d", for "p'1, p 2", good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
+    }
+
+    @Test func noPrincipalsIsAnyPrincipal() {
+        let data = Self.certificate(keyID: "open", principals: [], after: 0, before: 1)
+        #expect(Self.reason(data)
+            == #"sign a user certificate that is not allmyram's day key, named "open", for any principal, good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
+    }
+
+    @Test func manyPrincipalsAreCutShort() {
+        let principals = (1...30).map { "user\($0)" }
+        let data = Self.certificate(keyID: "many", principals: principals, after: 0, before: 1)
+        let listed = String(principals.joined(separator: ", ").prefix(60)) + "…"
+        #expect(Self.reason(data)
+            == #"sign a user certificate that is not allmyram's day key, named "many", for "\#(listed)", good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
+    }
+
+    @Test func principalsThatDoNotParseAreNotRecognized() {
+        var data = Self.certificate(keyID: "x", principals: ["a"], after: 0, before: 1)
+        // The principals field's one string claims more bytes than it has.
+        let principals = SSHWire.string(SSHWire.string("a"))
+        let broken = SSHWire.string(Data([0, 0, 0, 9]) + Data("a".utf8))
+        let range = try! #require(data.range(of: principals))
+        data.replaceSubrange(range, with: broken)
+        #expect(Self.reason(data) == Self.unrecognized)
+    }
+
     /// A certificate as `ssh.Certificate.SignCert` hands it to the signer.
     static func certificate(
-        type: String = "ssh-ed25519-cert-v01@openssh.com", keyID: String, after: UInt64, before: UInt64
+        type: String = "ssh-ed25519-cert-v01@openssh.com", certType: UInt32 = 1, keyID: String,
+        principals: [String] = ["allmyram-day-key"], after: UInt64, before: UInt64
     ) -> Data {
         func u64(_ v: UInt64) -> Data { withUnsafeBytes(of: v.bigEndian) { Data($0) } }
         func u32(_ v: UInt32) -> Data { withUnsafeBytes(of: v.bigEndian) { Data($0) } }
         let empty = SSHWire.string(Data())
         let fields: [Data] = [
             SSHWire.string(type), SSHWire.string(Data(repeating: 7, count: 32)),
-            SSHWire.string(Data(repeating: 9, count: 32)), u64(0), u32(1), SSHWire.string(keyID),
-            SSHWire.string(SSHWire.string("allmyram-day-key")), u64(after), u64(before),
+            SSHWire.string(Data(repeating: 9, count: 32)), u64(0), u32(certType), SSHWire.string(keyID),
+            SSHWire.string(principals.map { SSHWire.string($0) }.reduce(Data(), +)), u64(after), u64(before),
             empty, empty, empty, SSHWire.string(Data(repeating: 3, count: 51)),
         ]
         return fields.reduce(Data(), +)
     }
 
     @Test func otherCertificateNamesItsKeyID() {
-        let data = Self.certificate(keyID: "SHA256:abc", after: 1_797_000_000, before: 1_797_086_400)
+        let data = Self.certificate(keyID: "SHA256:abc", principals: ["deploy"], after: 1_797_000_000, before: 1_797_086_400)
         #expect(Self.reason(data)
-            == #"sign a certificate named "SHA256:abc", good from 2026-12-11 14:40 until 2026-12-12 14:40"#)
+            == #"sign a user certificate that is not allmyram's day key, named "SHA256:abc", for "deploy", good from 2026-12-11 14:40 until 2026-12-12 14:40"#)
     }
 
     @Test func dayKeyShapedCertificateAYearAheadStillSaysItsDates() {
@@ -135,10 +196,12 @@ import Testing
             == "renew allmyram's day key, good from 2027-12-05 09:46 until 2027-12-06 09:46")
     }
 
+    /// The all-ones end is OpenSSH's "forever", the one end the verifier
+    /// takes as never expiring.
     @Test func certificateWithNoEndSaysSo() {
-        let data = Self.certificate(keyID: "forever", after: 0, before: UInt64.max)
+        let data = Self.certificate(keyID: "forever", principals: ["deploy"], after: 0, before: UInt64.max)
         #expect(Self.reason(data)
-            == #"sign a certificate named "forever", good from 1970-01-01 00:00 with no end"#)
+            == #"sign a user certificate that is not allmyram's day key, named "forever", for "deploy", good from 1970-01-01 00:00 with no end"#)
     }
 
     @Test func certificateWithAnUnknownTypeIsNotRecognized() {
@@ -151,16 +214,17 @@ import Testing
         #expect(Self.reason(data) == Self.unrecognized)
     }
 
-    @Test func validBeforePastTheYear9999SaysNoEnd() {
+    /// A finite end too late to format is still an end.
+    @Test func validBeforePastTheYear9999IsFarInTheFuture() {
         for before in [UInt64.max - 1, UInt64(1) << 63, 253_402_300_800] {
-            let data = Self.certificate(keyID: "far", after: 0, before: before)
+            let data = Self.certificate(keyID: "far", principals: ["deploy"], after: 0, before: before)
             #expect(Self.reason(data)
-                == #"sign a certificate named "far", good from 1970-01-01 00:00 with no end"#, "\(before)")
+                == #"sign a user certificate that is not allmyram's day key, named "far", for "deploy", good from 1970-01-01 00:00 until after the year 9999"#, "\(before)")
         }
     }
 
     @Test func dayKeyShapedCertificateWithNoEndSaysNoEnd() {
-        let data = Self.certificate(keyID: "allmyram day key", after: 1_797_000_000, before: UInt64(1) << 63)
+        let data = Self.certificate(keyID: "allmyram day key", after: 1_797_000_000, before: UInt64.max)
         #expect(Self.reason(data) == "renew allmyram's day key, good from 2026-12-11 14:40 with no end")
     }
 
@@ -172,8 +236,8 @@ import Testing
     }
 
     @Test func lastSecondOfYear9999IsFormatted() {
-        let data = Self.certificate(keyID: "far", after: 0, before: 253_402_300_799)
+        let data = Self.certificate(keyID: "far", principals: ["deploy"], after: 0, before: 253_402_300_799)
         #expect(Self.reason(data)
-            == #"sign a certificate named "far", good from 1970-01-01 00:00 until 9999-12-31 23:59"#)
+            == #"sign a user certificate that is not allmyram's day key, named "far", for "deploy", good from 1970-01-01 00:00 until 9999-12-31 23:59"#)
     }
 }

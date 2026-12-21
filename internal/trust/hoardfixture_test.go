@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -147,6 +148,29 @@ func TestSigningFixtures(t *testing.T) {
 			t.Errorf("daykey-cert.bin is out of date (run go test ./internal/trust -run SigningFixtures -update)\nnow   %+v\nsaved %+v", got, want)
 		}
 	})
+	// Certificates the owner key could be asked to sign by any process that
+	// reaches its agent. Whether one is a day key is what the verifier says:
+	// a user certificate whose only principal is DayKeyPrincipal, whatever
+	// its key ID. Their nonces and keys are fixed, so the bytes never change.
+	dayKeyLike := func(name, keyID string, certType uint32, principals ...string) {
+		t.Run(name, func(t *testing.T) {
+			o := fixtureOwner(t)
+			cert := &ssh.Certificate{
+				Key:             fixtureClientKey(t),
+				CertType:        certType,
+				KeyId:           keyID,
+				ValidPrincipals: principals,
+				ValidAfter:      uint64(signedAt.Unix()),
+				ValidBefore:     uint64(signedAt.Add(trust.DayKeyLifetime).Unix()),
+			}
+			must(t, cert.SignCert(bytes.NewReader(make([]byte, 32)), o))
+			checkSigningFixture(t, name, o.only(t))
+		})
+	}
+	dayKeyLike("daykey-other-key-id.bin", "Xcode license check", ssh.UserCert, trust.DayKeyPrincipal)
+	dayKeyLike("daykey-id-other-principals.bin", "allmyram day key", ssh.UserCert, trust.DayKeyPrincipal, "root")
+	dayKeyLike("host-cert-day-key-principal.bin", "allmyram day key", ssh.HostCert, trust.DayKeyPrincipal)
+	dayKeyLike("long-key-id.bin", "deploy\nrenew allmyram's day key "+strings.Repeat("x", 200), ssh.UserCert, "deploy", "root")
 }
 
 // certPayload is a certificate as SignCert hands it to the signer, field by
