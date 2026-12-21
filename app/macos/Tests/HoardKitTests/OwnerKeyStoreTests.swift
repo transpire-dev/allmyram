@@ -41,10 +41,18 @@ import Testing
         let first = try s.makeOwner(prompts: true)
         let again = try s.makeOwner(prompts: true)
         #expect(again.publicKeyX963 == first.publicKeyX963)
+        // The other policy still reuses the key, which keeps the policy it was made with.
         let other = try s.makeOwner(prompts: false)
-        #expect(other.publicKeyX963 != first.publicKeyX963)
-        #expect(!other.prompts)
-        #expect(s.owner?.publicKeyX963 == other.publicKeyX963)
+        #expect(other.publicKeyX963 == first.publicKeyX963)
+        #expect(other.prompts)
+        #expect(s.owner?.publicKeyX963 == first.publicKeyX963)
+        #expect(s.owner?.prompts == true)
+    }
+
+    @Test func reloadedKeyKeepsStoredPolicy() throws {
+        let dir = Dir()
+        _ = try store(dir).makeOwner(prompts: false)
+        #expect(store(dir).owner?.prompts == false)
     }
 
     @Test func ownerLostWhenHandleDoesNotLoad() throws {
@@ -133,6 +141,18 @@ import Testing
         s.settleLeftover(ownerFingerprint: nil)
         #expect(s.candidate == nil)
         #expect(s.owner?.publicKeyX963 == old.publicKeyX963)
+    }
+
+    @Test func settleLeftoverKeepsTrustedCandidateWhenPromotionFails() throws {
+        let dir = Dir()
+        let s = store(dir)
+        let new = try s.makeCandidate(prompts: true)
+        try FileManager.default.createDirectory(at: dir.owner, withIntermediateDirectories: false)
+        try Data("x".utf8).write(to: dir.owner.appendingPathComponent("blocker"))
+        s.settleLeftover(ownerFingerprint: SSHWire.fingerprint(new.publicKeyX963))
+        #expect(FileManager.default.fileExists(atPath: dir.candidate.path))
+        #expect(s.candidate?.publicKeyX963 == new.publicKeyX963)
+        #expect(s.keys.map(\.publicKeyX963) == [new.publicKeyX963])
     }
 
     @Test func softwareKeySignsVerifiably() throws {

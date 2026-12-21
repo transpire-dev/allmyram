@@ -35,12 +35,12 @@ public enum SSHWire {
     }
 
     /// What `ssh-keygen -l` prints for a public key blob of any type.
-    static func fingerprint(blob: Data) -> String {
+    public static func fingerprint(blob: Data) -> String {
         let digest = Data(SHA256.hash(data: blob)).base64EncodedString()
         return "SHA256:" + digest.replacing("=", with: "")
     }
 
-    static func fingerprint(_ x963: Data) -> String {
+    public static func fingerprint(_ x963: Data) -> String {
         fingerprint(blob: publicKeyBlob(x963))
     }
 

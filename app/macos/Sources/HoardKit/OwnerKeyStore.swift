@@ -69,10 +69,12 @@ public final class OwnerKeyStore: Sendable {
 
     public var candidate: (any OwnerKeySigner)? { load(candidateURL) }
 
-    /// First setup. Reuses a key that loads and has this policy, and
-    /// replaces any other.
+    /// First setup. Reuses any owner key that loads, whatever its policy: the
+    /// laptop may trust it, so its handle is never overwritten. `prompts`
+    /// applies only when the file is missing or doesn't load, and a new key
+    /// is made.
     public func makeOwner(prompts: Bool) throws -> any OwnerKeySigner {
-        if let existing = owner, existing.prompts == prompts { return existing }
+        if let existing = owner { return existing }
         let made = try maker.make(prompts: prompts)
         try write(handle: made.handle, prompts: prompts, to: ownerURL)
         return made.key
@@ -95,12 +97,14 @@ public final class OwnerKeyStore: Sendable {
     }
 
     /// At launch: a candidate left by an interrupted rotation is promoted
-    /// if it is the key allmyram trusts, and deleted if not.
+    /// if it is the key allmyram trusts, and deleted if not. A trusted
+    /// candidate that can't be promoted stays: its file is the only handle
+    /// for that key.
     public func settleLeftover(ownerFingerprint: String?) {
         guard FileManager.default.fileExists(atPath: candidateURL.path) else { return }
         if let ownerFingerprint, let key = candidate,
-           SSHWire.fingerprint(key.publicKeyX963) == ownerFingerprint,
-           (try? promoteCandidate()) != nil {
+           SSHWire.fingerprint(key.publicKeyX963) == ownerFingerprint {
+            try? promoteCandidate()
             return
         }
         try? discardCandidate()
