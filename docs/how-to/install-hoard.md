@@ -49,10 +49,17 @@ with a Set Up button in place of the runs. Adding runners is done with the
     ![Hoard's menu: all well, three runners, and three runs under way](../images/hoard/menu-dark.png#only-dark){ width="441" height="351" }
 
     The window's Hoard tab says more about each runner, the sink and the
-    laptop's keys:
+    laptop's keys, with **Renew Day Key** on the day key's row for when you
+    want a fresh day key now, as before leaving agents running overnight:
 
     ![Hoard's window on the Hoard tab: runners, sink, and this laptop's day key and certificate](../images/hoard/hoard-light.png#only-light){ width="1024" height="678" }
     ![Hoard's window on the Hoard tab: runners, sink, and this laptop's day key and certificate](../images/hoard/hoard-dark.png#only-dark){ width="1024" height="678" }
+
+    The menu offers Renew Day Key too once the day key has under 8 hours
+    left or has ended. When it has ended, Hoard can't ask the sink anything,
+    so the Runs tab says the day key has ended, with the same button, and
+    what it shows is not live. The owner key may ask you to approve the new
+    day key; see [Set up the laptop](set-up-the-laptop.md#day-to-day).
 
 ## Install the command-line tool
 

@@ -235,7 +235,8 @@ includes commands run from scripts or over ssh whose day key has expired,
 such as `cancel`, `status` and `attach`, so such a command can open the
 Hoard app on the Mac. `runs`, `hoard`, `watch` and `serve` never ask for the
 owner key and never start Hoard; a query to the sink with an expired day key
-says to run `allmyram renew-day-key`. If Hoard can't be started, for
+says to run `allmyram renew-day-key`, and Hoard says the day key has ended
+and offers Renew Day Key. If Hoard can't be started, for
 instance in an ssh session with nobody logged in at the screen, the command
 fails with `Hoard holds the owner key and isn't running; open Hoard and try
 again`. If Hoard opened but its agent did not answer within 10 seconds, it
@@ -354,13 +355,19 @@ password alone is enough, so it works with the lid closed and an external
 keyboard. A command with no terminal, such as one an agent runs, waits until
 the day key has expired, then asks (and starts Hoard if it isn't running,
 as [above](#hoard-and-the-owner-key) says). If you're about to leave agents
-running overnight, renew it first, so it lasts the night:
+running overnight, renew it first, so it lasts the night: press **Renew Day
+Key** on the day key's row of Hoard's Hoard tab, or run
 
 ```sh
 allmyram renew-day-key
 ```
 
-It prints the new day key's end. [Certificates and
+which prints the new day key's end. Either way the owner key may ask you to
+approve, wherever it is: Hoard's key shows the dialog above, and a key in
+another ssh-agent asks as that agent does. Hoard's menu offers Renew Day Key
+too once the day key has under 8 hours left or has ended, and once it has
+ended Hoard says so above the runs, with the same button. Hoard renews
+nothing by itself. [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 
 Hoard's owner key can be used only while the Mac is unlocked: it is made with

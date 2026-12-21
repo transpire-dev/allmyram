@@ -554,6 +554,49 @@ because a failed `mv` of `$H` would let the write replace the real
 
 Result:
 
+## 18. Renew Day Key in Hoard
+
+With the laptop set up with Hoard's key and Hoard running. Note the day
+key's end from `allmyram info` first.
+
+1. Hoard's window, Hoard tab. Expect **Renew Day Key** on the day key's
+   row. Choose it. Expect the line `Waiting for the owner key to approve a
+   new day key…` and the button dimmed, then macOS's dialog reading `Hoard is
+   trying to renew allmyram's day key, good from ... until ...`. Answer it.
+   Expect the line to go and, within a few seconds (Hoard starts its
+   `allmyram serve` again), the day key's row to show an end about 24 hours
+   from now. `allmyram info` shows the same end.
+2. Choose **Renew Day Key** again, and Cancel the dialog. Expect `The day
+   key was not renewed` under the rows, with the reason `allmyram
+   renew-day-key` gave (record it), and the day key's row unchanged.
+   `allmyram info` shows the end from step 1.
+3. Choose it once more and answer. Expect the failure line to go and a new
+   end.
+
+Result:
+
+Then the day key ended. Wait until it has (`allmyram info` shows it ended),
+or run this a day after the last renewal, with Hoard running throughout.
+
+4. Open Hoard's Runs tab. Expect one notice above the runs, `Not live: the
+   day key has ended`, saying when it ended, with **Renew Day Key** beside
+   it, and no line starting `Without the sink's figures`. Nothing in the
+   window or the menu may mention a terminal, `allmyram renew-day-key` or a
+   backtick: before this change the Runs tab showed `Not live: lost the
+   sink` with ``the day key has expired; run an allmyram command at a
+   terminal to renew it (or run `allmyram renew-day-key`)``, and a second
+   notice `Without the sink's figures:` with the same words.
+5. Hoard tab. Expect `Not live: the day key has ended` at the head, the day
+   key's row ended with **Renew Day Key**, and the sink's row `could not be
+   asked`. Open the menu: expect the same head line with when it ended, and
+   **Renew Day Key** under it.
+6. Choose **Renew Day Key** in the menu and answer the dialog. Expect the
+   Runs tab's notice and the Hoard tab's head line to go within a few
+   seconds, the runs live again, and the day key's row about 24 hours
+   ahead.
+
+Result:
+
 ## Not covered
 
 The wording of the dialog for a revocation and a sink record is tested

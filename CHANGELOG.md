@@ -218,6 +218,15 @@ number means anything else.
   (`--config`) that shares Hoard's key needs its own `init --new-owner`
   after Hoard replaces the key. See [Set up the
   laptop](docs/how-to/set-up-the-laptop.md).
+- **Renew the day key from Hoard.** The Hoard tab has Renew Day Key on the
+  day key's row; the menu offers it once the day key has under 8 hours left
+  or has ended; and once it has ended the Runs tab says so, once, with the
+  same button, in place of the two notices that told you to run a command
+  at a terminal. It runs `allmyram renew-day-key`, whichever agent holds
+  the owner key, and says why when it fails. Hoard renews nothing by
+  itself. `allmyram serve` marks a sink query an ended day key stopped with
+  `day_key_ended` in the sink's status (see [hoard
+  --json](docs/reference/hoard-json.md)); the CLI's words are unchanged.
 - **A native macOS run shows its target, not a blank image and zero
   limits.** The laptop's ledger records a job's `target`, `allmyram
   serve` sends it in the run's `submit`, and Hoard's details of a
