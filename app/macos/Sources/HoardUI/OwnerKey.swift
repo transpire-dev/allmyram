@@ -59,9 +59,9 @@ public final class OwnerKeyModel {
     public var workingText: String? {
         guard isWorking else { return nil }
         switch work {
-        case .settingUp: return "Making the owner key and setting this laptop up with it…"
+        case .settingUp: return "Setting this laptop up with the owner key…"
         case .reading: return "Reading this laptop's setup…"
-        case .replacing: return "Making the new owner key and setting this laptop up with it…"
+        case .replacing: return "Setting this laptop up with the new owner key…"
         case .cancelling: return "Removing the new key…"
         }
     }

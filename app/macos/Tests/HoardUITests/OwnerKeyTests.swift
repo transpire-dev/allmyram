@@ -1273,7 +1273,7 @@ import Testing
 
         let setUp = Task { await m.setUp() }
         while inits.withLock({ $0 }) < 1 { await Task.yield() }
-        #expect(m.workingText == "Making the owner key and setting this laptop up with it…")
+        #expect(m.workingText == "Setting this laptop up with the owner key…")
         initGate.continuation.yield()
         await setUp.value
         #expect(m.workingText == nil)
@@ -1291,7 +1291,7 @@ import Testing
 
         let replace = m.confirmReplace()
         while inits.withLock({ $0 }) < 2 { await Task.yield() }
-        #expect(m.workingText == "Making the new owner key and setting this laptop up with it…")
+        #expect(m.workingText == "Setting this laptop up with the new owner key…")
         initGate.continuation.yield()
         await replace.value
         #expect(m.workingText == nil)
