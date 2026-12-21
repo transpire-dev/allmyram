@@ -630,6 +630,93 @@ import Testing
         #expect(changed == 1)
     }
 
+    /// The laptop went back to the old key after `init` took the new one:
+    /// Try Again runs `init` again rather than promoting a key nothing trusts.
+    @Test func promotionOnlyRetryChecksTheLaptopStillTrustsTheCandidate() async throws {
+        let dir = Dir()
+        let (cli, oldFP) = try inHoard(dir)
+        let owner = dir.owner
+        cli.change {
+            $0.duringInit = {
+                try? FileManager.default.removeItem(at: owner)
+                try? FileManager.default.createDirectory(at: owner.appendingPathComponent("in-the-way"),
+                                                         withIntermediateDirectories: true)
+            }
+        }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.replace()
+        let candidateFP = fingerprint(try #require(dir.store.candidate))
+
+        try FileManager.default.removeItem(at: owner)
+        cli.change {
+            $0.duringInit = nil
+            $0.state.ownerFingerprint = oldFP
+        }
+        await m.replace()
+        #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true), .init(fingerprint: candidateFP, newOwner: true)])
+        #expect(fingerprint(try #require(dir.store.owner)) == candidateFP)
+        #expect(m.outcome?.isDone == true)
+    }
+
+    @Test func replaceLeavesAnUnreadableCandidateAlone() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        cli.change {
+            $0.initError = "allmyram init: the owner key refused to sign"
+            $0.recordsOwnerBeforeFailing = true
+        }
+        let m = model(dir, cli)
+        await m.refresh()
+        await m.replace()
+        let candidate = dir.url.appendingPathComponent("owner-key.new")
+        let before = try Data(contentsOf: candidate)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: candidate.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path) }
+
+        cli.change { $0.initError = nil }
+        await m.replace()
+        #expect(cli.calls.count == 1)
+        guard case .failed(let text)? = m.outcome else {
+            Issue.record("replace with an unreadable candidate should fail, got \(String(describing: m.outcome))")
+            return
+        }
+        #expect(text.hasPrefix("Hoard could not read or make the new owner key: "))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: candidate.path)
+        #expect(try Data(contentsOf: candidate) == before)
+    }
+
+    @Test func askingToReplaceReadsTheLaptopFirst() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        cli.change { $0.state.runners.append("alpha") }
+        await m.askToReplace()
+        #expect(m.isAskingToReplace)
+        #expect(m.replaceQuestion.contains("the runners smaug, onyx and alpha,"))
+    }
+
+    @Test func askingToReplaceWhenTheLaptopCannotBeReadAsksNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.askToReplace()
+        #expect(!m.isAskingToReplace)
+        #expect(m.place == .unknown)
+    }
+
+    @Test func anEquivalentPathToHoardsSocketIsHoards() async throws {
+        let dir = Dir()
+        let fp = fingerprint(try dir.store.makeOwner(prompts: true))
+        let m = model(dir, FakeCLI(Self.state(owner: fp, socket: "/Users/someone/Library/Application Support/Hoard/./agent.sock")))
+        await m.refresh()
+        #expect(m.place == .inHoard(prompts: true))
+        #expect(m.replaceConfirmTitle == "Make New Key")
+    }
+
     @Test func callsWhileWorkingDoNothing() async throws {
         let dir = Dir()
         let gate = AsyncStream<Void>.makeStream()

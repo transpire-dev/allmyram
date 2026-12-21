@@ -115,7 +115,7 @@ public final class OwnerKeyModel {
         }
         if !s.setUp {
             place = .notSetUp
-        } else if s.ownerAgentSocket != agentSocket {
+        } else if !isHoardsSocket(s.ownerAgentSocket) {
             place = .otherAgent(socket: s.ownerAgentSocket)
         } else if store == nil {
             // Hoard's agent holds the key, but this Hoard can't see its keys.
@@ -246,7 +246,16 @@ public final class OwnerKeyModel {
 
     private var trustsAnotherAgent: Bool {
         guard let s = lastState else { return false }
-        return s.setUp && s.ownerAgentSocket != agentSocket
+        return s.setUp && !isHoardsSocket(s.ownerAgentSocket)
+    }
+
+    /// Whether client.json's socket is Hoard's. The CLI saves a path given
+    /// to `init` as typed, so `.` and `..` are taken out before comparing;
+    /// empty is the agent at `$SSH_AUTH_SOCK`, never Hoard's.
+    private func isHoardsSocket(_ socket: String) -> Bool {
+        guard !socket.isEmpty else { return false }
+        return URL(fileURLWithPath: socket).standardizedFileURL.path
+            == URL(fileURLWithPath: agentSocket).standardizedFileURL.path
     }
 
     /// Asked before a replacement: every runner and sink it drops.
@@ -261,6 +270,14 @@ public final class OwnerKeyModel {
         if !sinks.isEmpty { dropped.append((sinks.count == 1 ? "the sink " : "the sinks ") + Self.listed(sinks)) }
         if dropped.isEmpty { return lead + " No runners or sinks have joined, so nothing will be dropped." }
         return lead + " This laptop will drop \(dropped.joined(separator: ", and ")); rejoin each one afterwards."
+    }
+
+    /// Reads the laptop again, so the question names every runner and sink
+    /// joined since, then asks it. Asks nothing when the laptop can't be read.
+    public func askToReplace() async {
+        guard !isWorking else { return }
+        await refresh()
+        if replaceButtonTitle != nil { isAskingToReplace = true }
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
@@ -285,13 +302,19 @@ public final class OwnerKeyModel {
         replacing = true
         let key: any OwnerKeySigner
         do {
-            key = try store.candidate ?? store.makeCandidate(prompts: buildPrompts)
+            key = try store.candidateForReplacement(prompts: buildPrompts)
         } catch {
-            outcome = .failed("Hoard could not make the new owner key: \(error.localizedDescription)")
+            outcome = .failed("Hoard could not read or make the new owner key: \(error.localizedDescription)")
             await refresh()
             return
         }
         let fingerprint = SSHWire.fingerprint(key.publicKeyX963)
+        if initDoneForCandidate != nil {
+            // Only promote if the laptop still trusts the candidate; if it
+            // has moved on, init makes it trust the candidate again.
+            await refresh()
+            if stateError != nil || lastState?.ownerFingerprint != fingerprint { initDoneForCandidate = nil }
+        }
         let result: InitOutcome
         if let done = initDoneForCandidate, done.fingerprint == fingerprint {
             result = done.outcome

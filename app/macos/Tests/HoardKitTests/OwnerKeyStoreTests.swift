@@ -204,6 +204,35 @@ import Testing
         #expect(try Data(contentsOf: dir.candidate) == before)
     }
 
+    @Test func candidateForReplacementReusesOneThatLoads() throws {
+        let dir = Dir()
+        let s = store(dir)
+        let made = try s.candidateForReplacement(prompts: true)
+        #expect(try s.candidateForReplacement(prompts: false).publicKeyX963 == made.publicKeyX963)
+        #expect(s.candidate?.prompts == true)
+    }
+
+    @Test func candidateForReplacementReplacesOneThatDoesNotLoad() throws {
+        let dir = Dir()
+        let s = store(dir)
+        try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
+        try Data("not a key".utf8).write(to: dir.candidate)
+        let made = try s.candidateForReplacement(prompts: false)
+        #expect(s.candidate?.publicKeyX963 == made.publicKeyX963)
+    }
+
+    @Test func candidateForReplacementLeavesAnUnreadableFileAlone() throws {
+        let dir = Dir()
+        let s = store(dir)
+        _ = try s.makeCandidate(prompts: true)
+        let before = try Data(contentsOf: dir.candidate)
+        let unlock = try lock(dir.candidate)
+        defer { unlock() }
+        #expect(throws: (any Error).self) { try s.candidateForReplacement(prompts: true) }
+        unlock()
+        #expect(try Data(contentsOf: dir.candidate) == before)
+    }
+
     @Test func softwareKeySignsVerifiably() throws {
         let key = SoftwareOwnerKey(prompts: false)
         let sig = try key.signature(for: Data("hello".utf8), reason: "test")

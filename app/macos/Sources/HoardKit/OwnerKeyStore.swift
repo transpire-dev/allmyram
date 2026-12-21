@@ -128,6 +128,18 @@ public final class OwnerKeyStore: Sendable {
         return made.key
     }
 
+    /// The candidate for a replacement: one left by an earlier attempt when
+    /// it loads, whatever its policy, since `init` may already have made the
+    /// laptop trust it; else a new one. Throws, leaving the file alone,
+    /// when it is there but can't be read.
+    public func candidateForReplacement(prompts: Bool) throws -> any OwnerKeySigner {
+        switch read(candidateURL) {
+        case .key(let existing): return existing
+        case .unreadable(let error): throw error
+        case .missing, .unusable: return try makeCandidate(prompts: prompts)
+        }
+    }
+
     /// `owner-key.new` becomes `owner-key`, atomically.
     public func promoteCandidate() throws {
         try rename(candidateURL, to: ownerURL)
