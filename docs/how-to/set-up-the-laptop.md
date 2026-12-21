@@ -141,6 +141,9 @@ With Hoard:
    ssh-agent?" and tells you to run `allmyram init --owner-key …` in a
    terminal instead.
 
+    ![Hoard's setup screen: the title Set up this laptop, a paragraph about the owner key in the Secure Enclave, and a Set Up button](../images/hoard/setup-light.png#only-light){ width="1024" height="678" }
+    ![Hoard's setup screen: the title Set up this laptop, a paragraph about the owner key in the Secure Enclave, and a Set Up button](../images/hoard/setup-dark.png#only-dark){ width="1024" height="678" }
+
 2. Choose **Set Up**. Hoard makes the owner key, or reuses one it already
    made, and runs `allmyram init` with it, showing `Setting this laptop up
    with the owner key…`. macOS asks you to approve twice: once to approve
@@ -150,6 +153,9 @@ With Hoard:
    in a terminal and paste the invite into `sudo allmyram-warden install
    --name NAME --join` on the runner (`allmyram install --name NAME --join`
    on a Mac). Choose **Done**; the window then shows the runs.
+
+    ![Hoard's setup screen after Set Up: This laptop is set up, the owner key's and client key's fingerprints, what to do next, and a Done button](../images/hoard/setup-done-light.png#only-light){ width="1024" height="678" }
+    ![Hoard's setup screen after Set Up: This laptop is set up, the owner key's and client key's fingerprints, what to do next, and a Done button](../images/hoard/setup-done-dark.png#only-dark){ width="1024" height="678" }
 
     If `init` fails, the screen says `Setup did not finish` with `init`'s
     error text, and the button reads **Try Again**. The key Hoard made is
@@ -226,10 +232,10 @@ else: it can't add, remove or lock keys, and it isn't meant to be your
 A command that needs the owner key, or that asks the agent for it, such as
 `info`, starts Hoard if Hoard holds the key and isn't running. That
 includes commands run from scripts or over ssh whose day key has expired,
-such as `cancel`, `status` and `attach`, so such a command
-can open the Hoard app on the Mac. `runs`, `hoard`, `watch` and `serve`
-never ask for the owner key and never start Hoard; a query to the sink with
-an expired day key says to run `allmyram renew-day-key`. If Hoard can't be started, for
+such as `cancel`, `status` and `attach`, so such a command can open the
+Hoard app on the Mac. `runs`, `hoard`, `watch` and `serve` never ask for the
+owner key and never start Hoard; a query to the sink with an expired day key
+says to run `allmyram renew-day-key`. If Hoard can't be started, for
 instance in an ssh session with nobody logged in at the screen, the command
 fails with `Hoard holds the owner key and isn't running; open Hoard and try
 again`. Hoard is not a login item: after a reboot, the first command that
@@ -239,12 +245,12 @@ needs the owner key starts it.
 
 Each signature of the owner key waits for your password, Touch ID or Apple
 Watch. macOS accepts the account password alone for this prompt, so a
-closed lid with an external keyboard needs no fingerprint. The key is made this way by a build-time setting of
-Hoard that is on in this build. A key keeps the policy it was made with for
-life: a later build with the setting off changes nothing for a laptop already
-set up. Settings (from the menu-bar item; the window scrolls, so scroll
-to the Owner Key section) says whether the key in Hoard asks and
-whether a new one would.
+closed lid with an external keyboard needs no fingerprint. The key is made
+this way by a build-time setting of Hoard that is on in this build. A key
+keeps the policy it was made with for life: a later build with the setting
+off changes nothing for a laptop already set up. Settings (from the
+menu-bar item; the window scrolls, so scroll to the Owner Key section) says
+whether the key in Hoard asks and whether a new one would.
 
 The key can't be copied off the Mac whether or not it asks. Any process
 running as you can ask the key for a signature, or load its handle and ask
@@ -290,7 +296,8 @@ Hoard, Try Again does that.
 - **`... Hoard is replacing its owner key; finish that in Hoard's Settings
   first`** A replacement in Hoard's Settings is part-way. Finish it, or
   Cancel it, there.
-- **`the ssh-agent would not sign`** You cancelled the macOS prompt. Run `init` again, or choose Try Again.
+- **`the ssh-agent would not sign`** You cancelled the macOS prompt. Run
+  `init` again, or choose Try Again.
 - **`--agent-socket needs --owner-key to say which key in that agent is the
   owner key`** An agent named with `--agent-socket` always needs the key
   named too, however many keys it holds; add `--owner-key SHA256:...`.
@@ -338,13 +345,12 @@ It prints the new day key's end. [Certificates and
 clocks](../reference/cli.md#certificates-and-clocks) has the rules.
 
 Hoard's owner key can be used only while the Mac is unlocked: it is made with
-the access rule "when unlocked, this device only". While the screen is
-locked the Secure Enclave refuses to use it, whatever the prompt setting,
-so a renewal from an ssh session or a script is expected to fail until
-someone unlocks the Mac. (Making a key while the Mac is locked has been
-seen to fail; using an existing key while locked has not been tried.)
-Unlock the Mac and run the command again. A key in another ssh-agent
-follows that agent's rules.
+the access rule "when unlocked, this device only". Making a key while the
+Mac was locked was refused in a test. Using an existing key while the
+screen is locked has not been tried, and is expected to be refused too,
+whatever the prompt setting, so a renewal from an ssh session or a script
+is expected to fail until someone unlocks the Mac. Unlock the Mac and run
+the command again. A key in another ssh-agent follows that agent's rules.
 
 ## Install the agent skill
 

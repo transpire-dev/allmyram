@@ -63,8 +63,8 @@ Settings. To use `allmyram` in Terminal as well:
    at `~/.local/bin/allmyram` now, for instance that the command is not
    installed.
 
-    ![Hoard's Settings: using the allmyram inside Hoard, and the Install Command-Line Tool button](../images/hoard/settings-light.png#only-light){ width="540" height="413" }
-    ![Hoard's Settings: using the allmyram inside Hoard, and the Install Command-Line Tool button](../images/hoard/settings-dark.png#only-dark){ width="540" height="413" }
+    ![Hoard's Settings: the path to allmyram, the Owner Key section saying the key is in Hoard with a Make a New Owner Key button, and the Install Command-Line Tool button](../images/hoard/settings-light.png#only-light){ width="540" height="670" }
+    ![Hoard's Settings: the path to allmyram, the Owner Key section saying the key is in Hoard with a Make a New Owner Key button, and the Install Command-Line Tool button](../images/hoard/settings-dark.png#only-dark){ width="540" height="670" }
 
 2. Choose Install Command-Line Tool. Hoard makes `~/.local/bin/allmyram` a
    link to the copy inside Hoard, creating the directory if needed. When a

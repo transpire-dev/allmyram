@@ -96,9 +96,9 @@ To start again with a new owner key, in Hoard:
    Again**, and **Cancel** while Hoard can verify that the laptop does not
    yet name the new key; otherwise the sheet offers **Close**, which
    dismisses it and leaves the new key as it is, and Try Again, which
-   retries once the reported problem is resolved. Cancel says why when it keeps the key. If a runner or
-   sink joined, or the owner key changed, since you confirmed, Try Again
-   runs nothing and says `This laptop's runners, sinks or owner key have
+   retries once the reported problem is resolved. Cancel says why when it
+   keeps the key. If a runner or sink joined, or the owner key changed,
+   since you confirmed, Try Again runs nothing and says `This laptop's runners, sinks or owner key have
    changed since you confirmed`; Try Again once more shows the question with
    what it would drop now. When it succeeds the sheet says `Hoard holds the
    new owner key` and lists the rejoin steps; choose **Done**.

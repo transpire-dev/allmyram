@@ -132,8 +132,8 @@ takes.
 
 1. `allmyram renew-day-key`, with Hoard running and its owner logged in.
 2. Expect macOS's dialog to read `Hoard is trying to renew allmyram's day
-   key, good from YYYY-MM-DD HH:MM until YYYY-MM-DD HH:MM.`, in local time,
-   the two times 24 hours and a few minutes apart, with a password field
+   key, good from 2026-12-21 22:00 until 2026-12-22 22:05.` (an example;
+   the times are local time, 24 hours and a few minutes apart), with a password field
    and a Cancel button. Type the account password.
 3. Expect the command to print the new day key's end, and `allmyram info`
    to show a day key with about 24 hours left.
@@ -170,9 +170,10 @@ Result:
    since it asks the agent whether it holds the owner key, and to print
    `agent: offers the owner key`. Quit Hoard once more.
 4. With nobody logged in at the screen (log out at the Mac, then ssh in
-   from another machine), `allmyram renew-day-key`. Expect it to fail with `allmyram renew-day-key: ` and a message that begins
-   `Hoard holds the owner key and isn't running; open Hoard and try again` (when Hoard's launch itself failed
-   the launch error follows), and no Hoard window. This variant needs Remote
+   from another machine), `allmyram renew-day-key`. Expect it to fail with
+   `allmyram renew-day-key: ` and a message that begins `Hoard holds the
+   owner key and isn't running; open Hoard and try again` (when Hoard's
+   launch itself failed, the launch error follows), and no Hoard window. This variant needs Remote
    Login turned on, to ssh in with nobody at the screen. Log back in at the
    Mac before the next check, which needs the desktop.
 
@@ -214,9 +215,10 @@ with a sink](../how-to/collect-telemetry-with-a-sink.md).
 5. Rejoin the runner as the step says. Expect `NAME joined`, and `allmyram
    run --runner NAME ...` to work. Rejoin the sink too, if there was one,
    with its own invite: compare the fingerprints, approve the invite and
-   then the sink-record signature (after a successful join, cancelling the signature can still print `sink
-   NAME joined`, followed by an activation error, and the command exits
-   non-zero). Then show telemetry reaching the sink after the rejoin, by
+   then the sink-record signature. If you cancel the signature, the join
+   still counts: the command prints `sink NAME joined`, then an error that
+   the sink is recorded on the laptop but making it the runners' sink
+   failed, and exits 1. Then show telemetry reaching the sink after the rejoin, by
    running a job on the runner and seeing its output in the sink's data
    (`allmyram hoard` reads the sink only with DuckDB set up, see [Collect
    telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md); a
