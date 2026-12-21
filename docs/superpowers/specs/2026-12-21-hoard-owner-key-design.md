@@ -120,9 +120,15 @@ names the runners and sinks that will be dropped, asks for confirmation,
 makes a key, runs `allmyram init --new-owner`, and says how to rejoin each
 runner and the sink.
 
-A Hoard key that still works is never replaced from Hoard. Someone who
-wants to retire one sets the laptop up with a key in another agent
-(`init --new-owner --owner-key … --agent-socket …`).
+**Making the key again.** Make a New Owner Key… is in the Owner Key
+section whatever state the key is in (Gavin, 2026-12-21), since a working
+key has to be replaced to change whether it prompts. Next to it Settings
+says whether the current key prompts and whether a new one would. The
+steps are the same as for a lost key: the runners and sinks to be dropped,
+a confirmation, the new key, `init --new-owner`, then how to rejoin each.
+With the prompt on, the new key asks twice during this, as `init` does.
+If `init` fails, the old key stays the owner key and the sheet offers Try
+Again or Cancel.
 
 ## Approaches
 
@@ -179,17 +185,22 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   `~/Library/Application Support/Hoard/owner-key`, mode 0600. No keychain
   item, so no entitlement. Checked on 2026-12-21: an unsigned Swift script
   made a key, reloaded it from the handle and signed.
-- One key. Hoard makes a key only when it has none that loads: Set Up and
-  Move to Hoard… reuse a handle that still loads, and replace a file that
-  no longer does. A working enclave key is never rotated, since it can't
-  have been copied, so the agent never serves two keys.
+- One owner key, and for the length of a replacement a second, the
+  candidate. Set Up reuses a handle that still loads. Move to Hoard… and
+  Make a New Owner Key… make a candidate, saved beside the owner key as
+  `owner-key.new`; the agent offers both keys while Hoard runs
+  `init --new-owner` with the candidate's fingerprint. When `init`
+  succeeds the candidate's file replaces `owner-key`. On Cancel it is
+  deleted. At launch, a leftover candidate that `owner.pub` names is
+  promoted, and any other is deleted.
 
 ### The agent
 
 - Hoard listens on `~/Library/Application Support/Hoard/agent.sock`, in a
   directory of mode 0700, from launch to quit, with or without a key.
-- It answers two ssh-agent requests: list identities (the one key, or none
-  when Hoard has no key that loads) and sign with that key. Every other request gets the protocol's failure reply:
+- It answers two ssh-agent requests: list identities (the owner key, a
+  candidate during a replacement, or none when Hoard has no key that
+  loads) and sign with one of them. Every other request gets the protocol's failure reply:
   no adding, removing or locking keys.
 - It signs whatever data it is asked to. It reads the data only to word
   the prompt.
@@ -203,7 +214,7 @@ the prompt must not need Touch ID. The rest below is Bot's call.
 - The socket's path is a constant the Go code knows (darwin only).
 - `init` with neither `--owner-key` nor `--agent-socket`: ask Hoard's
   socket for its keys. Exactly one: use it, and save the socket as
-  `owner_agent_socket`. None, or no Hoard: the message above. With
+  `owner_agent_socket`. None or two, or no Hoard: the message above. With
   `--agent-socket` alone, `init` asks for `--owner-key` as it does today.
 - `init --new-owner` refuses, before changing any file, a key that is
   already this laptop's owner key: it would drop every runner and gain
@@ -261,6 +272,9 @@ the prompt must not need Touch ID. The rest below is Bot's call.
   socket path; the start-Hoard-and-retry path with the launcher injected.
 - The setup screen and the Settings section, in the app's existing UI
   tests.
+- A replacement end to end with software keys: the agent offers both, the
+  candidate is promoted on success, the old key survives a failed `init`
+  and a Cancel, and a leftover candidate is settled at launch.
 - The wording of each kind of prompt, from the data to be signed, without
   the enclave. The dialog itself is checked by hand on the acceptance
   page, with the lid closed and an external keyboard.
