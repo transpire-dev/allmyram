@@ -27,6 +27,12 @@ needs a Mac with no `client.json`: move
 `~/.config/allmyram` aside (`mv ~/.config/allmyram ~/.config/allmyram.before`)
 and, to start Hoard clean, `~/Library/Application Support/Hoard` too.
 
+`allmyram` in the commands below is the copy inside Hoard. Use Settings'
+Install Command-Line Tool once Hoard is installed, which puts it on the
+`PATH` (check 2 runs `allmyram info` after setup, so install it before
+then), or run `/Applications/Hoard.app/Contents/Helpers/allmyram` in its
+place.
+
 Hoard's socket, in the commands below:
 
 ```sh
@@ -162,14 +168,18 @@ if there is one.
    `owner-key.new`.
 3. Choose it again and confirm. Answer both macOS prompts. Expect `Hoard
    holds the new owner key`, the new fingerprints, and one rejoin step for
-   the runner (and the sink): run `allmyram invite` here, paste the
-   invite into `allmyram-warden install --name NAME --join` on the runner.
+   the runner (and the sink): run `allmyram invite` here, paste the invite
+   into `sudo allmyram-warden install --name NAME --join` on a Linux runner
+   (`allmyram install --name NAME --join` on a Mac); for the sink,
+   `allmyram invite --sink` and `sudo allmyram-warden install --role sink
+   --name NAME --join` (`allmyram install --role sink --name NAME --join` on
+   a Mac).
 4. `allmyram info`. Expect the new owner key, no runners, and
    `agent: offers the owner key`. `ls` shows `owner-key` and no
-   `owner-key.new`. `allmyram status --runner NAME` (or `run`) fails: the
-   runner still trusts the old key.
+   `owner-key.new`.
 5. Rejoin the runner as the step says. Expect `NAME joined`, and `allmyram
-   run --runner NAME ...` to work. Add the sink again, if there was one.
+   run --runner NAME ...` to work. Rejoin the sink too, if there was one,
+   with its own invite, and expect `sink NAME joined`.
 
 Result:
 

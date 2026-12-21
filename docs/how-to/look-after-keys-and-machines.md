@@ -71,8 +71,10 @@ with `the ssh-agent would not sign`, treat it as lost.
 To start again with a new owner key, in Hoard:
 
 1. Open Hoard's Settings. In the Owner Key section choose **Make a New Owner
-   Key…**. It is there whatever state the key is in, since a working key has
-   to be replaced to change whether it asks.
+   Key…**, which is there whether the key in Hoard works or is lost, since a
+   working key has to be replaced to change whether it asks. For a laptop
+   whose key is in another ssh-agent the button is **Move to Hoard…**, which
+   does the same.
 2. Hoard names the runners and sinks that will be dropped. Confirm. It makes
    a key and runs `allmyram init --new-owner`. The new key asks you to
    approve twice during this. If `init` fails, the sheet offers Try Again
@@ -88,8 +90,8 @@ To start again with a new owner key, in Hoard:
    the old one.
 
 A second client config (`--config`) set up from Hoard's key is not updated
-when Hoard replaces it, and can no longer renew: run `allmyram --config PATH
-init --new-owner` for it.
+when Hoard replaces it, and can no longer renew: run `allmyram init
+--config PATH --new-owner` for it.
 
 With a key in another agent, or with no Hoard, make the new key in that
 agent and copy its fingerprint, as in [Using another

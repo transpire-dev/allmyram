@@ -125,8 +125,8 @@ covers first setup and what the key's prompt protects. For a key in Hoard
 the section says whether macOS asks you to approve each signature and
 whether a new key would. It offers:
 
-- **Make a New Owner Key…**, whatever state the key is in. A working key
-  has to be replaced to change whether it asks. Hoard names the runners and
+- **Make a New Owner Key…**, for a key in Hoard whether it works or is
+  lost. A working key has to be replaced to change whether it asks. Hoard names the runners and
   sinks that will be dropped, asks you to confirm, makes a key, runs
   `allmyram init --new-owner` and lists how to rejoin each runner and the
   sink. [The owner key is

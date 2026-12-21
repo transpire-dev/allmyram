@@ -154,8 +154,9 @@ number means anything else.
 - **A command that needs the owner key starts Hoard** when the laptop's
   owner key is in Hoard and Hoard isn't running, and waits a few seconds for
   its agent. That includes commands run from scripts or over ssh with an
-  expired day key (`cancel`, `status`, `attach`, `runs`), which can
-  therefore open an app on the Mac. When Hoard can't be started, the
+  expired day key (`cancel`, `status`, `attach`), which can therefore open
+  an app on the Mac. `runs`, `hoard`, `watch` and `serve` never ask for the
+  owner key and start nothing. When Hoard can't be started, the
   command fails with `Hoard holds the owner key and isn't running; open
   Hoard and try again`. `info`'s `agent:` line says so, and says when
   Hoard's key is lost.

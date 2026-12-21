@@ -22,8 +22,8 @@ allmyram setup-state [--config PATH]
 The command reads the laptop's files and nothing else. It never contacts an
 ssh-agent, never starts Hoard and never asks the owner key for anything, so
 it is safe to run at any time. A laptop with no `client.json` is not set up,
-which is not an error. A `client.json` with no readable `owner.pub` beside
-it is, and exits 1.
+which is not an error. A `client.json` whose owner public key, `owner.pub`
+beside it by default, can't be read is, and exits 1.
 
 ## JSON
 
@@ -39,7 +39,7 @@ meaning.
 | Field | Meaning |
 |---|---|
 | `set_up` | `true` when `client.json` exists |
-| `owner_fingerprint` | the fingerprint of `owner.pub`, the owner key this laptop trusts; empty when not set up |
+| `owner_fingerprint` | the fingerprint of the owner public key, `owner.pub` by default, that this laptop trusts; empty when not set up |
 | `owner_agent_socket` | `owner_agent_socket` in `client.json`, as written: the socket of the ssh-agent that holds the owner key. Empty when it is unset, in which case commands use `$SSH_AUTH_SOCK`, and when the laptop is not set up |
 | `runners` | the names of the runners in `client.json`, sorted; `[]` when none |
 | `sinks` | the names of the sinks in `client.json`, sorted; `[]` when none |

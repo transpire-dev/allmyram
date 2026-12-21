@@ -174,18 +174,19 @@ owner key there.
 
 ### From a terminal
 
-On a laptop with Hoard, `allmyram init` with no flags does the same as
-Set Up, with the key Hoard already holds:
+Set Up runs `allmyram init` for you, so the laptop is set up once it
+finishes. `init` with no `--owner-key` uses the key Hoard holds, which
+Hoard makes when you choose Set Up. That serves a second client config that
+shares Hoard's key:
 
 ```sh
-allmyram init
+allmyram init --config PATH
 ```
 
-It uses Hoard's key, which Hoard makes when you choose Set Up, so run Set
-Up first; a laptop with no Hoard key gets an error that says to open Hoard
-and choose Set Up, or to pass `--owner-key` for a key in another agent.
-Hoard starts if it isn't running. `--json` prints the result as one JSON
-object. [`allmyram init`](../reference/cli.md#allmyram-init) has the flags.
+A Mac where Hoard has made no key gets an error that says to open Hoard and
+choose Set Up, or to pass `--owner-key` for a key in another agent. Hoard
+starts if it isn't running. `--json` prints the result as one JSON object.
+[`allmyram init`](../reference/cli.md#allmyram-init) has the flags.
 
 ## Hoard and the owner key
 
@@ -210,8 +211,10 @@ else: it can't add, remove or lock keys, and it isn't meant to be your
 
 A command that needs the owner key, or that asks the agent for it, such as
 `info`, starts Hoard if Hoard holds the key and isn't running. That includes commands run from scripts or over ssh whose day
-key has expired, such as `cancel`, `status`, `attach` and `runs`, so such a
-command can open the Hoard app on the Mac. If Hoard can't be started, for
+key has expired, such as `cancel`, `status` and `attach`, so such a command
+can open the Hoard app on the Mac. `runs`, `hoard`, `watch` and `serve`
+never ask for the owner key and never start Hoard; with an expired day key
+they say to run `allmyram renew-day-key`. If Hoard can't be started, for
 instance in an ssh session with nobody logged in at the screen, the command
 fails with `Hoard holds the owner key and isn't running; open Hoard and try
 again`. Hoard is not a login item: after a reboot, the first command that
@@ -258,8 +261,8 @@ Hoard, Try Again does that.
 - **`the ssh-agent would not sign`** You cancelled the macOS prompt, or it
   timed out. Run `init` again, or choose Try Again.
 - **`--agent-socket needs --owner-key to say which key in that agent is the
-  owner key`** Another agent holds several keys; name the owner key with
-  `--owner-key`.
+  owner key`** An agent named with `--agent-socket` always needs the key
+  named too, however many keys it holds; add `--owner-key SHA256:...`.
 - **`... owner.pub exists: this laptop already has an owner`** The laptop
   is already set up; `allmyram info` shows with which key. To replace the
   owner key, see [The owner key is
@@ -411,4 +414,4 @@ be kept.
 
 A second client config (`--config`) that shares Hoard's key is not updated
 when Hoard replaces the key, and can no longer renew: it needs its own
-`allmyram --config PATH init --new-owner`.
+`allmyram init --config PATH --new-owner`.
