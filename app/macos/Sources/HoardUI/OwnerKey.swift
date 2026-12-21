@@ -1,6 +1,7 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
+import CryptoKit
 import Foundation
 import HoardKit
 import Observation
@@ -20,6 +21,10 @@ public final class OwnerKeyModel {
         case inHoard(prompts: Bool)
         /// The laptop trusts Hoard's agent, but Hoard has no key it names.
         case lost
+        /// The laptop trusts Hoard's agent, and Hoard has a key file it
+        /// could not use just now, for this reason: macOS refuses the
+        /// Secure Enclave's keys while the Mac is locked.
+        case unusableNow(reason: String)
         /// The laptop trusts a key in another agent; an empty socket is the
         /// agent at `$SSH_AUTH_SOCK`.
         case otherAgent(socket: String)
@@ -47,10 +52,19 @@ public final class OwnerKeyModel {
     @ObservationIgnored private let state: @Sendable () async throws -> SetupState
     @ObservationIgnored private let initLaptop: @Sendable (_ fingerprint: String, _ newOwner: Bool) async throws -> InitOutcome
 
-    /// Called once `init` has rewritten the laptop's setup, by Set Up or by a
-    /// replacement (even one whose promotion is still to finish), so the app
-    /// restarts `serve` with it.
+    /// Called once the laptop's setup has changed, so the app restarts
+    /// `serve` with it: when `init` has rewritten it, by Set Up or by a
+    /// replacement (even one whose promotion is still to finish), and when
+    /// a read finds it set up, or set up with another owner key, by
+    /// something else, such as `allmyram init` in a terminal.
     @ObservationIgnored public var onChanged: (@MainActor () -> Void)?
+
+    /// The setup `onChanged` last announced, or the first read found.
+    private struct AnnouncedSetup: Equatable {
+        var setUp: Bool
+        var ownerFingerprint: String
+    }
+    @ObservationIgnored private var announced: AnnouncedSetup?
 
     public private(set) var place: Place = .unknown
     public private(set) var isWorking = false
@@ -95,6 +109,8 @@ public final class OwnerKeyModel {
     private var stateError: String?
     private var owner: HeldKey?
     private var candidate: HeldKey?
+    /// Why a key file Hoard has could not be used; nil when none failed.
+    private var keyFileError: String?
     private var lastAction: Action?
     /// A replacement has started and has neither finished nor been cancelled.
     private var replacing = false
@@ -190,7 +206,30 @@ public final class OwnerKeyModel {
             stateError = e.description
         }
         updatePlace()
+        if case .success(let s) = result { noticeChange(s) }
         return result
+    }
+
+    /// Announces a setup changed outside the model's own actions: the
+    /// laptop newly set up, or set up with another owner key. The first
+    /// read only notes the setup, since the app started `serve` on it.
+    private func noticeChange(_ s: SetupState) {
+        let now = AnnouncedSetup(setUp: s.setUp, ownerFingerprint: s.ownerFingerprint)
+        guard let before = announced else {
+            announced = now
+            return
+        }
+        guard now != before else { return }
+        announced = now
+        if now.setUp && (!before.setUp || now.ownerFingerprint != before.ownerFingerprint) {
+            onChanged?()
+        }
+    }
+
+    /// `init` has set the laptop up with `ownerFingerprint`.
+    private func announceInit(ownerFingerprint: String) {
+        announced = AnnouncedSetup(setUp: true, ownerFingerprint: ownerFingerprint)
+        onChanged?()
     }
 
     private func readStore() {
@@ -199,6 +238,14 @@ public final class OwnerKeyModel {
         }
         owner = held(store?.owner)
         candidate = held(store?.candidate)
+        keyFileError = store?.keyFileError.map(Self.describe)
+    }
+
+    /// A key's load error in words: CryptoKit's errors name their case only
+    /// when described, Security's and Foundation's by their message.
+    private static func describe(_ error: any Error) -> String {
+        if error is CryptoKitError { return String(describing: error) }
+        return error.localizedDescription
     }
 
     private func updatePlace() {
@@ -215,6 +262,9 @@ public final class OwnerKeyModel {
             place = .unknown
         } else if let key = [owner, candidate].compactMap({ $0 }).first(where: { $0.fingerprint == s.ownerFingerprint }) {
             place = .inHoard(prompts: key.prompts)
+        } else if let keyFileError {
+            // The file that failed may hold the key the laptop trusts.
+            place = .unusableNow(reason: keyFileError)
         } else {
             place = .lost
         }
@@ -266,15 +316,17 @@ public final class OwnerKeyModel {
             return
         }
         readStore()
+        let done: InitOutcome
         do {
-            outcome = .done(try await initLaptop(SSHWire.fingerprint(key.publicKeyX963), false))
+            done = try await initLaptop(SSHWire.fingerprint(key.publicKeyX963), false)
         } catch {
             outcome = .failed(Self.text(error))
             return
         }
+        outcome = .done(done)
         showingSetupResult = true
+        announceInit(ownerFingerprint: done.ownerFingerprint)
         _ = await read()
-        onChanged?()
     }
 
     // MARK: Settings
@@ -303,6 +355,11 @@ public final class OwnerKeyModel {
                            detail: "Hoard has no key for \(fp). Make a new owner key, then rejoin each runner and the sink."),
                 newKeyLine(comparedWith: nil),
             ]
+        case .unusableNow(let reason):
+            let fp = lastState?.ownerFingerprint ?? ""
+            lines = [NoticeLine(Mark(Symbols.attention, .attention), "Hoard can't use the owner key just now",
+                                detail: "Hoard has a key file for \(fp), but could not use it: \(reason). "
+                                    + "macOS refuses while the Mac is locked. Hoard keeps the file; close Settings and open it again to look again.")]
         case .otherAgent(let socket):
             lines = [NoticeLine(Mark(Symbols.allWell, .ok), "The owner key is in another ssh-agent",
                                 detail: socket.isEmpty ? "The agent at $SSH_AUTH_SOCK" : "Its socket is \(socket)")]
@@ -351,7 +408,8 @@ public final class OwnerKeyModel {
         switch place {
         case .otherAgent: return "Move to Hoard…"
         case .inHoard, .lost: return "Make a New Owner Key…"
-        case .unknown, .notSetUp: return nil
+        // The key may only be out of reach for now: nothing to replace yet.
+        case .unknown, .notSetUp, .unusableNow: return nil
         }
     }
 
@@ -376,14 +434,19 @@ public final class OwnerKeyModel {
                        sinks: lastState?.sinks ?? [], fromAnotherAgent: trustsAnotherAgent)
     }
 
+    /// The laptop already names the candidate (an earlier init got that
+    /// far): confirming reuses it rather than making another.
+    private var questionFinishesWithCandidate: Bool {
+        let owner = toAsk.ownerFingerprint
+        return !owner.isEmpty && owner == candidate?.fingerprint
+    }
+
     /// Asked before a replacement: every runner and sink it drops.
     public var replaceQuestion: String {
         let question = toAsk
         let owner = question.ownerFingerprint
         let lead: String
-        if !owner.isEmpty && owner == candidate?.fingerprint {
-            // The laptop already names the candidate (an earlier init got that
-            // far): Hoard reuses it rather than making another.
+        if questionFinishesWithCandidate {
             lead = "Hoard will finish setting this laptop up with the new owner key \(owner)."
         } else if question.fromAnotherAgent {
             lead = "Hoard will make a new owner key in this Mac's Secure Enclave and set this laptop up with it, in place of the key "
@@ -431,11 +494,11 @@ public final class OwnerKeyModel {
     /// action (not from a Task inside it): agrees to the runners, sinks and
     /// owner key the open question named, closes it, and starts the
     /// replacement in the task it returns. Without an open question it does
-    /// nothing. The agreement is taken in the caller's turn, before any
-    /// pending dismissal can drop the question.
+    /// nothing and returns nil. The agreement is taken in the caller's turn,
+    /// before any pending dismissal can drop the question.
     @discardableResult
-    public func confirmReplace() -> Task<Void, Never> {
-        guard store != nil, !isWorking, let question = asked else { return Task {} }
+    public func confirmReplace() -> Task<Void, Never>? {
+        guard store != nil, !isWorking, let question = asked else { return nil }
         asked = nil
         confirmed = question
         isAskingToReplace = false
@@ -447,7 +510,10 @@ public final class OwnerKeyModel {
     }
 
     /// The answer to `replaceQuestion` that goes ahead.
-    public var replaceConfirmTitle: String { toAsk.fromAnotherAgent ? "Move to Hoard" : "Make New Key" }
+    public var replaceConfirmTitle: String {
+        if questionFinishesWithCandidate { return "Finish Setup" }
+        return toAsk.fromAnotherAgent ? "Move to Hoard" : "Make New Key"
+    }
 
     /// "a", "a and b", "a, b and c".
     static func listed(_ names: [String]) -> String {
@@ -468,11 +534,17 @@ public final class OwnerKeyModel {
         guard confirmed != nil || initDoneForCandidate != nil else {
             await askToReplace()
             if !isAskingToReplace {
-                // Nothing to ask: say why nothing happened.
+                // Nothing to ask: say why nothing happened. A read that
+                // answered leaves a place with a replace button, which asks.
                 lastAction = .replace
-                outcome = .failed(stateError ?? (needsSetup
-                    ? "This laptop is not set up any more, so there is no owner key to replace."
-                    : "Hoard can't replace the owner key from here."))
+                switch place {
+                case .notSetUp:
+                    outcome = .failed("This laptop is not set up any more, so there is no owner key to replace.")
+                case .unusableNow(let reason):
+                    outcome = .failed("Hoard can't use the owner key just now, so it did not replace it: \(reason).")
+                case .unknown, .inHoard, .lost, .otherAgent:
+                    outcome = stateError.map { .failed($0) }
+                }
             }
             return
         }
@@ -541,7 +613,7 @@ public final class OwnerKeyModel {
             // client.json is rewritten: serve restarts on it whether or not
             // the promotion below works, and not again when Try Again
             // finishes the promotion.
-            onChanged?()
+            announceInit(ownerFingerprint: result.ownerFingerprint)
         }
         do {
             try store.promoteCandidate()

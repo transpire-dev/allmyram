@@ -1,6 +1,7 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
+import AppKit
 import SwiftUI
 
 /// The Hoard tab: what is wrong, each runner, the sink, the laptop's keys.
@@ -143,9 +144,14 @@ public struct HoardWindow: View {
                 tabs
             }
         }
-        // Read again each time the window opens: the laptop may have been
-        // set up from a terminal since.
+        // Read again each time the window opens, and each time Hoard comes
+        // back to the front while the setup screen shows: the laptop may
+        // have been set up from a terminal since.
         .task { await model.ownerKey.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard model.ownerKey.showsSetupScreen else { return }
+            Task { await model.ownerKey.refresh() }
+        }
     }
 
     private var tabs: some View {

@@ -3,7 +3,7 @@
 
 import Foundation
 import HoardFixtures
-import HoardKit
+@testable import HoardKit
 import Synchronization
 import Testing
 @testable import HoardUI
@@ -98,7 +98,7 @@ import Testing
     /// The owner opens the question and confirms it.
     func confirm(_ m: OwnerKeyModel) async {
         await m.askToReplace()
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
     }
 
     /// A laptop set up with an owner key in Hoard that prompts as asked.
@@ -229,6 +229,119 @@ import Testing
         await m.refresh()
         #expect(m.place == .unknown)
         #expect(m.replaceButtonTitle == nil)
+    }
+
+    // MARK: a key Hoard can't use just now
+
+    /// A store over `dir` whose keys don't load, as the Secure Enclave's
+    /// while the Mac is locked.
+    func lockedModel(_ dir: Dir, _ cli: FakeCLI) -> OwnerKeyModel {
+        OwnerKeyModel(store: OwnerKeyStore(directory: dir.url, maker: Refusing()), agentSocket: Self.socket,
+                      state: { try cli.state() }, initLaptop: { try cli.initLaptop($0, $1) })
+    }
+
+    struct Refusing: OwnerKeyMaker {
+        static let locked = NSError(domain: NSOSStatusErrorDomain, code: -25308)
+        func make(prompts: Bool) throws -> (handle: Data, key: any OwnerKeySigner) {
+            try SoftwareKeyMaker().make(prompts: prompts)
+        }
+        func load(handle: Data, prompts: Bool) throws -> any OwnerKeySigner { throw Self.locked }
+    }
+
+    @Test func aKeyThatWontLoadIsThereButUnusableNow() async throws {
+        let dir = Dir()
+        let (cli, fp) = try inHoard(dir)
+        let before = try Data(contentsOf: dir.owner)
+        let m = lockedModel(dir, cli)
+        await m.refresh()
+        let reason = Refusing.locked.localizedDescription
+        #expect(m.place == .unusableNow(reason: reason))
+        #expect(m.replaceButtonTitle == nil)
+        #expect(m.lines == [NoticeLine(Mark(Symbols.attention, .attention), "Hoard can't use the owner key just now",
+                                       detail: "Hoard has a key file for \(fp), but could not use it: \(reason). "
+                                           + "macOS refuses while the Mac is locked. Hoard keeps the file; close Settings and open it again to look again.")])
+        await m.replace()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome == .failed("Hoard can't use the owner key just now, so it did not replace it: \(reason)."))
+        #expect(try Data(contentsOf: dir.owner) == before)
+
+        // Once the key loads again, it is in Hoard.
+        let unlocked = model(dir, cli)
+        await unlocked.refresh()
+        #expect(unlocked.place == .inHoard(prompts: true))
+    }
+
+    @Test func setUpLeavesAKeyThatWontLoadAlone() async throws {
+        let dir = Dir()
+        _ = try dir.store.makeOwner(prompts: true)
+        let before = try Data(contentsOf: dir.owner)
+        let cli = FakeCLI(Self.notSetUp)
+        let m = lockedModel(dir, cli)
+        await m.refresh()
+        await m.setUp()
+        #expect(cli.calls.isEmpty)
+        #expect(m.outcome?.isDone == false)
+        #expect(try Data(contentsOf: dir.owner) == before)
+    }
+
+    // MARK: changes made outside Hoard
+
+    @Test func aSetupFromATerminalRestartsServe() async throws {
+        let cli = FakeCLI(Self.notSetUp)
+        let m = model(Dir(), cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        #expect(changed == 0)
+        #expect(m.showsSetupScreen)
+        cli.change { $0.state = Self.state(socket: Self.otherSocket) }
+        await m.refresh()
+        #expect(changed == 1)
+        #expect(!m.showsSetupScreen)
+        await m.refresh()
+        #expect(changed == 1)
+    }
+
+    @Test func anOwnerKeyReplacedFromATerminalRestartsServe() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        cli.change { $0.state = Self.state(owner: "SHA256:elsewhere", socket: Self.otherSocket) }
+        await m.refresh()
+        #expect(changed == 1)
+    }
+
+    @Test func readsThatFindNothingNewRestartNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        for _ in 0..<3 { await m.refresh() }
+        // A failed read in between is no change either.
+        cli.change { $0.stateError = "allmyram setup-state: boom" }
+        await m.refresh()
+        cli.change { $0.stateError = nil }
+        await m.refresh()
+        #expect(changed == 0)
+    }
+
+    @Test func aLaptopResetAndSetUpAgainRestartsServeOnce() async throws {
+        let dir = Dir()
+        let (cli, fp) = try inHoard(dir)
+        let m = model(dir, cli)
+        var changed = 0
+        m.onChanged = { changed += 1 }
+        await m.refresh()
+        cli.change { $0.state = Self.notSetUp }
+        await m.refresh()
+        #expect(changed == 0)
+        cli.change { $0.state = Self.state(owner: fp) }
+        await m.refresh()
+        #expect(changed == 1)
     }
 
     // MARK: the Settings lines
@@ -456,7 +569,7 @@ import Testing
         await other.refresh()
         #expect(other.replaceButtonTitle == nil)
         #expect(other.lines.last == why)
-        await other.confirmReplace().value
+        await other.confirmReplace()?.value
         #expect(other.outcome == nil)
     }
 
@@ -550,7 +663,7 @@ import Testing
         m.isAskingToReplace = false
         // The dismissal takes effect once this turn is over.
         await m.pendingDismissal?.value
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == nil)
         // Nothing was agreed: Try Again only asks.
@@ -570,8 +683,25 @@ import Testing
         await m.askToReplace()
         // Hoard reuses that key, so the question says it finishes with it.
         #expect(m.replaceQuestion == "Hoard will finish setting this laptop up with the new owner key \(candidateFP). This laptop will drop the runners smaug and onyx, and the sink smaug-sink; rejoin each one afterwards.")
-        await m.confirmReplace().value
+        // Its button makes no new key either.
+        #expect(m.replaceConfirmTitle == "Finish Setup")
+        await m.confirmReplace()?.value
         #expect(cli.calls == [.init(fingerprint: candidateFP, newOwner: true)])
+    }
+
+    /// Confirming with no question open starts nothing, and says so, so the
+    /// view opens no sheet.
+    @Test func confirmingWithNoQuestionStartsNothing() async throws {
+        let dir = Dir()
+        let (cli, _) = try inHoard(dir)
+        let m = model(dir, cli)
+        await m.refresh()
+        #expect(m.confirmReplace() == nil)
+        #expect(!m.isWorking)
+        await m.askToReplace()
+        let started = try #require(m.confirmReplace())
+        await started.value
+        #expect(cli.calls.count == 1)
     }
 
     /// The question named the original owner and the laptop moved to the
@@ -583,7 +713,7 @@ import Testing
         let m = model(dir, cli)
         await m.askToReplace()
         cli.change { $0.state.ownerFingerprint = candidateFP }
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
         await m.replace()
@@ -711,7 +841,7 @@ import Testing
         let m = model(dir, cli)
         await m.askToReplace()
         cli.change { $0.stateError = "allmyram setup-state: boom" }
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("allmyram setup-state: boom"))
     }
@@ -721,7 +851,7 @@ import Testing
         let (cli, _) = try inHoard(dir)
         let m = model(dir, cli)
         await m.askToReplace()
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.count == 1)
         #expect(m.outcome?.isDone == true)
         #expect(!m.isAskingToReplace)
@@ -752,7 +882,7 @@ import Testing
         cli.change { $0.state.runners.append("alpha") }
         await m.refresh()
         #expect(m.replaceQuestion == asked)
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("This laptop's runners, sinks or owner key have changed since you confirmed. Try Again to see what it would drop now."))
     }
@@ -762,12 +892,12 @@ import Testing
         let (cli, _) = try inHoard(dir)
         let m = model(dir, cli)
         await m.refresh()
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == nil)
         // A confirmation is used once.
         await confirm(m)
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.count == 1)
     }
 
@@ -783,7 +913,7 @@ import Testing
         #expect(m.isAskingToReplace)
         #expect(!m.showsSetupScreen)
         #expect(m.outcome == nil)
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(!m.showsSetupScreen)
         #expect(m.outcomeLines.first?.text == "Hoard holds the new owner key")
     }
@@ -798,7 +928,7 @@ import Testing
         await m.askToReplace()
         let work = m.confirmReplace()
         m.isAskingToReplace = false
-        await work.value
+        await work?.value
         await m.pendingDismissal?.value
         #expect(cli.calls.count == 1)
         #expect(m.outcome?.isDone == true)
@@ -813,7 +943,7 @@ import Testing
         await m.askToReplace()
         m.isAskingToReplace = false
         let work = m.confirmReplace()
-        await work.value
+        await work?.value
         await m.pendingDismissal?.value
         #expect(cli.calls.count == 1)
         #expect(m.outcome?.isDone == true)
@@ -831,7 +961,7 @@ import Testing
         await m.replace()
         #expect(!m.isAskingToReplace)
         #expect(m.outcome == .failed("allmyram setup-state: boom"))
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.isEmpty)
     }
 
@@ -845,7 +975,7 @@ import Testing
         let work = m.confirmReplace()
         #expect(m.isWorking)
         await m.replace()
-        await work.value
+        await work?.value
         #expect(cli.calls.count == 1)
         #expect(m.outcome?.isDone == true)
     }
@@ -860,7 +990,7 @@ import Testing
         let dismissal = m.pendingDismissal
         await m.askToReplace()
         await dismissal?.value
-        await m.confirmReplace().value
+        await m.confirmReplace()?.value
         #expect(cli.calls.count == 1)
     }
 
@@ -1326,7 +1456,7 @@ import Testing
         #expect(!m.isAskingToReplace)
         #expect(dir.store.candidate != nil)
         gate.continuation.yield()
-        await first.value
+        await first?.value
         #expect(!m.isWorking)
         #expect(m.outcome == .failed("allmyram init: no"))
     }
@@ -1378,7 +1508,7 @@ import Testing
         while inits.withLock({ $0 }) < 2 { await Task.yield() }
         #expect(m.workingText == "Setting this laptop up with the new owner key…")
         initGate.continuation.yield()
-        await replace.value
+        await replace?.value
         #expect(m.workingText == nil)
         #expect(m.outcome?.isDone == true)
 
@@ -1387,7 +1517,7 @@ import Testing
         await m.askToReplace()
         let failing = m.confirmReplace()
         initGate.continuation.yield()
-        await failing.value
+        await failing?.value
         try #require(m.canCancelReplace)
         holdReads.withLock { $0 = true }
         let readsBeforeCancel = reads.withLock { $0 }

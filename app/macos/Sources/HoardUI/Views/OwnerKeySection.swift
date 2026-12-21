@@ -35,7 +35,8 @@ public struct OwnerKeySection: View {
             }
         }
         // A dialog can't be put up from under a sheet: while the sheet is up,
-        // Try Again's question is asked from the sheet.
+        // Try Again's question is asked from the sheet. The sheet opens only
+        // for a replacement that started.
         .replaceQuestion(model, isPresented: questionShown(inSheet: false), onConfirm: { sheetShown = true })
         .sheet(isPresented: $sheetShown) {
             ReplaceOwnerKeySheet(model: model) { sheetShown = false }
@@ -54,13 +55,13 @@ extension View {
     /// The question before a replacement. Its confirming button calls
     /// `confirmReplace()` in the button's own action, never from a Task:
     /// SwiftUI may put the binding down first, and the model keeps the
-    /// question only until the end of that turn.
+    /// question only until the end of that turn. `onConfirm` runs only
+    /// when a replacement started.
     func replaceQuestion(_ model: OwnerKeyModel, isPresented: Binding<Bool>,
                          onConfirm: @escaping () -> Void) -> some View {
         confirmationDialog(model.replaceQuestion, isPresented: isPresented, titleVisibility: .visible) {
             Button(model.replaceConfirmTitle, role: .destructive) {
-                model.confirmReplace()
-                onConfirm()
+                if model.confirmReplace() != nil { onConfirm() }
             }
         }
     }

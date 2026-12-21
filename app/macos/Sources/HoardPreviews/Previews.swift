@@ -376,7 +376,7 @@ struct Previews {
         }
         func confirmed(_ m: OwnerKeyModel) {
             settle(m) { await m.askToReplace() }
-            settle(m) { await m.confirmReplace().value }
+            settle(m) { await m.confirmReplace()?.value }
         }
         let refused = CLILinkError("allmyram init: the new owner key did not sign: the agent refused (was the macOS prompt cancelled?)")
         let replaceFailed = Fixtures.ownerKey(store: Fixtures.ownerKeyStore(in: keys, owner: true), state: inHoard,

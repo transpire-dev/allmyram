@@ -126,6 +126,19 @@ import Testing
         #expect(try client.ask(signRequest(key, Data("x".utf8))) == Data([5]))
     }
 
+    @Test func keysThatCanNotBeUsedFailListingAndSigning() throws {
+        let place = try AgentPlace()
+        let key = SoftwareOwnerKey(prompts: false)
+        let agent = OwnerKeyAgent(socket: place.socket, lock: place.lock,
+                                  keys: { throw OwnerKeyStoreTests.RefusingToLoad.locked })
+        #expect(try agent.start())
+        defer { agent.stop() }
+
+        let client = try AgentClient(place.socket)
+        #expect(try client.ask(Data([11])) == Data([5]))
+        #expect(try client.ask(signRequest(key, Data("x".utf8))) == Data([5]))
+    }
+
     @Test func stopEndsAWaitingSignature() throws {
         let place = try AgentPlace()
         let key = BlockingKey()

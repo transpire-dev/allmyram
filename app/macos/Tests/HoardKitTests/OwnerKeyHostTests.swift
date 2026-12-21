@@ -32,6 +32,20 @@ import Testing
         #expect(try place.listKeys(host).contains(SSHWire.fingerprint(key.publicKeyX963)))
     }
 
+    /// A key file there that won't load (the enclave refuses while the Mac
+    /// is locked) makes the agent fail the listing: an empty list would
+    /// tell allmyram the key is lost.
+    @Test func aKeyThatWontLoadFailsTheListing() async throws {
+        let place = try HostPlace()
+        _ = try place.host().store.makeOwner(prompts: false)
+        let host = OwnerKeyHost(directory: place.hoard, maker: OwnerKeyStoreTests.RefusingToLoad())
+        #expect(await launch(host, state: { Self.notSetUp }).started == .serving)
+        defer { host.stop() }
+        let listed = try place.listKeys(host)
+        #expect(listed.contains("error fetching identities"), "\(listed)")
+        #expect(!listed.contains("The agent has no identities."))
+    }
+
     @Test func startMakesAnOpenDirectoryPrivate() async throws {
         let place = try HostPlace()
         try FileManager.default.createDirectory(at: place.hoard, withIntermediateDirectories: true,

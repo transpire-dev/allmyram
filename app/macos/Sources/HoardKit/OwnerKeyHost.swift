@@ -35,7 +35,7 @@ public final class OwnerKeyHost: Sendable {
         // Read each time, so a promoted or new key is served without a restart.
         agent = OwnerKeyAgent(socket: directory.appendingPathComponent("agent.sock"),
                               lock: directory.appendingPathComponent("agent.lock"),
-                              keys: { store.keys })
+                              keys: { try store.keys })
     }
 
     /// The agent's socket, as given to `allmyram init --agent-socket`.

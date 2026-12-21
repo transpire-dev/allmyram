@@ -27,11 +27,11 @@ import Testing
         #expect(Fixtures.ownerKeyFingerprint != Fixtures.candidateKeyFingerprint)
     }
 
-    @Test func anEmptyStoreHoldsNothing() {
+    @Test func anEmptyStoreHoldsNothing() throws {
         let dir = Dir()
         let store = Fixtures.ownerKeyStore(in: dir.url)
         #expect(store.owner == nil)
-        #expect(!store.ownerFileExists)
+        #expect(try store.keys.isEmpty)
         #expect(store.candidate == nil)
     }
 }

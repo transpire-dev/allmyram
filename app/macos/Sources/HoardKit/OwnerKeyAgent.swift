@@ -8,7 +8,8 @@ import Synchronization
 
 /// An ssh-agent (draft-miller-ssh-agent) on a unix socket that serves only
 /// the owner keys `keys` returns. It answers a listing (11) and a signature
-/// (13); every other request gets a failure (5).
+/// (13); every other request gets a failure (5), as do both of those when
+/// `keys` throws: an empty list would read as a lost key.
 ///
 /// Each connection has its own thread, because a signature can wait minutes
 /// on the owner's answer to a macOS prompt; a waiting signature must not stop
@@ -52,7 +53,7 @@ public final class OwnerKeyAgent: Sendable {
 
     private let socket: URL
     private let lock: URL
-    private let keys: @Sendable () -> [any OwnerKeySigner]
+    private let keys: @Sendable () throws -> [any OwnerKeySigner]
 
     private struct Listening {
         let listener: Int32
@@ -75,7 +76,7 @@ public final class OwnerKeyAgent: Sendable {
 
     private let state = Mutex(State())
 
-    public init(socket: URL, lock: URL, keys: @escaping @Sendable () -> [any OwnerKeySigner]) {
+    public init(socket: URL, lock: URL, keys: @escaping @Sendable () throws -> [any OwnerKeySigner]) {
         self.socket = socket
         self.lock = lock
         self.keys = keys
@@ -339,7 +340,7 @@ public final class OwnerKeyAgent: Sendable {
     func answer(_ request: Data) -> Data {
         switch request.first {
         case MessageType.requestIdentities:
-            let held = keys()
+            guard let held = heldKeys() else { return Data([MessageType.failure]) }
             var reply = Data([MessageType.identitiesAnswer])
             var count = UInt32(held.count).bigEndian
             reply += Data(bytes: &count, count: 4)
@@ -355,14 +356,23 @@ public final class OwnerKeyAgent: Sendable {
         }
     }
 
-    /// The sign response, or nil for a malformed request, a key the agent
-    /// doesn't hold, or a signature the signer refused (a cancelled prompt).
+    /// The keys, or nil, logged, when `keys` throws.
+    private func heldKeys() -> [any OwnerKeySigner]? {
+        do { return try keys() } catch {
+            Self.log.error("Hoard could not use the owner key: \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
+    /// The sign response, or nil for a malformed request, keys that can't
+    /// be used, a key the agent doesn't hold, or a signature the signer
+    /// refused (a cancelled prompt).
     private func sign(_ body: Data) -> Data? {
         var reader = WireReader(body)
         guard let blob = reader.string(), let data = reader.string(), reader.uint32() != nil, reader.isAtEnd
         else { return nil }
         // The flags only choose RSA hashes, which a P-256 key has no use for.
-        guard let key = keys().first(where: { SSHWire.publicKeyBlob($0.publicKeyX963) == blob }) else { return nil }
+        guard let key = heldKeys()?.first(where: { SSHWire.publicKeyBlob($0.publicKeyX963) == blob }) else { return nil }
         let reason = SigningRequest.reason(for: data, timeZone: .current)
         guard let rawRS = try? key.signature(for: data, reason: reason) else { return nil }
         return Data([MessageType.signResponse]) + SSHWire.string(SSHWire.signatureBlob(rawRS: rawRS))

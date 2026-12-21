@@ -46,7 +46,7 @@ public struct SoftwareOwnerKey: OwnerKeySigner {
 
 /// A P-256 key in the Secure Enclave, reloaded from its handle.
 public struct EnclaveOwnerKey: OwnerKeySigner {
-    public let handle: Data
+    let handle: Data
     public let prompts: Bool
     public let publicKeyX963: Data
 
@@ -89,7 +89,7 @@ public struct EnclaveKeyMaker: OwnerKeyMaker {
         guard let access = SecAccessControlCreateWithFlags(
             nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, &error)
         else {
-            throw error!.takeRetainedValue() as Error
+            throw error?.takeRetainedValue() as Error? ?? AccessControlNotMade()
         }
         let made = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access)
         let handle = made.dataRepresentation
@@ -99,6 +99,11 @@ public struct EnclaveKeyMaker: OwnerKeyMaker {
     public func load(handle: Data, prompts: Bool) throws -> any OwnerKeySigner {
         try EnclaveOwnerKey(handle: handle, prompts: prompts)
     }
+}
+
+/// macOS made no access control for a new key and said nothing of why.
+struct AccessControlNotMade: Error, CustomStringConvertible {
+    var description: String { "macOS could not make the access control for a new owner key" }
 }
 
 /// A software key whose handle is its raw bytes, for tests.

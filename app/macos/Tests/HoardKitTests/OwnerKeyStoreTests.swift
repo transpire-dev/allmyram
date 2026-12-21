@@ -57,16 +57,50 @@ import Testing
         #expect(store(dir).owner?.prompts == false)
     }
 
-    @Test func ownerLostWhenHandleDoesNotLoad() throws {
+    /// Stands in for the Secure Enclave while the Mac is locked: it makes
+    /// software keys, and refuses to load any.
+    struct RefusingToLoad: OwnerKeyMaker {
+        static let locked = NSError(domain: NSOSStatusErrorDomain, code: Int(errSecInteractionNotAllowed))
+        func make(prompts: Bool) throws -> (handle: Data, key: any OwnerKeySigner) {
+            try SoftwareKeyMaker().make(prompts: prompts)
+        }
+        func load(handle: Data, prompts: Bool) throws -> any OwnerKeySigner { throw Self.locked }
+    }
+
+    /// A handle that doesn't load may be the key the laptop trusts, out of
+    /// reach for now: nothing overwrites or deletes it, and listing the
+    /// keys fails rather than leave it out.
+    @Test func aHandleThatWontLoadIsLeftAlone() throws {
+        let dir = Dir()
+        _ = try store(dir).makeOwner(prompts: true)
+        _ = try store(dir).makeCandidate(prompts: true)
+        let owner = try Data(contentsOf: dir.owner)
+        let candidate = try Data(contentsOf: dir.candidate)
+        let locked = OwnerKeyStore(directory: dir.url, maker: RefusingToLoad())
+
+        #expect(locked.owner == nil)
+        #expect(locked.candidate == nil)
+        #expect((locked.keyFileError as? NSError) == RefusingToLoad.locked)
+        #expect(throws: NSError.self) { try locked.keys }
+        #expect(throws: NSError.self) { try locked.makeOwner(prompts: true) }
+        #expect(throws: NSError.self) { try locked.candidateForReplacement(prompts: true) }
+        locked.settleLeftover(ownerFingerprint: nil)
+        locked.settleLeftover(ownerFingerprint: "SHA256:another")
+        #expect(try Data(contentsOf: dir.owner) == owner)
+        #expect(try Data(contentsOf: dir.candidate) == candidate)
+        #expect(try store(dir).keys.count == 2)
+    }
+
+    @Test func aHandleTheMakerCanNotReadIsLeftAlone() throws {
         let dir = Dir()
         let s = store(dir)
         try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
-        try Data(#"{"prompts": true, "handle": "AAEC"}"#.utf8).write(to: dir.owner)
+        let file = Data(#"{"prompts": true, "handle": "AAEC"}"#.utf8)
+        try file.write(to: dir.owner)
         #expect(s.owner == nil)
-        #expect(s.ownerFileExists)
-        #expect(s.keys.isEmpty)
-        let made = try s.makeOwner(prompts: true)
-        #expect(s.owner?.publicKeyX963 == made.publicKeyX963)
+        #expect(s.keyFileError != nil)
+        #expect(throws: (any Error).self) { try s.makeOwner(prompts: true) }
+        #expect(try Data(contentsOf: dir.owner) == file)
     }
 
     @Test func unparseableFileCountsAsLost() throws {
@@ -75,15 +109,18 @@ import Testing
         try FileManager.default.createDirectory(at: dir.url, withIntermediateDirectories: true)
         try Data("not json".utf8).write(to: dir.owner)
         #expect(s.owner == nil)
-        #expect(s.ownerFileExists)
+        #expect(s.keyFileError == nil)
+        #expect(try s.keys.isEmpty)
+        let made = try s.makeOwner(prompts: true)
+        #expect(s.owner?.publicKeyX963 == made.publicKeyX963)
     }
 
-    @Test func noFileMeansNoOwner() {
+    @Test func noFileMeansNoOwner() throws {
         let s = store(Dir())
         #expect(s.owner == nil)
-        #expect(!s.ownerFileExists)
+        #expect(s.keyFileError == nil)
         #expect(s.candidate == nil)
-        #expect(s.keys.isEmpty)
+        #expect(try s.keys.isEmpty)
     }
 
     @Test func candidateBesideOwner() throws {
@@ -92,7 +129,7 @@ import Testing
         let old = try s.makeOwner(prompts: true)
         let new = try s.makeCandidate(prompts: true)
         #expect(try mode(dir.candidate) == 0o600)
-        #expect(s.keys.map(\.publicKeyX963) == [old.publicKeyX963, new.publicKeyX963])
+        #expect(try s.keys.map(\.publicKeyX963) == [old.publicKeyX963, new.publicKeyX963])
 
         let replaced = try s.makeCandidate(prompts: false)
         #expect(s.candidate?.publicKeyX963 == replaced.publicKeyX963)
@@ -101,11 +138,11 @@ import Testing
         try s.discardCandidate()
         #expect(s.candidate == nil)
         #expect(!FileManager.default.fileExists(atPath: dir.candidate.path))
-        #expect(s.keys.map(\.publicKeyX963) == [old.publicKeyX963])
+        #expect(try s.keys.map(\.publicKeyX963) == [old.publicKeyX963])
 
         let again = try s.makeCandidate(prompts: true)
         try s.promoteCandidate()
-        #expect(s.keys.map(\.publicKeyX963) == [again.publicKeyX963])
+        #expect(try s.keys.map(\.publicKeyX963) == [again.publicKeyX963])
         #expect(s.owner?.publicKeyX963 == again.publicKeyX963)
         #expect(!FileManager.default.fileExists(atPath: dir.candidate.path))
     }
@@ -154,7 +191,10 @@ import Testing
         s.settleLeftover(ownerFingerprint: SSHWire.fingerprint(new.publicKeyX963))
         #expect(FileManager.default.fileExists(atPath: dir.candidate.path))
         #expect(s.candidate?.publicKeyX963 == new.publicKeyX963)
-        #expect(s.keys.map(\.publicKeyX963) == [new.publicKeyX963])
+        // The directory in owner-key's place can't be read as a key file.
+        #expect(throws: (any Error).self) { try s.keys }
+        try FileManager.default.removeItem(at: dir.owner)
+        #expect(try s.keys.map(\.publicKeyX963) == [new.publicKeyX963])
     }
 
     /// Makes `url` unreadable; restores its mode when the returned closure runs.
@@ -171,7 +211,7 @@ import Testing
         let unlock = try lock(dir.owner)
         defer { unlock() }
         #expect(s.owner == nil)
-        #expect(s.ownerFileExists)
+        #expect(s.keyFileError != nil)
         #expect(throws: (any Error).self) { try s.makeOwner(prompts: true) }
         unlock()
         #expect(try Data(contentsOf: dir.owner) == before)
@@ -186,7 +226,7 @@ import Testing
         let unlock = { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.url.path) }
         defer { unlock() }
         #expect(s.owner == nil)
-        #expect(s.ownerFileExists)
+        #expect(s.keyFileError != nil)
         #expect(throws: (any Error).self) { try s.makeOwner(prompts: true) }
         s.settleLeftover(ownerFingerprint: nil)
         unlock()
