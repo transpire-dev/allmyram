@@ -336,7 +336,8 @@ private final class AgentPlace {
         let (seconds, attoseconds) = deadline.components
         let nanoseconds = Int(seconds) * 1_000_000_000 + Int(attoseconds / 1_000_000_000)
         if exited.wait(timeout: .now() + .nanoseconds(nanoseconds)) == .timedOut {
-            p.terminate()
+            // SIGKILL, which a stopped child can't leave pending as it can SIGTERM.
+            kill(p.processIdentifier, SIGKILL)
             exited.wait()
             throw ToolTimedOut(tool: tool)
         }

@@ -196,18 +196,19 @@ public final class OwnerKeyAgent: Sendable {
     }
 
     private func release(_ listening: Listening) {
+        // A connection's thread may be inside a signer that won't return until
+        // the owner answers; shutting its socket down ends the client's wait
+        // now, and the thread closes the socket when the signer returns. This
+        // comes before the lock is dropped, so a restarted listener's
+        // connections can't be among those shut down.
+        state.withLock { state in
+            for fd in state.connections { shutdown(fd, SHUT_RDWR) }
+        }
         close(listening.listener)
         close(listening.wakeRead)
         close(listening.wakeWrite)
         unlink(socket.path)
         close(listening.lockFD)
-
-        // A connection's thread may be inside a signer that won't return until
-        // the owner answers; shutting its socket down ends the client's wait
-        // now, and the thread closes the socket when the signer returns.
-        state.withLock { state in
-            for fd in state.connections { shutdown(fd, SHUT_RDWR) }
-        }
     }
 
     /// Accepts connections until `stop()` wakes it, returning nil, or the
