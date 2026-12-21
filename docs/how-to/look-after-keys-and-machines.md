@@ -53,12 +53,17 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   a restore onto another Mac, Migration Assistant, or deleting
   `~/Library/Application Support/Hoard/owner-key` loses it, and nothing can
   bring it back.
-- `cannot be reached` means a key in another ssh-agent: the agent isn't
-  running, or `client.json` names the wrong socket. Start the agent and
-  check again.
-- `does not offer the owner key` means the agent at the socket in
-  `client.json` (`owner_agent_socket`, or `$SSH_AUTH_SOCK` when that is
-  unset) doesn't hold it. List that agent's keys with
+- `Hoard did not answer at ...` means Hoard is running but stuck. Quit
+  Hoard, open it again and retry; the line says so too. It can follow
+  `cannot be reached:`, as in `agent: cannot be reached: Hoard did not
+  answer at ...`.
+- `cannot be reached: ` followed by anything else means a key in another
+  ssh-agent: the agent isn't running, or `client.json` names the wrong
+  socket. Start the agent and check again.
+- `does not offer the owner key (if it is lost, run ...` means the agent at
+  the socket in `client.json` (`owner_agent_socket`, or `$SSH_AUTH_SOCK` when
+  that is unset) doesn't hold it. (Hoard's own lost-key line is the one
+  above, which begins `Hoard does not offer`.) List that agent's keys with
   `SSH_AUTH_SOCK=SOCKET ssh-add -l`. If the socket is not the agent that
   holds the key, set `owner_agent_socket` to the right one and run `info`
   again. If it is, and the owner key isn't listed, the key is gone.
@@ -97,7 +102,10 @@ With a key in another agent, or with no Hoard, make the new key in that
 agent and copy its fingerprint, as in [Using another
 ssh-agent](set-up-the-laptop.md#using-another-ssh-agent), then replace the
 owner key. Pass `--agent-socket` again, since `init` rewrites `client.json`
-and forgets the socket you gave before:
+and forgets the socket you gave before. `$SECRETIVE` is Secretive's socket
+as defined in [Using another
+ssh-agent](set-up-the-laptop.md#using-another-ssh-agent); for another agent,
+use its socket:
 
 ```sh
 allmyram init --new-owner --agent-socket "$SECRETIVE" --owner-key SHA256:...

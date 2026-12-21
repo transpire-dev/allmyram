@@ -30,7 +30,8 @@ below, put the release's version in place of `vX.Y.Z`.
 The easiest way on a Mac is the Hoard app: [install
 Hoard](install-hoard.md), which needs nothing set up first, and its Settings
 has an Install Command-Line Tool button that puts `allmyram` on your `PATH`.
-Skip the rest of this section if you do. To install the binary alone, follow the steps below.
+Skip the rest of this section if you do. To install the binary alone,
+follow the steps below.
 
 1. Make a directory for the release and download the darwin/arm64 tarball
    and `SHA512SUMS` into it with `gh` or `curl`. The darwin binary is signed
@@ -129,7 +130,8 @@ what the approval is worth.
 
 With Hoard:
 
-1. Open Hoard. On a laptop with no `client.json`, its window shows a setup
+1. Open Hoard, which is a menu-bar app: its menu-bar item has Open hoard…
+   and Settings…. On a laptop with no `client.json`, its window shows a setup
    screen, "Set up this laptop", in place of the runs. It says that Hoard
    keeps allmyram's owner key in this Mac's Secure Enclave, that the key
    never leaves this Mac, and that macOS asks for your password, Touch ID
@@ -210,8 +212,9 @@ else: it can't add, remove or lock keys, and it isn't meant to be your
 `SSH_AUTH_SOCK`. It runs while Hoard does.
 
 A command that needs the owner key, or that asks the agent for it, such as
-`info`, starts Hoard if Hoard holds the key and isn't running. That includes commands run from scripts or over ssh whose day
-key has expired, such as `cancel`, `status` and `attach`, so such a command
+`info`, starts Hoard if Hoard holds the key and isn't running. That
+includes commands run from scripts or over ssh whose day key has expired,
+such as `cancel`, `status` and `attach`, so such a command
 can open the Hoard app on the Mac. `runs`, `hoard`, `watch` and `serve`
 never ask for the owner key and never start Hoard; with an expired day key
 they say to run `allmyram renew-day-key`. If Hoard can't be started, for
@@ -223,8 +226,8 @@ needs the owner key starts it.
 ### What the prompt protects
 
 Each signature of the owner key waits for your password, Touch ID or Apple
-Watch, and a password alone is enough, so working with the lid closed and an
-external keyboard works. The key is made this way by a build-time setting of
+Watch. macOS accepts the account password alone for this prompt, so a
+closed lid with an external keyboard needs no fingerprint. The key is made this way by a build-time setting of
 Hoard that is on in this build. A key keeps the policy it was made with for
 life: a later build with the setting off changes nothing for a laptop already
 set up. Settings, under Owner Key, says whether the key in Hoard asks and
@@ -233,10 +236,12 @@ whether a new one would.
 The key can't be copied off the Mac whether or not it asks. Any process
 running as you can ask the key for a signature, or load its handle and ask
 the Secure Enclave itself; the prompt means you see and answer each request.
-The dialog reads "Hoard is trying to renew allmyram's day key, good until
-14:02 tomorrow." or names the client key being approved or revoked, or
-whether a sink record changes the sink or stops the runners reporting to
-one; one Hoard doesn't recognize says so. The words in the dialog can be
+The dialog reads, for a day key, "Hoard is trying to renew allmyram's day
+key, good from 2026-12-21 14:00 until 2026-12-22 14:05." (times in your
+local time, spanning 24 hours and a few minutes). For other requests it
+names the client key being approved or revoked, or says whether a sink
+record changes the sink or stops the runners reporting to one; one Hoard
+doesn't recognize says so. The words in the dialog can be
 trusted only when the request came through Hoard's agent, which is what the
 dialog names: a process that loads the handle itself still needs your
 answer, but it writes its own message, and macOS shows the dialog as that
@@ -249,17 +254,19 @@ When a check or an approval fails, `init` has written none of the owner,
 client or day key files, so you can fix the problem and run it again. In
 Hoard, Try Again does that.
 
-- **`Hoard holds the owner key and isn't running; open Hoard and try
-  again`** Hoard couldn't be started: there is no Hoard on this Mac, or
-  nobody is logged in at the screen. Open Hoard, then run `init` again.
+- **`Hoard holds the owner key and isn't running; open Hoard and try again;
+  open Hoard and choose Set Up, or pass --owner-key`** Hoard couldn't be
+  started: there is no Hoard on this Mac, or nobody is logged in at the
+  screen. On a laptop that is already set up the last part reads `open Hoard
+  and make a new owner key in its Settings, or pass --owner-key`. Open
+  Hoard, then run `init` again.
 - **`no single owner key from Hoard: Hoard has none; ...`** Hoard hasn't
   made a key. Open Hoard and choose Set Up, or pass `--owner-key` for a key
   in another agent.
 - **`... Hoard is replacing its owner key; finish that in Hoard's Settings
   first`** A replacement in Hoard's Settings is part-way. Finish it, or
   Cancel it, there.
-- **`the ssh-agent would not sign`** You cancelled the macOS prompt, or it
-  timed out. Run `init` again, or choose Try Again.
+- **`the ssh-agent would not sign`** You cancelled the macOS prompt. Run `init` again, or choose Try Again.
 - **`--agent-socket needs --owner-key to say which key in that agent is the
   owner key`** An agent named with `--agent-socket` always needs the key
   named too, however many keys it holds; add `--owner-key SHA256:...`.
@@ -291,12 +298,13 @@ With another agent, these also apply:
 The day key renews itself. A command you run at a terminal renews it once
 it has under 8 hours left, so the gap between renewals can be as short as 16
 hours. With Hoard's key macOS shows its dialog, about once a day: "Hoard is
-trying to renew allmyram's day key, good until 14:02 tomorrow." Your
-password, Touch ID or Apple Watch answers it, so it works with the lid
-closed. A command with no terminal, such as one an agent runs, waits until
+trying to renew allmyram's day key, good from 2026-12-21 14:00 until
+2026-12-22 14:05." Your password, Touch ID or Apple Watch answers it; the
+password alone is enough, so it works with the lid closed and an external
+keyboard. A command with no terminal, such as one an agent runs, waits until
 the day key has expired, then asks (and starts Hoard if it isn't running,
-as [above](#hoard-and-the-owner-key) says). If you're about to leave agents running overnight, renew it
-first, so it lasts the night:
+as [above](#hoard-and-the-owner-key) says). If you're about to leave agents
+running overnight, renew it first, so it lasts the night:
 
 ```sh
 allmyram renew-day-key
@@ -327,8 +335,8 @@ In Hoard, choose Install Agent Skill in Settings instead.
 
 If it says something else is there, that is a skill it did not write, or a
 copy you changed. It leaves it alone and prints an `mv` command that moves
-it aside to a path nothing uses yet; run that if you want this version, then `allmyram link-skill`
-again. If you linked the skill from a checkout of this repository, the link
+it aside to a path nothing uses yet; run that if you want this version, then
+`allmyram link-skill` again. If you linked the skill from a checkout of this repository, the link
 is left alone too. [`allmyram link-skill`](../reference/link-skill.md) has
 the details.
 

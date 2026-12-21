@@ -23,9 +23,15 @@ owner says so.
 | Date | |
 
 The checks are in order: each leaves the Mac set up for the next. Check 2
-needs a Mac with no `client.json`: move
-`~/.config/allmyram` aside (`mv ~/.config/allmyram ~/.config/allmyram.before`)
-and, to start Hoard clean, `~/Library/Application Support/Hoard` too.
+needs a Mac with no `client.json`, no Hoard directory and no other agent
+running. Before it, quit Hoard (moving `agent.sock` and `agent.lock` from
+under a running Hoard leaves its agent dead) and quit Secretive (check 1
+needed it), then move both aside:
+
+```sh
+mv ~/.config/allmyram ~/.config/allmyram.before
+mv ~/Library/Application\ Support/Hoard ~/Library/Application\ Support/Hoard.before
+```
 
 `allmyram` in the commands below is the copy inside Hoard. Use Settings'
 Install Command-Line Tool once Hoard is installed, which puts it on the
@@ -108,20 +114,27 @@ to list the key still: the agent adds, removes and locks nothing.
 
 Result:
 
-## 4. A renewal answered by password, with the lid closed
+## 4. A renewal answered with the password alone
 
-Set up so the Mac stays awake with the lid closed: an external display or
-keyboard and power attached, and an ssh session or the external keyboard to
-run the command.
+On the Mac mini, which has no Touch ID sensor, so the password is the only
+way to answer. This is the same path a closed lid with an external keyboard
+takes.
 
-1. `allmyram renew-day-key`, run from a terminal on the external display or
-   over ssh from another machine, with Hoard running and its owner logged in.
+1. `allmyram renew-day-key`, with Hoard running and its owner logged in.
 2. Expect macOS's dialog to read `Hoard is trying to renew allmyram's day
-   key, good until HH:MM tomorrow.`, with the time 24 hours on, and a
-   password field and a Cancel button. Type the account password on the
-   external keyboard; the closed lid has no Touch ID sensor to use.
+   key, good from YYYY-MM-DD HH:MM until YYYY-MM-DD HH:MM.`, in local time,
+   the two times 24 hours and a few minutes apart, with a password field
+   and a Cancel button. Type the account password.
 3. Expect the command to print the new day key's end, and `allmyram info`
    to show a day key with about 24 hours left.
+
+Result:
+
+The closed-lid case itself is checked on the owner's own MacBook, when the
+owner moves it to Hoard. With the lid closed and an external display,
+keyboard and power attached, run `allmyram renew-day-key` from a terminal
+on the display. Expect the same dialog, answered by typing the password on
+the external keyboard, and a new day key.
 
 Result:
 
@@ -147,16 +160,20 @@ Result:
    since it asks the agent whether it holds the owner key, and to print
    `agent: offers the owner key`. Quit Hoard once more.
 4. With nobody logged in at the screen (log out at the Mac, then ssh in
-   from another machine), `allmyram renew-day-key`. Expect it to fail with
-   `Hoard holds the owner key and isn't running; open Hoard and try
-   again`, and no Hoard window.
+   from another machine), `allmyram renew-day-key`. Expect it to fail with a message that begins `Hoard holds the owner key and
+   isn't running; open Hoard and try again` (when Hoard's launch itself failed
+   the launch error follows), and no Hoard window. This variant needs Remote
+   Login turned on, to ssh in with nobody at the screen.
 
 Result:
 
 ## 7. Make a New Owner Key with a runner joined, then rejoin it
 
-With a runner joined to this laptop (`allmyram info` lists it), and the sink
-if there is one.
+First join a runner to this laptop with [Add a Linux
+runner](../how-to/add-a-linux-runner.md) or [Add a Mac
+runner](../how-to/add-a-mac-runner.md), and the sink if you have one
+([Collect telemetry with a sink](../how-to/collect-telemetry-with-a-sink.md)).
+`allmyram info` then lists it.
 
 1. Hoard's Settings, Owner Key. Expect `The owner key is in Hoard`, the
    fingerprint, a line saying macOS asks you to approve each signature, a

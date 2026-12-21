@@ -436,7 +436,7 @@ Lists the runs this laptop submitted, newest first. It reads the laptop's
 ledger, then asks the sink how each run ended and which runs are running
 now, so each run shows its duration and peak memory and whether it is still
 going. It gives the sink 10 seconds in all, connecting included, and never
-asks the owner key for nothing. The endings the sink gives are written to the ledger,
+asks the owner key for anything. The endings the sink gives are written to the ledger,
 and the sink is not asked about those runs again.
 
 A run another laptop submitted appears while the sink lists it as running
@@ -729,7 +729,7 @@ printf '%s\n' r-0123456789abcdef | allmyram sink-query runs 48
 ## `allmyram init`
 
 ```
-allmyram init [--owner-key SHA256:...] [--agent-socket PATH] [--new-owner] [--json]
+allmyram init [--owner-key SHA256:...] [--agent-socket PATH] [--new-owner] [--config PATH] [--json]
 ```
 
 | Flag | Meaning |
@@ -737,6 +737,7 @@ allmyram init [--owner-key SHA256:...] [--agent-socket PATH] [--new-owner] [--js
 | `--owner-key` | the owner key's fingerprint, `SHA256:...`, as `ssh-add -l` lists it; the key must be `ecdsa-sha2-nistp256` or `ssh-ed25519`. Without it the key is Hoard's |
 | `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use. Needs `--owner-key` |
 | `--new-owner` | replace this laptop's owner key, dropping its runners, sink, sink record and revocations |
+| `--config PATH` | the client config file; `~/.config/allmyram/client.json` by default |
 | `--json` | print the result as one JSON object, below, instead of two lines |
 
 Without `--owner-key`, `init` asks Hoard's ssh-agent for its keys and uses

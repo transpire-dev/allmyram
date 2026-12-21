@@ -202,9 +202,10 @@ number means anything else.
   listing the key and signing with it. The key is made so macOS asks for
   your password, Touch ID or Apple Watch each time it signs (a build-time
   option, on in this build; a key keeps the policy it was made with for
-  life), which a password alone can answer, so a closed lid with an external
-  keyboard works. The dialog says what is signed, such as "Hoard is trying
-  to renew allmyram's day key, good until 14:02 tomorrow."; its words can be
+  life). macOS accepts the account password alone for this prompt, so a
+  closed lid with an external keyboard needs no fingerprint. The dialog says what is signed, such as "Hoard is trying
+  to renew allmyram's day key, good from 2026-12-21 14:00 until 2026-12-22
+  14:05." (local times); its words can be
   trusted only for a request that came through Hoard's agent. The key can't
   be copied off the Mac. `owner-key` in that directory is the key's handle
   and works only on this Mac: losing it loses the key, and the recovery is
