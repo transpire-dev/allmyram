@@ -313,9 +313,13 @@ import Testing
             NoticeLine(Mark(Symbols.allWell, .ok), "This laptop is set up"),
             NoticeLine(Mark(Symbols.certificate, .neutral), "Owner key", detail: fp),
             NoticeLine(Mark(Symbols.certificate, .neutral), "Client key", detail: "SHA256:client"),
-            NoticeLine(Mark(Symbols.runnerUp, .neutral), "Next, add a runner",
-                       detail: "Run `allmyram invite` in a terminal, then paste the invite into `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --name NAME --join` on a Mac)."),
+            NoticeLine(Mark(Symbols.runnerUp, .neutral), "Next, add a runner", commands: CodeText([
+                .words("Run "), .command("allmyram invite"), .words(" in a terminal, then paste the invite into "),
+                .command("sudo allmyram-warden install --name NAME --join"), .words(" on the runner ("),
+                .command("allmyram install --name NAME --join"), .words(" on a Mac)."),
+            ])),
         ])
+        #expect(m.outcomeLines.last?.detail == "Run `allmyram invite` in a terminal, then paste the invite into `sudo allmyram-warden install --name NAME --join` on the runner (`allmyram install --name NAME --join` on a Mac).")
     }
 
     /// The setup screen stays up to show its result until Done.
@@ -429,7 +433,7 @@ import Testing
 
         #expect(fresh.setupTitle == "Set up this laptop")
         #expect(fresh.setupButtonTitle == "Set Up")
-        #expect(fresh.setupAlternative == "Already keep an owner key in an ssh-agent?\nRun `allmyram init --owner-key …` in a terminal instead.")
+        #expect(fresh.setupAlternative.plain == "Already keep an owner key in an ssh-agent?\nRun `allmyram init --owner-key …` in a terminal instead.")
         #expect(fresh.setupLines.isEmpty)
     }
 
@@ -605,7 +609,7 @@ import Testing
         #expect(changed == 1)
         #expect(m.outcome == .done(InitOutcome(ownerFingerprint: newFP, clientKeyFingerprint: "SHA256:client",
                                                 droppedRunners: ["smaug", "onyx"], droppedSinks: ["smaug-sink"])))
-        #expect(m.rejoinSteps == [
+        #expect(m.rejoinSteps.map(\.plain) == [
             "Rejoin smaug: run `allmyram invite` here, then paste the invite into `sudo allmyram-warden install --name smaug --join` on smaug (`allmyram install --name smaug --join` on a Mac).",
             "Rejoin onyx: run `allmyram invite` here, then paste the invite into `sudo allmyram-warden install --name onyx --join` on onyx (`allmyram install --name onyx --join` on a Mac).",
             "Rejoin the sink smaug-sink: run `allmyram invite --sink` here, then paste the invite into `sudo allmyram-warden install --role sink --name smaug-sink --join` on smaug-sink (`allmyram install --role sink --name smaug-sink --join` on a Mac).",

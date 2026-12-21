@@ -44,7 +44,7 @@ public struct SetupView: View {
                     }
                 }
                 lines(model.setupLines)
-                Text(model.setupAlternative)
+                Text(model.setupAlternative.attributed)
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

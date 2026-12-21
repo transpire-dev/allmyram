@@ -19,7 +19,7 @@ public final class OwnerKeyHost: Sendable {
     }
 
     public let directory: URL
-    public let store: OwnerKeyStore
+    let store: OwnerKeyStore
     public let agent: OwnerKeyAgent
 
     /// Hoard's directory under `home`. The CLI computes the same socket

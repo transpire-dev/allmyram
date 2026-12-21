@@ -63,11 +63,17 @@ fi
 scan=$(mktemp)
 trap 'rm -f "$scan"' EXIT
 strings "$binary" > "$scan" || { echo "bundle.sh: cannot scan $binary for HOARD_E2E_" >&2; exit 1; }
-if grep -q HOARD_E2E_ "$scan"; then
-  echo "bundle.sh: $binary holds the UI tests' scratch root (HOARD_E2E_), which must be Debug only:" >&2
-  grep HOARD_E2E_ "$scan" | head -5 >&2
-  exit 1
-fi
+# grep answers 0 found, 1 not found, 2 for an error, which must not pass.
+found=0
+grep -q HOARD_E2E_ "$scan" || found=$?
+case $found in
+  0)
+    echo "bundle.sh: $binary holds the UI tests' scratch root (HOARD_E2E_), which must be Debug only:" >&2
+    grep HOARD_E2E_ "$scan" | head -5 >&2
+    exit 1 ;;
+  1) ;;
+  *) echo "bundle.sh: cannot search the scan of $binary for HOARD_E2E_ (grep exit $found)" >&2; exit 1 ;;
+esac
 
 rm -rf "$out"
 mkdir -p "$out/Contents/MacOS" "$out/Contents/Resources"

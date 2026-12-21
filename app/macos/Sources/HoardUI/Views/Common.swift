@@ -47,7 +47,14 @@ public struct NoticeRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(line.text)
                     .fixedSize(horizontal: false, vertical: true)
-                if let d = line.detail {
+                if let c = line.detailCommands {
+                    // Commands the owner may copy into a terminal.
+                    Text(c.attributed)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                } else if let d = line.detail {
                     Text(d)
                         .font(.callout)
                         .foregroundStyle(.secondary)

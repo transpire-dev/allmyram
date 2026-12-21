@@ -92,6 +92,9 @@ public struct NoticeLine: Sendable, Hashable, Identifiable {
     public var text: String
     /// A second line, smaller: why, or what to do.
     public var detail: String?
+    /// The detail when it holds commands, which are shown as code; `detail`
+    /// is then its plain text.
+    public var detailCommands: CodeText?
 
     public var id: String { text + (detail ?? "") }
 
@@ -99,6 +102,11 @@ public struct NoticeLine: Sendable, Hashable, Identifiable {
         self.mark = mark
         self.text = text
         self.detail = detail
+    }
+
+    public init(_ mark: Mark, _ text: String, commands: CodeText) {
+        self.init(mark, text, detail: commands.plain)
+        detailCommands = commands
     }
 }
 

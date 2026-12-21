@@ -106,7 +106,7 @@ public struct ReplaceOwnerKeySheet: View {
                     if !model.rejoinSteps.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(model.rejoinSteps, id: \.self) { step in
-                                Text(step)
+                                Text(step.attributed)
                                     .font(.callout)
                                     .fixedSize(horizontal: false, vertical: true)
                             }

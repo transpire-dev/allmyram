@@ -68,7 +68,7 @@ public final class OwnerKeyModel {
     }
     public private(set) var outcome: Outcome?
     /// After a replacement: one line per dropped runner and sink.
-    public private(set) var rejoinSteps: [String] = []
+    public private(set) var rejoinSteps: [CodeText] = []
     /// Whether the question before a replacement is up. The view binds its
     /// dialog to this. Putting it down by any route drops what the question
     /// asked, so a dismissed question can never be confirmed; the drop waits
@@ -245,8 +245,8 @@ public final class OwnerKeyModel {
     /// Under the button: why Set Up can't be used.
     public var setupLines: [NoticeLine] { store == nil ? [noStore] : [] }
 
-    public var setupAlternative: String {
-        "Already keep an owner key in an ssh-agent?\nRun `allmyram init --owner-key …` in a terminal instead."
+    public var setupAlternative: CodeText {
+        CodeText(fixed: "Already keep an owner key in an ssh-agent?\nRun `allmyram init --owner-key …` in a terminal instead.")
     }
 
     /// First setup: makes the owner key, or reuses one that loads, and runs
@@ -616,14 +616,18 @@ public final class OwnerKeyModel {
         readStore()
     }
 
-    static func rejoinSteps(_ o: InitOutcome) -> [String] {
+    /// The names come from the laptop's setup, so they go into parts,
+    /// never into a sentence read for backticks.
+    static func rejoinSteps(_ o: InitOutcome) -> [CodeText] {
         o.droppedRunners.map {
-            "Rejoin \($0): run `allmyram invite` here, then paste the invite into "
-                + "`sudo allmyram-warden install --name \($0) --join` on \($0) (`allmyram install --name \($0) --join` on a Mac)."
+            CodeText([.words("Rejoin \($0): run "), .command("allmyram invite"), .words(" here, then paste the invite into "),
+                      .command("sudo allmyram-warden install --name \($0) --join"), .words(" on \($0) ("),
+                      .command("allmyram install --name \($0) --join"), .words(" on a Mac).")])
         } + o.droppedSinks.map {
-            "Rejoin the sink \($0): run `allmyram invite --sink` here, then paste the invite into "
-                + "`sudo allmyram-warden install --role sink --name \($0) --join` on \($0) "
-                + "(`allmyram install --role sink --name \($0) --join` on a Mac)."
+            CodeText([.words("Rejoin the sink \($0): run "), .command("allmyram invite --sink"),
+                      .words(" here, then paste the invite into "),
+                      .command("sudo allmyram-warden install --role sink --name \($0) --join"), .words(" on \($0) ("),
+                      .command("allmyram install --role sink --name \($0) --join"), .words(" on a Mac).")])
         }
     }
 
@@ -642,9 +646,9 @@ public final class OwnerKeyModel {
             ]
             if lastAction == .setUp {
                 lines.append(NoticeLine(Mark(Symbols.runnerUp, .neutral), "Next, add a runner",
-                                        detail: "Run `allmyram invite` in a terminal, then paste the invite into "
+                                        commands: CodeText(fixed: "Run `allmyram invite` in a terminal, then paste the invite into "
                                             + "`sudo allmyram-warden install --name NAME --join` on the runner "
-                                            + "(`allmyram install --name NAME --join` on a Mac)."))
+                                            + "(`allmyram install --name NAME --join` on a Mac).")))
             }
             return lines
         case .failed(let text):
