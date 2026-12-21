@@ -54,6 +54,9 @@ type Laptop struct {
 	// HoardWait is how long to wait for Hoard's agent after launching it; zero
 	// means HoardStartWait. Tests shorten it.
 	HoardWait time.Duration
+	// HoardListWait is how long Hoard may take to list its keys; zero means
+	// hoardListTimeout. Tests shorten it.
+	HoardListWait time.Duration
 }
 
 // warn is Warn, or io.Discard.
@@ -93,7 +96,16 @@ func (l *Laptop) connectOwner(ctx context.Context, socket string, pub ssh.Public
 	if err := l.reachHoard(ctx, socket); err != nil {
 		return nil, err
 	}
-	o, err := trust.ConnectOwner(socket, pub)
+	// Hoard answers a listing within moments or is stuck; any other agent
+	// is waited for. The wait ends before the first signature.
+	var wait time.Duration
+	if l.isHoard(socket) {
+		wait = l.hoardListWait()
+	}
+	o, err := trust.ConnectOwnerWithin(socket, pub, wait)
+	if wait > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+		err = hoardDidNotAnswer(socket, err)
+	}
 	if errors.Is(err, trust.ErrOwnerKeyMissing) {
 		err = fmt.Errorf("%w. If it is lost, %s, then rejoin each runner", err, l.newOwnerSteps(socket))
 	}

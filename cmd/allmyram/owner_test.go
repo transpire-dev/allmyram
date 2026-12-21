@@ -987,3 +987,42 @@ func TestSetupStateTakesNoArguments(t *testing.T) {
 		t.Errorf("setup-state extra: code = %d, want 2", code)
 	}
 }
+
+// A key named in Hoard's own agent starts Hoard, as an unnamed key does.
+func TestInitNamedKeyInHoardsAgentStartsHoard(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("Hoard is a Mac app")
+	}
+	home := scratchHome(t)
+	hoard := trusttest.StartAgent(t)
+	ownerPub := hoard.AddP256Owner(t)
+	socket := laptopdir.HoardAgentSocket(home)
+	if err := os.MkdirAll(filepath.Dir(socket), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	starts := 0
+	old := startHoard
+	t.Cleanup(func() { startHoard = old })
+	// Launching Hoard brings its socket up.
+	startHoard = func() error { starts++; return os.Symlink(hoard.Socket, socket) }
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, _, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
+	if code != 0 || starts != 1 {
+		t.Fatalf("init: code=%d starts=%d stderr=%q", code, starts, errs)
+	}
+}
+
+// Init with an external agent never starts Hoard, and needs no home directory.
+func TestInitNamedKeyOtherAgentWithoutHome(t *testing.T) {
+	t.Setenv("HOME", "")
+	agent := trusttest.StartAgent(t)
+	ownerPub := agent.AddP256Owner(t)
+	old := startHoard
+	t.Cleanup(func() { startHoard = old })
+	startHoard = func() error { t.Error("started Hoard for another agent"); return nil }
+	configPath := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	code, _, errs := runCmd(t, "init", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(ownerPub))
+	if code != 0 {
+		t.Fatalf("init: code=%d stderr=%q", code, errs)
+	}
+}

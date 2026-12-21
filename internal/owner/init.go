@@ -62,6 +62,11 @@ type InitResult struct {
 	DroppedSinks   []string
 }
 
+// reachHoard makes sure Hoard's agent answers when socket is Hoard's.
+func (o InitOptions) reachHoard(ctx context.Context, socket string) error {
+	return (&Laptop{HoardSocket: o.HoardSocket, StartHoard: o.StartHoard, HoardWait: o.HoardWait}).reachHoard(ctx, socket)
+}
+
 // Init sets the laptop up from an owner key held in an ssh-agent. The agent is
 // asked for exactly two signatures, an approval of the new client key and the
 // first day key, and both are made before any file is changed, so a refused
@@ -72,6 +77,8 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	socket, storedSocket := opts.AgentSocket, opts.AgentSocket
 	var ownerPub ssh.PublicKey
 	var err error
+	_, cfgErr := laptopdir.ReadConfig(opts.ConfigPath)
+	setUp := !errors.Is(cfgErr, fs.ErrNotExist)
 	if opts.OwnerFingerprint == "" {
 		// No key is named, so the key is Hoard's. A named agent holds
 		// other keys, so it needs the key named too.
@@ -81,22 +88,15 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		if opts.HoardSocket == "" {
 			return InitResult{}, errors.New("no owner key named: pass --owner-key")
 		}
-		start, wait := opts.StartHoard, opts.HoardWait
-		if start == nil {
-			start = StartHoard
-		}
-		if wait == 0 {
-			wait = HoardStartWait
-		}
-		if err := reachHoard(ctx, opts.HoardSocket, opts.HoardSocket, start, wait); err != nil {
+		if err := opts.reachHoard(ctx, opts.HoardSocket); err != nil {
 			if errors.Is(err, ErrHoardNotRunning) {
 				// A Mac with no Hoard installed lands here too.
-				err = fmt.Errorf("%w; open Hoard and choose Set Up, or pass --owner-key", err)
+				err = fmt.Errorf("%w; %s", err, hoardWayForward(setUp))
 			}
 			return InitResult{}, err
 		}
 		listing, cancel := context.WithTimeout(ctx, hoardListTimeout)
-		ownerPub, err = HoardKey(listing, opts.HoardSocket)
+		ownerPub, err = HoardKey(listing, opts.HoardSocket, setUp)
 		cancel()
 		if err != nil {
 			return InitResult{}, err
@@ -108,6 +108,10 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		}
 		if socket == "" {
 			return InitResult{}, errors.New("no ssh-agent for the owner key: pass its socket or set SSH_AUTH_SOCK")
+		}
+		// The agent named may be Hoard's, which then must be running.
+		if err := opts.reachHoard(ctx, socket); err != nil {
+			return InitResult{}, err
 		}
 		if ownerPub, err = findAgentKey(ctx, socket, opts.OwnerFingerprint); err != nil {
 			return InitResult{}, err
@@ -141,16 +145,27 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	}
 	ownerPubPath := dir.File(laptopdir.OwnerPubFile)
 	// The owner key the laptop holds is the one client.json names, which may
-	// be elsewhere; Init writes the default file.
+	// be elsewhere; Init writes the default file. It is read only for the
+	// checks that need it: replacing the owner with a key that is named
+	// does not.
 	heldPubPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.OwnerPublicKey, laptopdir.OwnerPubFile)
-	heldPub, err := os.ReadFile(heldPubPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return InitResult{}, err
+	var heldPub []byte
+	hasOwnerPub := false
+	if !opts.NewOwner || opts.OwnerFingerprint == "" {
+		heldPub, err = os.ReadFile(heldPubPath)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return InitResult{}, err
+		}
+		hasOwnerPub = err == nil
 	}
-	hasOwnerPub := err == nil
 	// An owner.pub without a client.json is a first setup that stopped
-	// before the end; it may be finished, but only with the key it holds.
-	if hasOwnerPub && !opts.NewOwner {
+	// before the end; it may be finished, but only with the key it holds. A
+	// client.json that names an owner key whose file is gone still has an
+	// owner: it is not reset without --new-owner.
+	if !opts.NewOwner && (hasOwnerPub || old.OwnerPublicKey != "") {
+		if !hasOwnerPub {
+			return InitResult{}, fmt.Errorf("%s names this laptop's owner key as %s, which is missing; this laptop already has an owner; use --new-owner to replace it, which drops all runners", opts.ConfigPath, old.OwnerPublicKey)
+		}
 		held, _, _, _, parseErr := ssh.ParseAuthorizedKey(heldPub)
 		if configExists || parseErr != nil || !bytes.Equal(held.Marshal(), ownerPub.Marshal()) {
 			return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", heldPubPath)
@@ -260,19 +275,20 @@ var ErrNoHoardKey = errors.New("no single owner key from Hoard")
 // hoardListTimeout bounds the wait for Hoard to list its keys.
 const hoardListTimeout = 5 * time.Second
 
-// HoardKey returns the one key the Hoard agent at socket offers. It wraps
+// HoardKey returns the one key the Hoard agent at socket offers; setUp says
+// the laptop is already set up, which changes what its errors advise. It wraps
 // ErrNoHoardKey when the agent offers none or two, and the dial error when
 // nobody answers.
-func HoardKey(ctx context.Context, socket string) (ssh.PublicKey, error) {
+func HoardKey(ctx context.Context, socket string, setUp bool) (ssh.PublicKey, error) {
 	keys, err := trust.AgentKeys(ctx, socket)
 	if err != nil {
-		return nil, fmt.Errorf("the ssh-agent Hoard serves at %s did not answer: %w; open Hoard and choose Set Up, or pass --owner-key", socket, err)
+		return nil, fmt.Errorf("the ssh-agent Hoard serves at %s did not answer: %w; %s", socket, err, hoardWayForward(setUp))
 	}
 	switch len(keys) {
 	case 1:
 		return keys[0], nil
 	case 0:
-		return nil, fmt.Errorf("%w: Hoard has none; open Hoard and choose Set Up, or pass --owner-key", ErrNoHoardKey)
+		return nil, fmt.Errorf("%w: Hoard has none; %s", ErrNoHoardKey, hoardWayForward(setUp))
 	default:
 		return nil, fmt.Errorf("%w: Hoard is replacing its owner key; finish that in Hoard's Settings first", ErrNoHoardKey)
 	}

@@ -87,7 +87,16 @@ func (l *Laptop) Info(ctx context.Context) (Info, error) {
 	} else {
 		info.OwnerAgentIsHoard = l.isHoard(socket)
 		if info.AgentErr = l.reachHoard(ctx, socket); info.AgentErr == nil {
-			info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(ctx, socket, ownerPub)
+			listing := ctx
+			if info.OwnerAgentIsHoard {
+				var cancel context.CancelFunc
+				listing, cancel = context.WithTimeout(ctx, l.hoardListWait())
+				defer cancel()
+			}
+			info.OwnerInAgent, info.AgentErr = trust.AgentHasKey(listing, socket, ownerPub)
+			if info.OwnerAgentIsHoard && errors.Is(info.AgentErr, context.DeadlineExceeded) && ctx.Err() == nil {
+				info.AgentErr = hoardDidNotAnswer(socket, info.AgentErr)
+			}
 		}
 	}
 

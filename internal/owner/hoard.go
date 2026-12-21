@@ -138,6 +138,29 @@ func (l *Laptop) reachHoard(ctx context.Context, socket string) error {
 	return reachHoard(ctx, socket, l.HoardSocket, start, wait)
 }
 
+// hoardListWait is how long Hoard may take to list its keys.
+func (l *Laptop) hoardListWait() time.Duration {
+	if l.HoardListWait > 0 {
+		return l.HoardListWait
+	}
+	return hoardListTimeout
+}
+
+// hoardDidNotAnswer is err, a timeout in listing Hoard's keys, in words.
+func hoardDidNotAnswer(socket string, err error) error {
+	return fmt.Errorf("Hoard did not answer at %s: %w; quit Hoard, open it again and retry", socket, err)
+}
+
+// hoardWayForward says what to do when Hoard has no key to offer. Hoard
+// shows Set Up only until the laptop is set up; after that a new owner key
+// is made in its Settings.
+func hoardWayForward(setUp bool) string {
+	if setUp {
+		return "open Hoard and make a new owner key in its Settings, or pass --owner-key"
+	}
+	return "open Hoard and choose Set Up, or pass --owner-key"
+}
+
 // isHoard reports whether socket is Hoard's ssh-agent.
 func (l *Laptop) isHoard(socket string) bool {
 	return l.HoardSocket != "" && socket == l.HoardSocket

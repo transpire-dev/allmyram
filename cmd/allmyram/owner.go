@@ -73,14 +73,16 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	opts := owner.InitOptions{
 		ConfigPath: path, AgentSocket: *agentSocket, OwnerFingerprint: *ownerKey, NewOwner: *newOwner, StartHoard: startHoard,
 	}
-	// Hoard is a Mac app, and its key is used only when none is named.
-	if *ownerKey == "" && runtime.GOOS == "darwin" {
-		home, err := os.UserHomeDir()
-		if err != nil {
+	// Hoard is a Mac app. Its socket is known whenever there is a home
+	// directory, so that a key named in Hoard's agent starts Hoard too; its
+	// key is used only when none is named, which needs it.
+	if runtime.GOOS == "darwin" {
+		if home, err := os.UserHomeDir(); err == nil {
+			opts.HoardSocket = laptopdir.HoardAgentSocket(home)
+		} else if *ownerKey == "" {
 			fmt.Fprintf(stderr, "allmyram init: %v\n", err)
 			return 1
 		}
-		opts.HoardSocket = laptopdir.HoardAgentSocket(home)
 	}
 	res, err := owner.Init(context.Background(), opts)
 	if err != nil {

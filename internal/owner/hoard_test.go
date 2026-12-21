@@ -6,10 +6,13 @@ package owner
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -220,5 +223,70 @@ func TestOpenSetsHoardSocketOnMacOnly(t *testing.T) {
 	}
 	if opened.HoardSocket != want {
 		t.Errorf("HoardSocket = %q, want %q on %s", opened.HoardSocket, want, runtime.GOOS)
+	}
+}
+
+// silentHoard is a socket that accepts connections and never answers, as a
+// Hoard stuck mid-request would.
+func silentHoard(t *testing.T) string {
+	t.Helper()
+	// macOS limits unix socket paths to about 104 bytes, which t.TempDir
+	// often exceeds, so use a short directory.
+	dir, err := os.MkdirTemp("", "silent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "s")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done); ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() { <-done; c.Close() }()
+			go io.Copy(io.Discard, c)
+		}
+	}()
+	return socket
+}
+
+// Hoard's identity listing carries a deadline, so a stuck Hoard cannot hold
+// the day-key and revocations locks for ever.
+func TestRenewHoardThatNeverAnswers(t *testing.T) {
+	l, _ := newLaptop(t, time.Hour)
+	socket := silentHoard(t)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
+	l.HoardSocket, l.HoardListWait = socket, 200*time.Millisecond
+	l.StartHoard = func() error { t.Error("started a Hoard that accepts connections"); return nil }
+	began := time.Now()
+	err := l.RenewDayKey(ctx)
+	if err == nil || !strings.Contains(err.Error(), "Hoard did not answer") {
+		t.Fatalf("RenewDayKey = %v, want it to say Hoard did not answer", err)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("took %v", took)
+	}
+}
+
+func TestInfoHoardThatNeverAnswers(t *testing.T) {
+	l, _ := newLaptop(t, time.Hour)
+	socket := silentHoard(t)
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error { c.OwnerAgentSocket = socket; return nil }))
+	l.HoardSocket, l.HoardListWait = socket, 200*time.Millisecond
+	began := time.Now()
+	info, err := l.Info(ctx)
+	must(t, err)
+	if info.AgentErr == nil || !strings.Contains(info.AgentErr.Error(), "Hoard did not answer") {
+		t.Fatalf("AgentErr = %v, want it to say Hoard did not answer", info.AgentErr)
+	}
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("took %v", took)
 	}
 }
