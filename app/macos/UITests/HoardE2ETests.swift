@@ -188,9 +188,9 @@ final class HoardE2ETests: XCTestCase {
 
     /// Hoard's environment for a scratch laptop setup: the owner key's
     /// directory, the client config, and the setup CLI's and serve's HOME
-    /// are redirected into the root; the command line tool, agent skill and
-    /// path settings still use the real home. run-ui makes the root with a directory for
-    /// each test that sets one up (this runner is sandboxed and can't), and
+    /// and TMPDIR are redirected into the root; the command line tool,
+    /// agent skill and path settings still use the real home. run-ui makes
+    /// the root with a directory for each test that sets one up (this runner is sandboxed and can't), and
     /// builds the real allmyram that runs setup-state and init. Hoard
     /// honours these only in a Debug build.
     private func scratch(_ name: String) throws -> [String: String] {
@@ -201,8 +201,6 @@ final class HoardE2ETests: XCTestCase {
         return ["HOARD_E2E_ROOT": root + "/" + name, "HOARD_E2E_SETUP_CLI": cli]
     }
 
-    /// Opens Settings afresh, so it reads the laptop's setup-state again,
-    /// and gives its replace button.
     /// Quits Hoard and opens it again on the same scratch laptop. The new
     /// process has read nothing, so what it shows of the laptop comes from
     /// a setup-state run after the relaunch: this runner is sandboxed and
@@ -212,6 +210,8 @@ final class HoardE2ETests: XCTestCase {
         return launchAndOpenWindow(environment: environment).0
     }
 
+    /// Opens Settings afresh, so it reads the laptop's setup-state again,
+    /// and gives its replace button.
     private func openSettings(_ app: XCUIApplication) -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
         let replace = app.buttons["Make a New Owner Key…"]

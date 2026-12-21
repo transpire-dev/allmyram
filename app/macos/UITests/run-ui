@@ -64,10 +64,10 @@ EOF
     # this script because the tests' runner is sandboxed: run each test once
     # per run, as a second iteration would find it set up. A Debug Hoard
     # puts only the owner key's directory (key files, agent socket), the
-    # client config, and the setup CLI's and serve's HOME in it; its
-    # Settings models still use the real home. Short, under /tmp: a unix
-    # socket's path must stay under 104 bytes. Removed once the tests are
-    # done.
+    # client config, and the setup CLI's and serve's HOME and TMPDIR in
+    # it; its Settings models still use the real home. Short, under /tmp:
+    # a unix socket's path must stay under 104 bytes. Removed once the
+    # tests are done.
     local root sub socket
     root=$(mktemp -d /tmp/hoard-e2e.XXXXXX)
     for sub in setup replace shots-light shots-dark; do

@@ -328,8 +328,10 @@ public final class OwnerKeyModel {
     private var noStore: NoticeLine {
         switch agent {
         case .anotherHoard?:
-            return NoticeLine(Mark(Symbols.attention, .attention), "Another copy of Hoard is serving the owner key",
-                              detail: "Only that copy can set up this laptop or replace the key. Quit this one and use it.")
+            // Said of Hoard's agent, not the key: the first copy holds the
+            // agent even with no key, or while the key is in another agent.
+            return NoticeLine(Mark(Symbols.attention, .attention), "Another copy of Hoard was running Hoard's agent when this one opened",
+                              detail: "Only that copy can set up this laptop or replace the owner key. If it has quit, open this one again.")
         case .failed(let why)?:
             // The agent's own errors start in lower case, as Go's do.
             let reason = why.prefix(1).uppercased() + why.dropFirst()

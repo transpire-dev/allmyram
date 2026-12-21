@@ -6,12 +6,12 @@ import Testing
 
 /// app/macos/bundle.sh, which writes Hoard.app and replaces an existing one.
 @Suite struct BundleScriptTests {
-    /// Runs bundle.sh with `/usr/bin/true` as the binary and `out` as --out;
+    /// Runs bundle.sh with `binary` as the binary and `out` as --out;
     /// gives the exit status and stderr.
-    static func bundle(out: String) throws -> (status: Int32, stderr: String) {
+    static func bundle(out: String, binary: String = "/usr/bin/true") throws -> (status: Int32, stderr: String) {
         let p = Process()
         p.executableURL = GoBuild.packageDir.appendingPathComponent("bundle.sh")
-        p.arguments = ["--binary", "/usr/bin/true", "--id", "org.allmyram.hoard.test", "--version", "0.0.0", "--out", out]
+        p.arguments = ["--binary", binary, "--id", "org.allmyram.hoard.test", "--version", "0.0.0", "--out", out]
         let errors = Pipe()
         p.standardOutput = FileHandle.nullDevice
         p.standardError = errors
@@ -53,6 +53,26 @@ import Testing
         let (status, stderr) = try Self.bundle(out: app.path + "/")
         #expect(status == 2)
         #expect(stderr.contains("must end in .app"))
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+    }
+
+    /// A binary holding the UI tests' scratch root, as a Debug build or a
+    /// release whose #if DEBUG was lost would, is refused before anything
+    /// is written.
+    @Test func refusesABinaryWithTheScratchRoot() throws {
+        let dir = try Self.tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let leaked = dir.appendingPathComponent("Hoard")
+        try Data("#!/bin/sh\n# HOARD_E2E_SCRATCH_ROOT_IS_DEBUG_ONLY\n".utf8).write(to: leaked)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: leaked.path)
+        let app = dir.appendingPathComponent("Hoard.app")
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        let kept = app.appendingPathComponent("keep.txt")
+        try Data("mine".utf8).write(to: kept)
+        let (status, stderr) = try Self.bundle(out: app.path, binary: leaked.path)
+        #expect(status == 1)
+        #expect(stderr.contains("holds the UI tests' scratch root"))
+        #expect(stderr.contains("HOARD_E2E_SCRATCH_ROOT_IS_DEBUG_ONLY"))
         #expect(FileManager.default.fileExists(atPath: kept.path))
     }
 

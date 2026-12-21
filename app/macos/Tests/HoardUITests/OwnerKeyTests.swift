@@ -459,8 +459,8 @@ import Testing
     /// A second Hoard, whose agent found the first serving the key, says
     /// so in place of "can't hold the owner key", and offers nothing.
     @Test func aSecondHoardSaysAnotherServesTheKey() async {
-        let why = NoticeLine(Mark(Symbols.attention, .attention), "Another copy of Hoard is serving the owner key",
-                             detail: "Only that copy can set up this laptop or replace the key. Quit this one and use it.")
+        let why = NoticeLine(Mark(Symbols.attention, .attention), "Another copy of Hoard was running Hoard's agent when this one opened",
+                             detail: "Only that copy can set up this laptop or replace the owner key. If it has quit, open this one again.")
         let fresh = OwnerKeyModel(store: nil, agent: .anotherHoard, agentSocket: Self.socket,
                                   state: { Self.notSetUp }, initLaptop: { _, _ in throw CLILinkError("unused") })
         await fresh.refresh()
@@ -472,6 +472,12 @@ import Testing
         await held.refresh()
         #expect(held.replaceButtonTitle == nil)
         #expect(held.lines == [why])
+
+        // With the key in another agent, that row stays and this one follows.
+        let elsewhere = OwnerKeyModel(store: nil, agent: .anotherHoard, agentSocket: Self.socket,
+                                      state: { Self.state(socket: Self.otherSocket) }, initLaptop: { _, _ in throw CLILinkError("unused") })
+        await elsewhere.refresh()
+        #expect(elsewhere.lines.map(\.text) == ["The owner key is in another ssh-agent", why.text])
     }
 
     /// An agent that could not start gives its reason, as a sentence.
@@ -1378,7 +1384,7 @@ import Testing
         let failing = m.confirmReplace()
         initGate.continuation.yield()
         await failing.value
-        #expect(m.canCancelReplace)
+        try #require(m.canCancelReplace)
         holdReads.withLock { $0 = true }
         let readsBeforeCancel = reads.withLock { $0 }
         let cancel = Task { await m.cancelReplace() }
