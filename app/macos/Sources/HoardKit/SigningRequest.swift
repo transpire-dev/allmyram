@@ -18,6 +18,9 @@ public enum SigningRequest {
     static let revocationTag = Data("allmyram-revoke-v1\0".utf8)
     static let sinkRecordTag = Data("allmyram-sink-record-v1\0".utf8)
 
+    /// 9999-12-31T23:59:59Z.
+    static let lastFormattableSecond: UInt64 = 253_402_300_799
+
     static let dayKeyID = "allmyram day key"
 
     /// How many ssh strings a certificate's public key takes, by certificate
@@ -33,11 +36,11 @@ public enum SigningRequest {
         "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com": 3,
     ]
 
-    public static func reason(for data: Data, now: Date, timeZone: TimeZone) -> String {
-        reason(for: data, timeZone: timeZone) ?? unrecognized
+    public static func reason(for data: Data, timeZone: TimeZone) -> String {
+        recognizedReason(for: data, timeZone: timeZone) ?? unrecognized
     }
 
-    private static func reason(for data: Data, timeZone: TimeZone) -> String? {
+    private static func recognizedReason(for data: Data, timeZone: TimeZone) -> String? {
         if let body = body(of: data, after: approvalTag) {
             var reader = WireReader(body)
             guard reader.string() != nil, let key = reader.string(), !key.isEmpty, reader.isAtEnd else { return nil }
@@ -79,8 +82,11 @@ public enum SigningRequest {
             reader.string() != nil,  // the signing key
             reader.isAtEnd
         else { return nil }
+        // Dates past the year 9999 are what OpenSSH uses for "no end" (all ones);
+        // a start that late means nothing, and nothing may format it.
+        guard after <= lastFormattableSecond else { return nil }
         let validity = "good from \(time(after, timeZone)) " + (
-            before == UInt64.max ? "with no end" : "until \(time(before, timeZone))")
+            before > lastFormattableSecond ? "with no end" : "until \(time(before, timeZone))")
         if type == "ssh-ed25519-cert-v01@openssh.com", keyID == dayKeyID {
             return "renew allmyram's day key, \(validity)"
         }

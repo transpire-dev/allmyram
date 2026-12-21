@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -23,9 +24,9 @@ import (
 )
 
 var updateSigningFixtures = flag.Bool("update", false,
-	"rewrite the signing fixtures Hoard's tests read (app/macos/Tests/HoardKitTests/Fixtures/signing)")
+	"rewrite the signing fixtures Hoard's tests read (testdata/hoard-signing)")
 
-const signingFixtureDir = "../../app/macos/Tests/HoardKitTests/Fixtures/signing"
+const signingFixtureDir = "testdata/hoard-signing"
 
 // recordingSigner is an owner signer that keeps the bytes it was asked to
 // sign, so a fixture is exactly what Hoard's owner key is handed.
@@ -127,38 +128,51 @@ func TestSigningFixtures(t *testing.T) {
 		must(t, err)
 		checkSigningFixture(t, "sink-record-clear.bin", o.only(t))
 	})
-	// NewDayKey makes a random day key, so the bytes differ on every run:
-	// the check reads the fixture's key ID and dates instead of comparing.
+	// NewDayKey makes a random day key and certificate nonce, so the bytes
+	// differ on every run. The check compares every field of the payload with
+	// the saved fixture except those two.
 	t.Run("day key certificate", func(t *testing.T) {
 		now := time.Date(2026, 12, 21, 22, 5, 0, 0, time.UTC)
 		o := fixtureOwner(t)
-		day, _, err := trust.NewDayKey(o, now)
+		_, _, err := trust.NewDayKey(o, now)
 		must(t, err)
 		data := o.only(t)
 		if *updateSigningFixtures {
 			checkSigningFixture(t, "daykey-cert.bin", data)
-			checkSigningFixture(t, "daykey-cert.txt", fingerprintText(day.Cert.Key))
 			return
 		}
 		saved, err := os.ReadFile(filepath.Join(signingFixtureDir, "daykey-cert.bin"))
 		must(t, err)
-		var c struct {
-			Type        string
-			Nonce       []byte
-			PublicKey   []byte
-			Serial      uint64
-			CertType    uint32
-			KeyID       string
-			Principals  []byte
-			ValidAfter  uint64
-			ValidBefore uint64
-			Rest        []byte `ssh:"rest"`
-		}
-		must(t, ssh.Unmarshal(saved, &c))
-		if c.Type != ssh.CertAlgoED25519v01 || c.KeyID != "allmyram day key" ||
-			c.ValidAfter != uint64(time.Date(2026, 12, 21, 22, 0, 0, 0, time.UTC).Unix()) ||
-			c.ValidBefore != uint64(time.Date(2026, 12, 22, 22, 5, 0, 0, time.UTC).Unix()) {
-			t.Errorf("daykey-cert.bin is out of date: %+v (run go test ./internal/trust -run SigningFixtures -update)", c)
+		if got, want := withoutRandomFields(t, data), withoutRandomFields(t, saved); !reflect.DeepEqual(got, want) {
+			t.Errorf("daykey-cert.bin is out of date (run go test ./internal/trust -run SigningFixtures -update)\nnow   %+v\nsaved %+v", got, want)
 		}
 	})
+}
+
+// certPayload is a certificate as SignCert hands it to the signer, field by
+// field.
+type certPayload struct {
+	Type            string
+	Nonce           []byte
+	PublicKey       []byte
+	Serial          uint64
+	CertType        uint32
+	KeyID           string
+	Principals      []byte
+	ValidAfter      uint64
+	ValidBefore     uint64
+	CriticalOptions []byte
+	Extensions      []byte
+	Reserved        []byte
+	SignatureKey    []byte
+}
+
+// withoutRandomFields parses a certificate payload, which must hold exactly
+// these fields, and blanks the nonce and the subject key.
+func withoutRandomFields(t *testing.T, data []byte) certPayload {
+	t.Helper()
+	var c certPayload
+	must(t, ssh.Unmarshal(data, &c))
+	c.Nonce, c.PublicKey = nil, nil
+	return c
 }

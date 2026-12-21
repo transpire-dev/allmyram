@@ -10,22 +10,24 @@ import Testing
 /// (internal/trust/hoardfixture_test.go writes them).
 @Suite struct SigningRequestTests {
     static let utc = TimeZone(identifier: "UTC")!
-    static let now = Date(timeIntervalSince1970: 1_797_000_000)
+
+    /// internal/trust/testdata/hoard-signing, found from this file's path.
+    static let fixtureDir = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("internal/trust/testdata/hoard-signing")
 
     static func fixture(_ name: String) throws -> Data {
-        let dir = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/signing")
-        return try Data(contentsOf: dir.appendingPathComponent(name))
+        try Data(contentsOf: fixtureDir.appendingPathComponent(name))
     }
 
     static func fingerprint(_ name: String) throws -> String {
-        try String(contentsOf: URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/signing/\(name)"), encoding: .utf8)
+        try String(contentsOf: fixtureDir.appendingPathComponent(name), encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func reason(_ data: Data, in zone: TimeZone = utc) -> String {
-        SigningRequest.reason(for: data, now: now, timeZone: zone)
+        SigningRequest.reason(for: data, timeZone: zone)
     }
 
     static let unrecognized = "sign a request Hoard doesn't recognize"
@@ -147,5 +149,31 @@ import Testing
     @Test func certificateWithTrailingBytesIsNotRecognized() {
         let data = Self.certificate(keyID: "x", after: 0, before: 1) + Data([0])
         #expect(Self.reason(data) == Self.unrecognized)
+    }
+
+    @Test func validBeforePastTheYear9999SaysNoEnd() {
+        for before in [UInt64.max - 1, UInt64(1) << 63, 253_402_300_800] {
+            let data = Self.certificate(keyID: "far", after: 0, before: before)
+            #expect(Self.reason(data)
+                == #"sign a certificate named "far", good from 1970-01-01 00:00 with no end"#, "\(before)")
+        }
+    }
+
+    @Test func dayKeyShapedCertificateWithNoEndSaysNoEnd() {
+        let data = Self.certificate(keyID: "allmyram day key", after: 1_797_000_000, before: UInt64(1) << 63)
+        #expect(Self.reason(data) == "renew allmyram's day key, good from 2026-12-11 14:40 with no end")
+    }
+
+    @Test func validAfterPastTheYear9999IsNotRecognized() {
+        for after in [UInt64.max, UInt64.max - 1, UInt64(1) << 63, 253_402_300_800] {
+            let data = Self.certificate(keyID: "far", after: after, before: UInt64.max)
+            #expect(Self.reason(data) == Self.unrecognized, "\(after)")
+        }
+    }
+
+    @Test func lastSecondOfYear9999IsFormatted() {
+        let data = Self.certificate(keyID: "far", after: 0, before: 253_402_300_799)
+        #expect(Self.reason(data)
+            == #"sign a certificate named "far", good from 1970-01-01 00:00 until 9999-12-31 23:59"#)
     }
 }
