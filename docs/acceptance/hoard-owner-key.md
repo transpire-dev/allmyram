@@ -90,8 +90,8 @@ Hoard in Applications and no other tool installed or running.
    paragraph `Hoard keeps allmyram's owner key in this Mac's Secure Enclave.
    The key never leaves this Mac. macOS asks for your password, Touch ID or
    Apple Watch each time it signs.`, a **Set Up** button, and under it
-   `Already keep an owner key in an ssh-agent?` and `Run `allmyram init
-   --owner-key …` in a terminal instead.`
+   `Already keep an owner key in an ssh-agent?` followed by a line telling
+   you to run `allmyram init --owner-key …` in a terminal instead.
 2. Choose **Set Up**. Expect the line `Setting this laptop up with the owner
    key…` while it works. Cancel the first macOS prompt. Expect `Setup did
    not finish` with the error text, and the button to read **Try Again**.
@@ -230,7 +230,9 @@ with a sink](../how-to/collect-telemetry-with-a-sink.md).
    `This laptop's runners, sinks or owner key have changed since you
    confirmed. Try Again to see what it would drop now.` and nothing run.
    Choose Try Again once more: expect the dialog again, now naming the new
-   runner too. Confirm, and continue as in step 3.
+   runner too. Confirm, and continue as in step 3. That drops both runners
+   and any sink again: choose Done and repeat step 5 for each of them
+   before check 8.
 
 Result:
 

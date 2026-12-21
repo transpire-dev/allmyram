@@ -134,8 +134,11 @@ first setup and what the key's prompt protects. The section reads:
 - `The owner key is in another ssh-agent`, with `Its socket is` the path, or
   `The agent at $SSH_AUTH_SOCK`.
 - `This copy of Hoard can't hold the owner key`, with `Only Hoard.app keeps
-  the owner key, so it can't set up this laptop or replace the key`, for a
-  copy that is not the installed app, such as a developer build.
+  the owner key, so it can't set up this laptop or replace the key`, when
+  this Hoard cannot serve or manage the owner key: a copy that is not the
+  installed app, such as a developer build, an agent that failed to start
+  (for instance a file in the way of `agent.sock`), or a missing bundled
+  `allmyram`.
 
 It offers:
 

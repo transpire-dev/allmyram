@@ -137,9 +137,9 @@ With Hoard:
    never leaves this Mac, and that macOS asks for your password, Touch ID
    or Apple Watch each time it signs.
 
-   Under the Set Up button the screen says `Already keep an owner key in an
-   ssh-agent?` and `Run `allmyram init --owner-key …` in a terminal
-   instead.`
+   Under the Set Up button the screen says "Already keep an owner key in an
+   ssh-agent?" and tells you to run `allmyram init --owner-key …` in a
+   terminal instead.
 
 2. Choose **Set Up**. Hoard makes the owner key, or reuses one it already
    made, and runs `allmyram init` with it, showing `Setting this laptop up
@@ -272,7 +272,11 @@ Hoard, Try Again does that.
   started: there is no Hoard on this Mac, or nobody is logged in at the
   screen. A launch that failed adds its error after the first part. On a
   first setup the last part reads `open Hoard and choose Set Up, or pass
-  --owner-key`: open Hoard and choose Set Up, which finishes the setup.
+  --owner-key`: open Hoard and choose Set Up, which finishes the setup. (The
+  last part follows the config given to `init`, so a second config, with
+  the default one already set up, gets this advice too, though Hoard shows
+  no Set Up button then; open Hoard so that it is running and repeat
+  `init --config PATH`, and check with `allmyram info --config PATH`.)
   Check it with `allmyram info`; run `init` again only for a second config
   (`init --config PATH`) that is not set up yet. On a laptop that is
   already set up, the last part reads `open Hoard and make a new owner key
