@@ -259,7 +259,9 @@ import Testing
         #expect(m.replaceButtonTitle == nil)
         #expect(m.lines == [NoticeLine(Mark(Symbols.attention, .attention), "Hoard can't use the owner key just now",
                                        detail: "Hoard has a key file for \(fp), but could not use it: \(reason). "
-                                           + "macOS refuses while the Mac is locked. Hoard keeps the file; close Settings and open it again to look again.")])
+                                           + "macOS refuses while the Mac is locked. Hoard keeps the file; close Settings and open it again to look again. "
+                                           + "If it stays so with the Mac unlocked, the file may be from another Mac, where it never works: "
+                                           + "move owner-key out of Hoard's folder, keeping a copy, and Settings offers a new key.")])
         await m.replace()
         #expect(cli.calls.isEmpty)
         #expect(m.outcome == .failed("Hoard can't use the owner key just now, so it did not replace it: \(reason)."))
@@ -278,6 +280,9 @@ import Testing
         let cli = FakeCLI(Self.notSetUp)
         let m = lockedModel(dir, cli)
         await m.refresh()
+        let reason = Refusing.locked.localizedDescription
+        #expect(m.lines == [NoticeLine(Mark(Symbols.attention, .attention), "This laptop is not set up",
+                                       detail: "Set it up from Hoard's window. Hoard could not use the key it keeps for that: \(reason).")])
         await m.setUp()
         #expect(cli.calls.isEmpty)
         #expect(m.outcome?.isDone == false)

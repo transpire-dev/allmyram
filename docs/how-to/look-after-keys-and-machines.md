@@ -59,10 +59,13 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   screen has the same effect. Quit Hoard, open it again and check again.
 - `Hoard could not use the owner key just now; the Mac may be locked` means
   Hoard has the owner key's file but macOS would not let it use the key.
-  The key is not lost: Hoard keeps the file. Unlock the Mac and check
-  again. Hoard's Settings shows the Owner Key section as `Hoard can't use
-  the owner key just now`, with the reason, and offers no new key while it
-  does.
+  Hoard keeps the file. Unlock the Mac and check again. Hoard's Settings
+  shows the Owner Key section as `Hoard can't use the owner key just now`,
+  with the reason, and offers no new key while it does. If it stays so
+  with the Mac unlocked, the file may have been restored from another Mac,
+  where it never works, and the key is lost: move `owner-key` out of
+  `~/Library/Application Support/Hoard/`, keeping a copy, and Settings
+  shows the key as lost with **Make a New Owner Key…**.
 - `Hoard did not answer at ...` means Hoard is running but stuck. Quit
   Hoard, open it again and retry; the line says so too. It can follow
   `cannot be reached:`, as in `agent: cannot be reached: Hoard did not

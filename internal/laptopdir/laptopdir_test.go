@@ -279,7 +279,7 @@ func TestOwnerPubMissingSaysToInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := d.OwnerPub()
-	want := "this laptop's owner key file " + d.File(OwnerPubFile) + " is missing (" + err.(interface{ Unwrap() error }).Unwrap().Error() + "); put it back, or replace the owner key with `allmyram init --config " + ShellWord(d.ConfigPath) + " --new-owner` (adding --owner-key SHA256:... for a key in another ssh-agent), which drops every runner and sink"
+	want := "this laptop's owner key file " + d.File(OwnerPubFile) + " is missing (" + err.(interface{ Unwrap() error }).Unwrap().Error() + "); put it back, or replace the owner key with `allmyram init --config " + ShellWord(d.ConfigPath) + " --new-owner` (adding --owner-key SHA256:... and --agent-socket SOCKET for a key in another ssh-agent), which drops every runner and sink"
 	if !errors.Is(err, fs.ErrNotExist) || err.Error() != want {
 		t.Errorf("OwnerPub with no owner.pub = %v, want a not-exist error saying %q", err, want)
 	}

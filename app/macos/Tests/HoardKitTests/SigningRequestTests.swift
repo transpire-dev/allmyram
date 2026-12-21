@@ -121,7 +121,7 @@ import Testing
 
     @Test func theDayKeysIDWithOtherPrincipalsIsNotADayKey() throws {
         #expect(Self.reason(try Self.fixture("daykey-id-other-principals.bin"))
-            == #"sign a user certificate that is not allmyram's day key, named "allmyram day key", for "allmyram-day-key, root", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
+            == #"sign a user certificate that is not allmyram's day key, named "allmyram day key", for "allmyram-day-key", "root", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
     }
 
     @Test func aHostCertificateIsNotADayKey() throws {
@@ -134,13 +134,13 @@ import Testing
     @Test func aLongMultiLineKeyIDIsTamed() throws {
         let name = "deploy renew allmyram's day key " + String(repeating: "x", count: 28) + "…"
         #expect(Self.reason(try Self.fixture("long-key-id.bin"))
-            == #"sign a user certificate that is not allmyram's day key, named "\#(name)", for "deploy, root", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
+            == #"sign a user certificate that is not allmyram's day key, named "\#(name)", for "deploy", "root", good from 2026-12-21 22:00 until 2026-12-22 22:00"#)
     }
 
     @Test func quotesAndControlsInAKeyIDAndPrincipals() {
         let data = Self.certificate(keyID: "a\"b\tc\u{202E}d", principals: ["p\"1", "p\n2"], after: 0, before: 1)
         #expect(Self.reason(data)
-            == #"sign a user certificate that is not allmyram's day key, named "a'b c d", for "p'1, p 2", good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
+            == #"sign a user certificate that is not allmyram's day key, named "a'b c d", for "p'1", "p 2", good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
     }
 
     @Test func noPrincipalsIsAnyPrincipal() {
@@ -150,11 +150,12 @@ import Testing
     }
 
     @Test func manyPrincipalsAreCutShort() {
-        let principals = (1...30).map { "user\($0)" }
+        let long = String(repeating: "u", count: 100)
+        let principals = [long] + (2...30).map { "user\($0)" }
         let data = Self.certificate(keyID: "many", principals: principals, after: 0, before: 1)
-        let listed = String(principals.joined(separator: ", ").prefix(60)) + "…"
+        let listed = "\"" + long.prefix(60) + "…\", \"user2\", \"user3\" and 27 more"
         #expect(Self.reason(data)
-            == #"sign a user certificate that is not allmyram's day key, named "many", for "\#(listed)", good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
+            == #"sign a user certificate that is not allmyram's day key, named "many", for \#(listed), good from 1970-01-01 00:00 until 1970-01-01 00:00"#)
     }
 
     @Test func principalsThatDoNotParseAreNotRecognized() {
@@ -188,6 +189,18 @@ import Testing
         let data = Self.certificate(keyID: "SHA256:abc", principals: ["deploy"], after: 1_797_000_000, before: 1_797_086_400)
         #expect(Self.reason(data)
             == #"sign a user certificate that is not allmyram's day key, named "SHA256:abc", for "deploy", good from 2026-12-11 14:40 until 2026-12-12 14:40"#)
+    }
+
+    @Test func eachPrincipalIsQuotedOnItsOwn() {
+        let one = Self.certificate(keyID: "k", principals: ["deploy, root"], after: 1_797_000_000, before: 1_797_086_400)
+        #expect(Self.reason(one).contains(#"for "deploy, root", good"#))
+        let two = Self.certificate(keyID: "k", principals: ["deploy", "root"], after: 1_797_000_000, before: 1_797_086_400)
+        #expect(Self.reason(two).contains(#"for "deploy", "root", good"#))
+    }
+
+    @Test func manyPrincipalsAreCounted() {
+        let data = Self.certificate(keyID: "k", principals: ["a", "b", "c", "d", "e"], after: 1_797_000_000, before: 1_797_086_400)
+        #expect(Self.reason(data).contains(#"for "a", "b", "c" and 2 more, good"#))
     }
 
     @Test func dayKeyShapedCertificateAYearAheadStillSaysItsDates() {

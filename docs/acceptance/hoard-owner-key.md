@@ -291,10 +291,13 @@ shasum "$HOME/Library/Application Support/Hoard/owner-key"
    could not use the owner key just now; the Mac may be locked: unlock it
    and try again (Hoard's Settings says why)`, never that the key is lost.
    Record which.
-4. `allmyram renew-day-key`. Record what it prints, how long it takes, and
-   its exit status.
+4. `allmyram renew-day-key`, and wait up to two minutes. Record whether it
+   renewed (it prints the new day key's end), failed (record what it
+   printed and its exit status), or is still waiting, which means Hoard
+   loaded the key and is waiting for the dialog.
 5. Unlock the screen at the Mac. Record whether a dialog from Hoard is
-   waiting, and if so what it says; cancel it.
+   waiting, and if so what it says; cancel it. If the renewal was still
+   waiting, record what it prints now and its exit status.
 6. Quit Hoard. Lock the screen again, and from the ssh session run
    `allmyram info`, which starts Hoard. Record what it prints.
 7. Unlock the screen. Expect Hoard running, its Settings to show `The owner
@@ -351,6 +354,8 @@ Result:
 
 ## 12. A replacement's dialog left unanswered for 5 minutes
 
+First run `allmyram info` and keep what it prints.
+
 1. Settings, **Make a New Owner Key…**, confirm with **Make New Key**.
    Leave the first macOS dialog unanswered for over 5 minutes.
 2. Expect the sheet to show `The owner key was not replaced` with `allmyram
@@ -360,7 +365,8 @@ Result:
 3. Choose **Try Again**. Expect a new dialog; cancel it. Expect the sheet
    to show the failure again with **Cancel**. Choose **Cancel**. Expect the
    sheet to close, `ls` of the Hoard directory with no `owner-key.new`, and
-   `allmyram info` unchanged from before step 1.
+   `allmyram info` to show the same owner key, client key, day key end and
+   runners as before step 1 (the time left counts down).
 
 Result:
 
@@ -395,35 +401,44 @@ Result:
 
 ## 15. Esc and Command-W on the replacement sheet
 
+Try each key on its own: before each step, bring the sheet to the state
+the step names, and afterwards leave nothing half done (if the sheet is
+still up, cancel macOS's dialog if it is there and choose **Cancel**; if it
+closed with the new key kept, choose **Make a New Owner Key…**, confirm,
+cancel the dialog, and choose **Cancel** on the sheet).
+
 1. Settings, **Make a New Owner Key…**, confirm with **Make New Key**.
    While the sheet shows `Setting this laptop up with the new owner key…`
-   and macOS's dialog is up, click the Settings window and press Esc, then
-   Command-W. Record what each does to the sheet and to Settings.
-2. Cancel macOS's dialog. With the sheet showing `The owner key was not
-   replaced`, press Esc, then Command-W. Record what each does.
-3. Leave nothing half done: if the sheet is still up, choose **Cancel**.
-   If it closed with the new key kept, choose **Make a New Owner Key…**,
-   confirm, cancel the dialog, and choose **Cancel** on the sheet. Expect
-   no `owner-key.new` in the Hoard directory.
+   and macOS's dialog is up, click the Settings window and press Esc.
+   Record what it does to the sheet, to the dialog and to Settings.
+2. As step 1, pressing Command-W in place of Esc. Record what it does.
+3. Start a replacement and cancel macOS's dialog. With the sheet showing
+   `The owner key was not replaced`, press Esc. Record what it does.
+4. As step 3, pressing Command-W in place of Esc. Record what it does.
+5. Expect no `owner-key.new` in the Hoard directory.
 
 Result:
 
 ## 16. A command with no terminal starts Hoard and renews once
 
-Wait until the day key has expired (`allmyram info` shows it ended), or
-run this a day after the last renewal. Quit Hoard.
+While the day key is good, run a job on the runner of check 7 and note
+its run ID (`allmyram run --detach --runner NAME ...` prints it alone). Then wait until
+the day key has expired (`allmyram info` shows it ended), or run this a day
+after the last renewal. Quit Hoard.
 
-1. Run two commands at once, neither at a terminal:
+1. Run two commands at once, neither at a terminal, with that runner and
+   run ID:
 
    ```sh
-   (allmyram status </dev/null >/tmp/status1.txt 2>&1 &)
-   (allmyram status </dev/null >/tmp/status2.txt 2>&1 &)
+   (allmyram status --runner NAME RUN_ID </dev/null >/tmp/status1.txt 2>&1 &)
+   (allmyram status --runner NAME RUN_ID </dev/null >/tmp/status2.txt 2>&1 &)
    ```
 
 2. Expect Hoard to start and one macOS dialog, renewing the day key. The
    second command waits for the first's renewal, and asks for none of its
-   own: expect no second dialog after you answer. Record what the two
-   files hold.
+   own: expect no second dialog after you answer. Expect both files to
+   hold the run's state as JSON, and `allmyram info` to show a day key
+   with about 24 hours left.
 
 Result:
 

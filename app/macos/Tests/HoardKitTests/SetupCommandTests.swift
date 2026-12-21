@@ -62,14 +62,21 @@ import Testing
     @Test func theCLIFindsHoardsSocketWhereHoardPutsIt() async throws {
         let place = try SetupPlace()
         let host = OwnerKeyHost(directory: OwnerKeyHost.directory(home: place.dir.path), maker: SoftwareKeyMaker())
-        #expect(host.startAgent() == .serving)
+        try #require(host.startAgent() == .serving)
         defer { host.stop() }
         let key = try host.store.makeOwner(prompts: false)
         var environment = place.environment
         environment["HOME"] = place.dir.path + "/"
+        // The CLI starts Hoard when nothing answers where it looks. Run from
+        // inside an app bundle, it opens that bundle, so a CLI that looked in
+        // the wrong place opens this empty one and fails, never Hoard.app.
+        let helpers = place.dir.appendingPathComponent("Nothing.app/Contents/Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        let cli = helpers.appendingPathComponent("allmyram")
+        try FileManager.default.copyItem(at: place.cli, to: cli)
 
         let outcome: InitOutcome = try await LinkCommand.run(
-            place.cli, command: "init", arguments: ["--config", place.config, "--json"],
+            cli, command: "init", arguments: ["--config", place.config, "--json"],
             environment: environment, timeout: .seconds(60)) { (_: InitOutcome) in false }
         #expect(outcome.ownerFingerprint == SSHWire.fingerprint(key.publicKeyX963))
         let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),

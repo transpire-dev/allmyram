@@ -338,8 +338,10 @@ public final class OwnerKeyModel {
         case .unknown:
             lines = stateError.map { [NoticeLine(Mark(Symbols.wrong, .wrong), "Could not read this laptop's setup", detail: $0)] } ?? []
         case .notSetUp:
+            // allmyram init sends the owner here when Hoard's key won't load.
+            let why = keyFileError.map { " Hoard could not use the key it keeps for that: \($0)." } ?? ""
             lines = [NoticeLine(Mark(Symbols.attention, .attention), "This laptop is not set up",
-                                detail: "Set it up from Hoard's window.")]
+                                detail: "Set it up from Hoard's window." + why)]
         case .inHoard(let prompts):
             let fp = lastState?.ownerFingerprint ?? ""
             lines = [
@@ -359,7 +361,11 @@ public final class OwnerKeyModel {
             let fp = lastState?.ownerFingerprint ?? ""
             lines = [NoticeLine(Mark(Symbols.attention, .attention), "Hoard can't use the owner key just now",
                                 detail: "Hoard has a key file for \(fp), but could not use it: \(reason). "
-                                    + "macOS refuses while the Mac is locked. Hoard keeps the file; close Settings and open it again to look again.")]
+                                    + "macOS refuses while the Mac is locked. Hoard keeps the file; close Settings and open it again to look again. "
+                                    // A handle restored from another Mac never loads, and
+                                    // Hoard won't replace a file it can't use on its own.
+                                    + "If it stays so with the Mac unlocked, the file may be from another Mac, where it never works: "
+                                    + "move owner-key out of Hoard's folder, keeping a copy, and Settings offers a new key.")]
         case .otherAgent(let socket):
             lines = [NoticeLine(Mark(Symbols.allWell, .ok), "The owner key is in another ssh-agent",
                                 detail: socket.isEmpty ? "The agent at $SSH_AUTH_SOCK" : "Its socket is \(socket)")]

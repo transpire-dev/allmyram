@@ -320,7 +320,7 @@ func (d Dir) OwnerPub() (ssh.PublicKey, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		// client.json is there, so plain init would refuse: the laptop has
 		// an owner, whose key is in Hoard or in another agent.
-		return nil, fmt.Errorf("this laptop's owner key file %s is missing (%w); put it back, or replace the owner key with `%s` (adding --owner-key SHA256:... for a key in another ssh-agent), which drops every runner and sink", path, err, Command(d.ConfigPath, "init", "--new-owner"))
+		return nil, fmt.Errorf("this laptop's owner key file %s is missing (%w); put it back, or replace the owner key with `%s` (adding --owner-key SHA256:... and --agent-socket SOCKET for a key in another ssh-agent), which drops every runner and sink", path, err, Command(d.ConfigPath, "init", "--new-owner"))
 	}
 	if err != nil {
 		return nil, err

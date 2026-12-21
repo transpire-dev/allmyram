@@ -162,13 +162,18 @@ import Testing
 
     @Test func aSignatureThatEndsIsNotCancelled() throws {
         let place = try AgentPlace()
-        let key = SoftwareOwnerKey(prompts: false)
+        let key = CancelRecordingKey()
         let agent = place.agent([key])
         #expect(try agent.start())
         defer { agent.stop() }
         let client = try AgentClient(place.socket)
         let reply = try #require(try client.ask(signRequest(key, Data("x".utf8))))
         #expect(reply.first == 14)
+        // The client hangs up after its answer: that cancels nothing, since
+        // the signature it asked for is done.
+        shutdown(client.fd, SHUT_RDWR)
+        Thread.sleep(forTimeInterval: 0.3)
+        #expect(!key.wasCancelled)
     }
 
     @Test func stopEndsAWaitingSignature() throws {
@@ -597,6 +602,21 @@ private struct RefusingKey: OwnerKeySigner {
 }
 
 /// A key whose prompt waits until the test releases it.
+/// Signs at once, and records whether the agent ever cancelled a signature.
+private final class CancelRecordingKey: OwnerKeySigner {
+    let inner = SoftwareOwnerKey(prompts: false)
+    private let cancelled = Mutex(false)
+
+    var publicKeyX963: Data { inner.publicKeyX963 }
+    var prompts: Bool { false }
+    var wasCancelled: Bool { cancelled.withLock { $0 } }
+
+    func signature(for data: Data, reason: String, cancel: SignatureCancel) throws -> Data {
+        cancel.onCancel { self.cancelled.withLock { $0 = true } }
+        return try inner.signature(for: data, reason: reason, cancel: cancel)
+    }
+}
+
 private final class BlockingKey: OwnerKeySigner {
     let inner = SoftwareOwnerKey(prompts: true)
     private let asked = DispatchSemaphore(value: 0)

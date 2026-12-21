@@ -110,7 +110,8 @@ the runners reporting to one. A certificate is a day key's renewal only
 when a runner would take it for one (a user certificate whose only
 principal is `allmyram-day-key`, whatever its key ID); any other is
 described as a certificate that is not allmyram's day key, with its key
-ID and principals, tamed and cut short. A request Hoard
+ID and principals (each quoted, the first three, then a count), tamed
+and cut short. A request Hoard
 doesn't recognize is described as one. With the prompt off, nothing:
 renewals happen silently.
 

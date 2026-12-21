@@ -135,7 +135,8 @@ first setup and what the key's prompt protects. The section reads:
   the fingerprint, `but could not use it:` and macOS's reason. macOS
   refuses the Secure Enclave's keys while the Mac is locked. Hoard keeps
   the file and offers no new key; close Settings and open it again to look
-  again.
+  again. If it stays so with the Mac unlocked, see [The owner key is
+  lost](look-after-keys-and-machines.md#the-owner-key-is-lost).
 - `The owner key is in another ssh-agent`, with `Its socket is` the path, or
   `The agent at $SSH_AUTH_SOCK`.
 

@@ -31,6 +31,8 @@ public enum SigningRequest {
 
     /// How many characters of a requester's own words the prompt shows.
     static let wordsShown = 60
+    /// How many of a certificate's principals the prompt names.
+    static let principalsShown = 3
 
     /// How many ssh strings a certificate's public key takes, by certificate
     /// type; the key's own fields are the only ones that differ between types.
@@ -114,7 +116,11 @@ public enum SigningRequest {
         case hostCertificate: "a host certificate"
         default: "a certificate"
         }
-        let names = principals.isEmpty ? "any principal" : "\"\(shown(principals.joined(separator: ", ")))\""
+        // Each principal in its own quotes, so one named "a, b" reads apart
+        // from two; past three, only their count.
+        var names = principals.prefix(principalsShown).map { "\"\(shown($0))\"" }.joined(separator: ", ")
+        if principals.isEmpty { names = "any principal" }
+        if principals.count > principalsShown { names += " and \(principals.count - principalsShown) more" }
         return "sign \(kind) that is not allmyram's day key, named \"\(shown(keyID))\", for \(names), \(validity)"
     }
 
