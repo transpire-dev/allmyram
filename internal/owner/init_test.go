@@ -579,3 +579,32 @@ func TestInitRefusesOwnerPubOfAnotherKey(t *testing.T) {
 		})
 	}
 }
+
+// The laptop's owner key is the one client.json names, wherever it lives.
+func TestInitNewOwnerRefusesHoardKeyInRelocatedOwnerPub(t *testing.T) {
+	opts, _, _ := hoardFixture(t)
+	_, err := Init(ctx, opts)
+	must(t, err)
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	dir := filepath.Dir(opts.ConfigPath)
+	moved := filepath.Join(dir, "elsewhere.pub")
+	must(t, os.Rename(filepath.Join(dir, laptopdir.OwnerPubFile), moved))
+	must(t, l.Dir.UpdateConfig(func(c *laptopdir.Config) error {
+		c.OwnerPublicKey = moved
+		return nil
+	}))
+	before, err := os.ReadFile(opts.ConfigPath)
+	must(t, err)
+
+	opts.NewOwner = true
+	_, err = Init(ctx, opts)
+	if err == nil || !strings.Contains(err.Error(), "already this laptop's owner key") {
+		t.Fatalf("err = %v", err)
+	}
+	after, err := os.ReadFile(opts.ConfigPath)
+	must(t, err)
+	if string(after) != string(before) {
+		t.Error("client.json changed after a refusal")
+	}
+}

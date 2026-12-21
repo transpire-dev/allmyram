@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -866,5 +867,27 @@ func TestInitCommandUsesHoardKeyAndPrintsJSON(t *testing.T) {
 	}
 	if !strings.Contains(out, `"dropped_runners":[]`) {
 		t.Errorf("output %q should show an empty array, not null", out)
+	}
+}
+
+// init --json names each dropped runner and sink in its own array.
+func TestInitJSONReportsDroppedRunnersAndSinks(t *testing.T) {
+	configPath, agent := laptopWithDayKey(t, time.Hour)
+	addSink(t, configPath, "collector")
+	other := agent.AddEd25519Owner(t)
+	code, out, errs := runCmd(t, "init", "--json", "--config", configPath, "--agent-socket", agent.Socket, "--owner-key", ssh.FingerprintSHA256(other), "--new-owner")
+	if code != 0 {
+		t.Fatalf("init --json --new-owner: code=%d stderr=%q", code, errs)
+	}
+	var got struct {
+		OwnerFingerprint string   `json:"owner_fingerprint"`
+		DroppedRunners   []string `json:"dropped_runners"`
+		DroppedSinks     []string `json:"dropped_sinks"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("output %q: %v", out, err)
+	}
+	if got.OwnerFingerprint != ssh.FingerprintSHA256(other) || !slices.Equal(got.DroppedRunners, []string{"smaug"}) || !slices.Equal(got.DroppedSinks, []string{"collector"}) {
+		t.Errorf("init --json = %+v, want runner smaug and sink collector in their own arrays", got)
 	}
 }

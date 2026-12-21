@@ -120,7 +120,10 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 		return InitResult{}, err
 	}
 	ownerPubPath := dir.File(laptopdir.OwnerPubFile)
-	heldPub, err := os.ReadFile(ownerPubPath)
+	// The owner key the laptop holds is the one client.json names, which may
+	// be elsewhere; Init writes the default file.
+	heldPubPath := laptopdir.DefaultsBeside(opts.ConfigPath)(old.OwnerPublicKey, laptopdir.OwnerPubFile)
+	heldPub, err := os.ReadFile(heldPubPath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return InitResult{}, err
 	}
@@ -130,7 +133,7 @@ func Init(ctx context.Context, opts InitOptions) (InitResult, error) {
 	if hasOwnerPub && !opts.NewOwner {
 		held, _, _, _, parseErr := ssh.ParseAuthorizedKey(heldPub)
 		if configExists || parseErr != nil || !bytes.Equal(held.Marshal(), ownerPub.Marshal()) {
-			return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", ownerPubPath)
+			return InitResult{}, fmt.Errorf("%s exists: this laptop already has an owner; use --new-owner to replace it, which drops all runners", heldPubPath)
 		}
 	}
 	// Replacing the owner with the key it already has would only drop the
