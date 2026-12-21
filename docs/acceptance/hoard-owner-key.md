@@ -570,13 +570,16 @@ key's end from `allmyram info` first.
    key was not renewed` under the rows, with the reason `allmyram
    renew-day-key` gave (record it), and the day key's row unchanged.
    `allmyram info` shows the end from step 1.
-3. Choose it once more and answer. Expect the failure line to go and a new
-   end.
+3. Wait for the next minute, so a new end shows as different, then choose
+   it once more and answer. Expect the failure line to go and a new end.
 
 Result:
 
-Then the day key ended. Wait until it has (`allmyram info` shows it ended),
-or run this a day after the last renewal, with Hoard running throughout.
+Then the day key ended. This needs a sink that Hoard follows: the one from
+check 7, or a disposable one joined now; with no sink nothing asks the sink,
+and Hoard has nothing to lose. Wait until the day key has ended (`allmyram
+info` shows it ended), or run this a day after the last renewal, with Hoard
+running throughout.
 
 4. Open Hoard's Runs tab. Expect one notice above the runs, `Not live: the
    day key has ended`, saying when it ended, with **Renew Day Key** beside

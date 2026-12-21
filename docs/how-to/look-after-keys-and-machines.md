@@ -70,9 +70,11 @@ First check that it is. Run `allmyram info` and read the `agent:` line:
   `~/Library/Application Support/Hoard/`, keeping a copy. Leave a
   `owner-key.new` made on this Mac, so Hoard can finish an interrupted
   replacement. Then quit Hoard, open it again and run `allmyram info`. If
-  the `owner-key.new` left is the key the laptop trusts, Hoard makes it the
-  owner key, and Settings shows `The owner key is in Hoard`: nothing is
-  lost. Only when Settings shows `The owner key is lost` is a new key the
+  the `owner-key.new` left is the key the laptop trusts and Hoard can load
+  it, Hoard makes it the owner key, and Settings shows `The owner key is in
+  Hoard`: nothing is lost. If Settings says `Hoard can't use the owner key
+  just now`, keep `owner-key.new`, fix the reason it gives, and open Hoard
+  again. Only when Settings shows `The owner key is lost` is a new key the
   way on. Settings offers **Make a New Owner Key…** in both cases, so the
   button alone says nothing about the key being lost.
 - `Hoard did not answer at ...` means Hoard is running but stuck. Quit
