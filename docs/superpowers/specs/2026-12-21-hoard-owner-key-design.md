@@ -96,8 +96,15 @@ isn't running.
 
 **The key is lost.** The key works only on the Mac that made it. A restore
 onto another Mac, Migration Assistant, or deleting Hoard's key file loses
-it. `allmyram info` says so, and the fix is Set Up again with
-`--new-owner` and rejoining the runners, as for any lost owner key.
+it. `allmyram info` says so, and so does Hoard: the Owner Key section in
+Settings shows the key as lost and offers Make a New Owner Key…, which
+names the runners and sinks that will be dropped, asks for confirmation,
+makes a key, runs `allmyram init --new-owner`, and says how to rejoin each
+runner and the sink.
+
+A Hoard key that still works is never replaced from Hoard. Someone who
+wants to retire one sets the laptop up with a key in another agent
+(`init --new-owner --owner-key … --agent-socket …`).
 
 ## Approaches
 
@@ -148,26 +155,44 @@ keys; the agent is for this key only. The rest below is Bot's call.
 - It answers two ssh-agent requests: list identities (the one key, or none
   when Hoard has no key that loads) and sign with that key. Every other request gets the protocol's failure reply:
   no adding, removing or locking keys.
-- It signs whatever data it is asked to. It doesn't check what the data is;
-  runners and sinks already cap what an owner signature can grant
-  (`maxDaySpan` in `internal/trust/verify.go`).
-- A second Hoard finding a live socket leaves it alone. A socket nobody
-  answers is removed and replaced.
+- It signs whatever data it is asked to, without checking what the data
+  is. **Open, for Gavin:** see "What a rogue process can do" under Risks.
+- The Hoard that listens holds a lock file beside the socket for as long
+  as it listens, as the tunnel holder does. A second Hoard that can't take
+  the lock leaves the socket alone; one that takes it removes a leftover
+  socket and binds a new one.
 
 ### The CLI
 
 - The socket's path is a constant the Go code knows (darwin only).
-- `init` with no `--owner-key`: ask Hoard's socket for its keys. Exactly
-  one: use it, and save the socket as `owner_agent_socket`. None, or no
-  Hoard: the message above.
+- `init` with neither `--owner-key` nor `--agent-socket`: ask Hoard's
+  socket for its keys. Exactly one: use it, and save the socket as
+  `owner_agent_socket`. None, or no Hoard: the message above. With
+  `--agent-socket` alone, `init` asks for `--owner-key` as it does today.
+- `init --new-owner` refuses, before changing any file, a key that is
+  already this laptop's owner key: it would drop every runner and gain
+  nothing.
+- `init` without `--new-owner` goes ahead when `owner.pub` names the key it
+  was given and there is no `client.json`: that is a first setup that
+  stopped part-way, and Try Again has to be able to finish it.
+- Requests to Hoard's agent carry a deadline of a few seconds, since it
+  never waits for a person. Other agents keep waiting as long as they do
+  today.
+- Hoard's own reads renew the day key. `RefreshClientCert`, behind
+  `serve`'s sink queries, event stream and cancel, never asks the owner
+  key for anything today, so that a background request can't raise a
+  prompt. When `owner_agent_socket` is Hoard's there is no prompt to
+  raise, so it renews an expired day key within its caller's deadline.
+  With any other agent it behaves as it does today.
 - Hoard runs `init` itself with `--owner-key` and `--agent-socket` given,
   using the `allmyram` it already runs `serve` with.
 - When a command needs the owner key, `owner_agent_socket` is Hoard's, and
   nobody answers: start Hoard, wait a few seconds for the socket, try once
   more, then fail with the "isn't running" message. The Hoard started is
   the one the running `allmyram` sits inside
-  (`Hoard.app/Contents/Helpers/allmyram`, so a dev build starts itself),
-  else the one with bundle ID `org.allmyram.hoard`.
+  (`Hoard.app/Contents/Helpers/allmyram`), else the one with bundle ID
+  `org.allmyram.hoard`. A `just app` build has no CLI inside it and a
+  different bundle ID, so nothing starts it: a developer opens it by hand.
 - `info`'s `agent:` line keeps its two states and words them for Hoard:
   the socket can't be reached (Hoard isn't running), or it doesn't offer
   the owner key (Hoard's key is lost).
@@ -219,9 +244,18 @@ keys; the agent is for this key only. The rest below is Bot's call.
   (`ENABLE_APP_SANDBOX: NO`); that the enclave key needs no entitlement
   there is expected but unchecked. Check it first, with a signed build.
 
-- Any process running as the owner can ask the agent for a signature while
-  Hoard runs. That is the trade Gavin accepted for no prompt; the process
-  can't take the key with it. Checking the caller's code signature is a
-  possible later step.
+- **What a rogue process can do.** Any process running as the owner can
+  ask the agent for a signature while Hoard runs. It can't take the key
+  with it. Day-key certificates it gets signed end within 24 hours
+  (`maxDaySpan` in `internal/trust/verify.go`). Two things it can get
+  signed don't end: a revocation of a client key, which runners keep for
+  good, and an approval of a client key of its own. A revoked laptop key
+  is replaced with `rotate-client-key`; an approved rogue key is useless
+  without a fresh day-key certificate each day, and is ended by revoking
+  it once found. Under Secretive each of these needed a touch.
+  **Open, for Gavin:** accept this, or have the agent sign day-key
+  certificates silently and ask for a click in Hoard before signing an
+  approval or a revocation. The second costs the agent code that
+  recognizes what it is asked to sign.
 - A dev build and the installed Hoard share the key file and socket path.
   Whichever starts first serves the key, which is harmless.
