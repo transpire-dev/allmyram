@@ -74,7 +74,13 @@ import Testing
         await task?.value
         #expect(fake.count == 1)
         #expect(renewed == 1)
-        #expect(m.status == DayKeyRenewal.Status(available: true, renewing: false, lines: []))
+        // Renewed shows until the next attempt starts, for a UI test that
+        // can't see a renewal too quick to watch.
+        #expect(m.status == DayKeyRenewal.Status(available: true, renewing: false, lines: [], renewed: true))
+        let again = m.start()
+        #expect(!m.status.renewed)
+        await again?.value
+        #expect(m.status.renewed)
     }
 
     @Test func aFailureSaysTheDayKeyWasNotRenewedWithTheCLIsReasonUntilTheNextAttempt() async {
@@ -97,8 +103,9 @@ import Testing
 
     /// A setup that names no agent for the owner key leaves the CLI to the
     /// agent macOS gave Hoard. When that renewal fails, the owner reads
-    /// Hoard's words, with the terminal command as code: nothing of a lost
-    /// key, and no backticks.
+    /// Hoard's words, with the terminal command as code, then the CLI's
+    /// reason, which may be something else: a declined approval, a
+    /// timeout, a file Hoard can't use.
     @Test func aFailureWithNoAgentNamedSendsTheOwnerToTheAgentsTerminal() async {
         let cli = "allmyram renew-day-key: the ssh-agent does not hold the owner key. If it is lost, make a new key and run `allmyram init --new-owner --owner-key SHA256:...`"
         let m = DayKeyRenewal(renew: { throw DayKeyRenewalFailure(reason: cli, setupNamesAgent: false) })
@@ -108,11 +115,14 @@ import Testing
                 + "which did not renew the day key. Run "),
             .command("allmyram renew-day-key"),
             .words(" in a terminal whose "), .command("SSH_AUTH_SOCK"),
-            .words(" is the agent that holds the owner key."),
+            .words(" is the agent that holds the owner key.\n"),
+            .words(cli),
         ]))
         #expect(m.status.lines == [line])
-        let words = String(line.detailCommands!.attributed.characters)
-        #expect(!words.contains("lost") && !words.contains("`") && !words.contains("init"), "\(words)")
+        #expect(!m.status.renewed)
+        // The CLI's reason follows as plain words, as it gave it: its
+        // backticks are kept, never read as code.
+        #expect(line.detailCommands!.parts.last == .words(cli))
     }
 
     /// A setup that names the agent: the CLI's reason, as it said it.

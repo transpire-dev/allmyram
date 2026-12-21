@@ -291,18 +291,17 @@ final class HoardE2ETests: XCTestCase {
         let renew = window.buttons["renewDayKey"]
         XCTAssertTrue(renew.waitForExistence(timeout: 10), "The Hoard tab has no Renew Day Key: \(said(window))")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: renew)], timeout: 15)
+        XCTAssertNotEqual(renew.value as? String, "renewed", "Renewed before the click: \(said(window))")
         renew.click()
-        // Started first: the button is checked as enabled again only after
-        // it has been seen disabled, or the waiting line seen, so a check
-        // made before SwiftUI disables it can't pass for the end.
-        let waiting = window.descendants(matching: .any).matching(shows("Waiting for the owner key")).firstMatch
-        let started = NSPredicate { _, _ in waiting.exists || (renew.exists && !renew.isEnabled) }
-        wait(for: [expectation(for: started, evaluatedWith: renew)], timeout: 10)
-        // serve starts again after it, and the row can be gone a moment.
-        let finished = NSPredicate { _, _ in !waiting.exists && renew.exists && renew.isEnabled }
-        wait(for: [expectation(for: finished, evaluatedWith: renew)], timeout: 120)
-        XCTAssertFalse(window.descendants(matching: .any).matching(shows("The day key was not renewed")).firstMatch.exists,
-                       "The renewal failed: \(said(window))")
+        // The button's value is "renewed" only after a renewal that worked,
+        // until the next starts, so it can't be met before this one ends,
+        // and a renewal too quick to see start still meets it. The failure
+        // line ends the wait early. serve starts again after it, and the
+        // row can be gone a moment.
+        let failed = window.descendants(matching: .any).matching(shows("The day key was not renewed")).firstMatch
+        let ended = NSPredicate { _, _ in failed.exists || (renew.exists && renew.value as? String == "renewed") }
+        wait(for: [expectation(for: ended, evaluatedWith: renew)], timeout: 120)
+        XCTAssertFalse(failed.exists, "The renewal failed: \(said(window))")
         XCTAssertTrue(window.staticTexts["All well"].waitForExistence(timeout: 30),
                       "serve did not come back after the renewal: \(said(window))")
         XCTAssertTrue(window.staticTexts["Day key"].waitForExistence(timeout: 10), "The day key's row is gone: \(said(window))")

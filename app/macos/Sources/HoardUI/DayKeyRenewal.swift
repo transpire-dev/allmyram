@@ -22,11 +22,16 @@ public final class DayKeyRenewal {
         /// Under the controls: waiting for the owner key, or why the last
         /// renewal failed; empty otherwise.
         public var lines: [NoticeLine]
+        /// The last renewal worked, and no other has started since: the
+        /// Hoard tab's button says so to VoiceOver and to the UI test, which
+        /// can't always see a renewal that quick start and end.
+        public var renewed: Bool
 
-        public init(available: Bool, renewing: Bool, lines: [NoticeLine]) {
+        public init(available: Bool, renewing: Bool, lines: [NoticeLine], renewed: Bool = false) {
             self.available = available
             self.renewing = renewing
             self.lines = lines
+            self.renewed = renewed
         }
 
         public static let unavailable = Status(available: false, renewing: false, lines: [])
@@ -48,6 +53,8 @@ public final class DayKeyRenewal {
     public private(set) var isRenewing = false
     /// Why the last renewal failed; nil once another starts or one works.
     public private(set) var failure: DayKeyRenewalFailure?
+    /// The last renewal worked; false once another starts.
+    public private(set) var renewed = false
 
     /// `renew` runs `allmyram renew-day-key`; nil when Hoard has no
     /// `allmyram` to run, so nothing offers a renewal.
@@ -63,7 +70,7 @@ public final class DayKeyRenewal {
         } else if let failure {
             lines = [Self.notRenewed(failure)]
         }
-        return Status(available: renew != nil, renewing: isRenewing, lines: lines)
+        return Status(available: renew != nil, renewing: isRenewing, lines: lines, renewed: renewed)
     }
 
     /// Starts a renewal, for a button's action, and returns its task. Does
@@ -74,6 +81,7 @@ public final class DayKeyRenewal {
         // Taken now, so a second press in the same turn finds it.
         isRenewing = true
         failure = nil
+        renewed = false
         return Task { await self.run(renew) }
     }
 
@@ -81,6 +89,7 @@ public final class DayKeyRenewal {
         do {
             try await renew()
             isRenewing = false
+            renewed = true
             onRenewed?()
         } catch {
             failure = error as? DayKeyRenewalFailure
@@ -95,7 +104,9 @@ public final class DayKeyRenewal {
     /// agent in Hoard's environment, which macOS gives every app it opens
     /// and which may not hold the owner key; the CLI's reason would then
     /// suggest the key is lost. Hoard can't know which agent holds it, so
-    /// the owner is sent to the terminal where that agent is set.
+    /// the owner is sent to the terminal where that agent is set; the
+    /// CLI's reason follows, as plain words, since the failure may have
+    /// been something else, such as a declined approval or a timeout.
     static func notRenewed(_ failure: DayKeyRenewalFailure) -> NoticeLine {
         let text = "The day key was not renewed"
         guard !failure.setupNamesAgent else { return NoticeLine(Mark(Symbols.wrong, .wrong), text, detail: failure.reason) }
@@ -104,7 +115,8 @@ public final class DayKeyRenewal {
                 + "which did not renew the day key. Run "),
             .command("allmyram renew-day-key"),
             .words(" in a terminal whose "), .command("SSH_AUTH_SOCK"),
-            .words(" is the agent that holds the owner key."),
+            .words(" is the agent that holds the owner key.\n"),
+            .words(failure.reason),
         ]))
     }
 

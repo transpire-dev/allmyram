@@ -87,6 +87,7 @@ public struct HoardView: View {
                                                 .controlSize(.small)
                                                 .disabled(!overview.renewal.canRenew)
                                                 .accessibilityIdentifier("renewDayKey")
+                                                .accessibilityValue(overview.renewal.renewed ? "renewed" : "")
                                         }
                                     }
                                 }
