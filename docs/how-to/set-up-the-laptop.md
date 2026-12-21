@@ -284,7 +284,11 @@ Hoard, Try Again does that.
   last part follows the config given to `init`, so a second config, with
   the default one already set up, gets this advice too, though Hoard shows
   no Set Up button then; open Hoard so that it is running and repeat
-  `init --config PATH`, and check with `allmyram info --config PATH`.)
+  `init --config PATH`, and check with `allmyram info --config PATH`. That
+  works only once Hoard holds a key: when the default config's owner key
+  is in another agent and Hoard has never made one, the retry says `Hoard
+  has none`; name that key instead, with `init --config PATH --owner-key
+  SHA256:... --agent-socket SOCKET`.)
   Check it with `allmyram info`; run `init` again only for a second config
   (`init --config PATH`) that is not set up yet. On a laptop that is
   already set up, the last part reads `open Hoard and make a new owner key

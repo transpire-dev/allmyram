@@ -131,6 +131,11 @@ first setup and what the key's prompt protects. The section reads:
   signatures`).
 - `The owner key is lost`, with `Hoard has no key for` the fingerprint, and
   the same line about a new key.
+- `Hoard can't use the owner key just now`, with `Hoard has a key file for`
+  the fingerprint, `but could not use it:` and macOS's reason. macOS
+  refuses the Secure Enclave's keys while the Mac is locked. Hoard keeps
+  the file and offers no new key; close Settings and open it again to look
+  again.
 - `The owner key is in another ssh-agent`, with `Its socket is` the path, or
   `The agent at $SSH_AUTH_SOCK`.
 
@@ -160,7 +165,9 @@ It offers:
 - **Make a New Owner Key…**, for a key in Hoard whether it works or is
   lost. A working key has to be replaced to change whether it asks. A dialog
   names the key it replaces and the runners and sinks that will be dropped,
-  and asks you to confirm with **Make New Key**; Hoard then makes a key,
+  and asks you to confirm with **Make New Key** (**Finish Setup** when the
+  laptop already names a new key an earlier attempt left); Hoard then makes
+  a key, or uses that one,
   runs `allmyram init --new-owner` and lists how to rejoin each runner and
   the sink. [The owner key is
   lost](look-after-keys-and-machines.md#the-owner-key-is-lost) has the
