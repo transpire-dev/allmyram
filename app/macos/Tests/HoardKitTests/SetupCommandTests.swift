@@ -1,0 +1,101 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Darwin
+import Foundation
+import Testing
+@testable import HoardKit
+
+/// `allmyram setup-state` and `init`, run for real over a temporary config
+/// and an agent serving a software key.
+@Suite struct SetupCommandTests {
+    @Test func aFreshLaptopIsNotSetUp() async throws {
+        let place = try SetupPlace()
+        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),
+                                                 environment: place.environment)
+        #expect(!state.setUp)
+        #expect(state.runners == [])
+        #expect(state.sinks == [])
+    }
+
+    @Test func initSetsTheLaptopUpAndAnotherInitNeedsNewOwner() async throws {
+        let place = try SetupPlace()
+        let key = SoftwareOwnerKey(prompts: false)
+        let agent = OwnerKeyAgent(socket: place.socket, lock: place.lock, keys: { [key] })
+        #expect(try agent.start())
+        defer { agent.stop() }
+        let fingerprint = SSHWire.fingerprint(key.publicKeyX963)
+
+        let outcome = try await SetupCommand.initLaptop(
+            place.cli, config: place.config, ownerFingerprint: fingerprint, agentSocket: place.socket.path,
+            newOwner: false, timeout: .seconds(60), environment: place.environment)
+        #expect(outcome.ownerFingerprint == fingerprint)
+        #expect(outcome.clientKeyFingerprint.hasPrefix("SHA256:"))
+        #expect(outcome.droppedRunners == [])
+        #expect(outcome.droppedSinks == [])
+
+        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),
+                                                 environment: place.environment)
+        #expect(state.setUp)
+        #expect(state.ownerFingerprint == fingerprint)
+        #expect(state.ownerAgentSocket == place.socket.path)
+
+        do {
+            _ = try await SetupCommand.initLaptop(
+                place.cli, config: place.config, ownerFingerprint: fingerprint, agentSocket: place.socket.path,
+                newOwner: false, timeout: .seconds(60), environment: place.environment)
+            Issue.record("a second init without newOwner succeeded")
+        } catch let error as CLILinkError {
+            #expect(error.description.contains("already has an owner"), "\(error)")
+        }
+
+        let again = try await SetupCommand.initLaptop(
+            place.cli, config: place.config, ownerFingerprint: fingerprint, agentSocket: place.socket.path,
+            newOwner: true, timeout: .seconds(60), environment: place.environment)
+        #expect(again.ownerFingerprint == fingerprint)
+    }
+
+    @Test func aCommandOverItsTimeoutIsKilledAndSaysSo() async throws {
+        let place = try SetupPlace()
+        // An agent that takes connections and never answers: init waits on it.
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let path = place.socket.path
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: Array(path.utf8) + [0]) }
+        let bound = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        #expect(bound == 0 && listen(fd, 4) == 0)
+
+        do {
+            _ = try await SetupCommand.initLaptop(
+                place.cli, config: place.config, ownerFingerprint: "SHA256:AAAA", agentSocket: path,
+                newOwner: false, timeout: .milliseconds(500), environment: place.environment)
+            Issue.record("init finished")
+        } catch let error as CLILinkError {
+            #expect(error.description.contains("did not finish within"), "\(error)")
+        }
+    }
+}
+
+/// A short temporary directory standing in for HOME, holding the config and
+/// the agent's socket and lock; unix socket paths are limited to 103 bytes.
+private final class SetupPlace {
+    let dir: URL
+    let cli: URL
+    var config: String { dir.appendingPathComponent("config/client.json").path }
+    var socket: URL { dir.appendingPathComponent("agent.sock") }
+    var lock: URL { dir.appendingPathComponent("agent.lock") }
+    var environment: [String: String] { ["HOME": dir.path, "PATH": "/usr/bin:/bin", "TMPDIR": dir.path] }
+
+    init() throws {
+        var template = Array("/tmp/hoard-setup-XXXXXX".utf8CString)
+        guard mkdtemp(&template) != nil else { throw POSIXError(POSIXErrorCode(rawValue: errno)!) }
+        dir = URL(fileURLWithPath: String(decoding: template.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+        cli = try GoBuild.allmyram
+    }
+
+    deinit { try? FileManager.default.removeItem(at: dir) }
+}

@@ -1,0 +1,77 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+
+/// What `allmyram setup-state` reports: whether this laptop is set up, and
+/// what it trusts.
+public struct SetupState: Decodable, Sendable, Equatable {
+    public var setUp: Bool
+    public var ownerFingerprint: String
+    /// client.json's own value: empty means the agent at `$SSH_AUTH_SOCK`.
+    public var ownerAgentSocket: String
+    public var runners: [String]
+    public var sinks: [String]
+
+    public init(setUp: Bool, ownerFingerprint: String, ownerAgentSocket: String, runners: [String], sinks: [String]) {
+        self.setUp = setUp
+        self.ownerFingerprint = ownerFingerprint
+        self.ownerAgentSocket = ownerAgentSocket
+        self.runners = runners
+        self.sinks = sinks
+    }
+}
+
+/// What `allmyram init --json` reports.
+public struct InitOutcome: Decodable, Sendable, Equatable {
+    public var ownerFingerprint: String
+    public var clientKeyFingerprint: String
+    public var droppedRunners: [String]
+    public var droppedSinks: [String]
+
+    public init(ownerFingerprint: String, clientKeyFingerprint: String, droppedRunners: [String], droppedSinks: [String]) {
+        self.ownerFingerprint = ownerFingerprint
+        self.clientKeyFingerprint = clientKeyFingerprint
+        self.droppedRunners = droppedRunners
+        self.droppedSinks = droppedSinks
+    }
+}
+
+/// Asks the bundled `allmyram` whether the laptop is set up, and sets it up.
+/// Failures are `CLILinkError` with the last line the command wrote on stderr.
+public enum SetupCommand {
+    /// Runs `allmyram setup-state`. It reads files only, so ten seconds is
+    /// plenty.
+    public static func state(_ cli: URL, config: String?) async throws -> SetupState {
+        try await state(cli, config: config, timeout: .seconds(10))
+    }
+
+    /// Runs `allmyram init` for the owner key `ownerFingerprint`, held by the
+    /// agent at `agentSocket`. The owner may be answering two prompts, so it
+    /// is given five minutes.
+    public static func initLaptop(_ cli: URL, config: String?, ownerFingerprint: String,
+                                  agentSocket: String, newOwner: Bool) async throws -> InitOutcome {
+        try await initLaptop(cli, config: config, ownerFingerprint: ownerFingerprint,
+                             agentSocket: agentSocket, newOwner: newOwner, timeout: .seconds(300))
+    }
+
+    static func state(_ cli: URL, config: String?, timeout: Duration,
+                      environment: [String: String]? = nil) async throws -> SetupState {
+        try await LinkCommand.run(cli, command: "setup-state", arguments: configArguments(config),
+                                  environment: environment, timeout: timeout) { (_: SetupState) in false }
+    }
+
+    static func initLaptop(_ cli: URL, config: String?, ownerFingerprint: String, agentSocket: String,
+                           newOwner: Bool, timeout: Duration,
+                           environment: [String: String]? = nil) async throws -> InitOutcome {
+        var arguments = configArguments(config)
+        arguments += ["--json", "--owner-key", ownerFingerprint, "--agent-socket", agentSocket]
+        if newOwner { arguments.append("--new-owner") }
+        return try await LinkCommand.run(cli, command: "init", arguments: arguments,
+                                         environment: environment, timeout: timeout) { (_: InitOutcome) in false }
+    }
+
+    private static func configArguments(_ config: String?) -> [String] {
+        config.map { ["--config", $0] } ?? []
+    }
+}
