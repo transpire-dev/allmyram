@@ -124,6 +124,7 @@ func TestRunFetchesArtifacts(t *testing.T) {
 }
 
 func TestAttachFetchesArtifacts(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	dir := t.TempDir()
@@ -145,6 +146,7 @@ func TestAttachFetchesArtifacts(t *testing.T) {
 }
 
 func TestFetchFailureKeepsExitStatus(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	parent := readOnlyDir(t)
 	c := g.client(runnerName)
@@ -167,6 +169,7 @@ func TestFetchFailureKeepsExitStatus(t *testing.T) {
 }
 
 func TestFetchRefusesExistingDestination(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	dir := t.TempDir()
@@ -195,6 +198,7 @@ func TestFetchRefusesExistingDestination(t *testing.T) {
 }
 
 func TestFetchLater(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	dir := t.TempDir()
@@ -236,6 +240,7 @@ func TestFetchGone(t *testing.T) {
 }
 
 func TestGoneErrorText(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 17, 9, 30, 0, 0, time.UTC)
 	when := at.Local().Format(time.DateTime + " MST")
 	for _, tc := range []struct {
@@ -257,6 +262,7 @@ func TestGoneErrorText(t *testing.T) {
 }
 
 func TestFetchNoArtifacts(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "out"))
@@ -294,6 +300,7 @@ func TestNotKeptReported(t *testing.T) {
 }
 
 func TestArtifactsPendingReported(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.client(runnerName)
 	var stderr bytes.Buffer
@@ -306,6 +313,7 @@ func TestArtifactsPendingReported(t *testing.T) {
 }
 
 func TestSkippedEntriesReported(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	c := g.client(runnerName)
@@ -322,6 +330,7 @@ func TestSkippedEntriesReported(t *testing.T) {
 }
 
 func TestOldRunnerHasNoArtifactsCommand(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	g.wrapRunnerCommands(func(cmds map[string]sshsrv.Handler) {
@@ -348,6 +357,7 @@ func (c capturedSession) Stdout() io.Writer { return c.out }
 // or ends with the runner's failure, leaves nothing at the destination and
 // is not confirmed, so the runner keeps the archive.
 func TestFetchChecksWhatArrived(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		body   func(header []byte, body []byte) []byte
 		fail   bool // the command fails after sending
@@ -449,6 +459,7 @@ func TestInterruptDuringSlowArchiveReportsTheJobsStatus(t *testing.T) {
 
 // The ledger's End carries the artifacts as JSON the brief names.
 func TestLedgerArtifactsJSON(t *testing.T) {
+	t.Parallel()
 	a := ledgerArtifacts(&runner.ArtifactsResult{Files: 2, Bytes: 300, Skipped: 1, Expires: time.Date(2026, 12, 17, 10, 0, 0, 123456789, time.UTC)})
 	b, err := json.Marshal(a)
 	if err != nil {
@@ -488,6 +499,7 @@ func TestFetchedArtifactsStayOutOfSnapshots(t *testing.T) {
 // A run ID that is not one is refused before anything is asked of the
 // runner or made on the laptop.
 func TestFetchRefusesABadRunID(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	dir := t.TempDir()
@@ -509,6 +521,7 @@ func TestFetchRefusesABadRunID(t *testing.T) {
 // An archive that fails to unpack on the laptop ends the transfer at once,
 // rather than reading the rest of it.
 func TestFetchStopsAtABadArchive(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	g.wrapRunnerCommands(func(cmds map[string]sshsrv.Handler) {
@@ -551,6 +564,7 @@ func TestFetchStopsAtABadArchive(t *testing.T) {
 // When the archive is gone by the time of the fetch, the client says what
 // became of it, and does not offer a fetch that can't work.
 func TestGoneAtFetchHasNoHint(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	c := g.client(runnerName)
@@ -609,6 +623,7 @@ func TestDefaultArtifactsDirIsIgnoredWhenItIsThere(t *testing.T) {
 
 // A user's own .gitignore in allmyram-artifacts is kept as it is.
 func TestMakeArtifactsDirKeepsAGitignore(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), DefaultArtifactsDir)
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -627,6 +642,7 @@ func TestMakeArtifactsDirKeepsAGitignore(t *testing.T) {
 // Fetched artifacts are the submitter's alone: their directory is
 // readable by its owner only, whatever the directory it is in allows.
 func TestFetchedArtifactsAreTheOwnersOnly(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	dir := t.TempDir()
@@ -664,6 +680,7 @@ func (g *rig) submittedSnapshot() string {
 // A run leaves the artifacts directory out of its snapshot, even one the
 // user named, holds no .gitignore and tracks files in.
 func TestRunLeavesTheArtifactsDirOutOfTheSnapshot(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n", "fetched/tracked.txt": "t\n"})
 	if err := os.WriteFile(filepath.Join(dir, "fetched", "untracked.txt"), []byte("u\n"), 0o644); err != nil {
@@ -702,6 +719,7 @@ func TestRunLeavesTheDefaultArtifactsDirOut(t *testing.T) {
 // `allmyram artifacts` fetches a run's artifacts later: exit 0 and where
 // they are; then, with the archive fetched, 1 and what became of it.
 func TestArtifactsCommandFetches(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
 	dir := t.TempDir()
@@ -730,6 +748,7 @@ func TestArtifactsCommandFetches(t *testing.T) {
 
 // A run with none, and a run whose entries were partly left out.
 func TestArtifactsCommandSaysWhatThereIs(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "out"))
@@ -764,6 +783,7 @@ func TestArtifactsCommandSaysWhatThereIs(t *testing.T) {
 // An allmyram-artifacts that is a symlink is the user's own arrangement:
 // no .gitignore is written through it into wherever it leads.
 func TestMakeArtifactsDirWritesNoGitignoreThroughASymlink(t *testing.T) {
+	t.Parallel()
 	target := t.TempDir()
 	link := filepath.Join(t.TempDir(), DefaultArtifactsDir)
 	if err := os.Symlink(target, link); err != nil {

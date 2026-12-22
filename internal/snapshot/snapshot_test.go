@@ -40,15 +40,19 @@ func writeFile(t *testing.T, dir, name, content string) {
 	}
 }
 
+func TestMain(m *testing.M) {
+	// Isolate git config once so tests can call t.Parallel() without per-test
+	// t.Setenv. Tests that explicitly set git/PATH/TMPDIR vars stay sequential.
+	os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	os.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	os.Unsetenv("GIT_CONFIG")
+	os.Exit(m.Run())
+}
+
 // newRepo builds a repo with one commit containing committed.txt and
 // modified.txt, and returns its directory.
 func newRepo(t *testing.T) string {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
-	// GIT_CONFIG would send git config's writes below to another file.
-	t.Setenv("GIT_CONFIG", "") // restores the old value after the test
-	os.Unsetenv("GIT_CONFIG")
 	// Resolve symlinks (macOS /var -> /private/var) so paths compare equal.
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -72,6 +76,7 @@ func newRepo(t *testing.T) string {
 }
 
 func TestTakeIncludesUntrackedExcludesIgnored(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	writeFile(t, repo, ".gitignore", "ignored.txt\n")
 	runGit(t, repo, "add", ".gitignore")
@@ -110,6 +115,7 @@ func TestTakeIncludesUntrackedExcludesIgnored(t *testing.T) {
 }
 
 func TestTakeLeavesUserStateAlone(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	writeFile(t, repo, "modified.txt", "changed\n")
 	writeFile(t, repo, "untracked.txt", "new\n")
@@ -139,6 +145,7 @@ func TestTakeLeavesUserStateAlone(t *testing.T) {
 }
 
 func TestTakeInWorktree(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	wt := filepath.Join(filepath.Dir(repo), "wt")
 	runGit(t, repo, "worktree", "add", "-q", wt)
@@ -165,6 +172,7 @@ func TestTakeInWorktree(t *testing.T) {
 }
 
 func TestTakeDetachedHead(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "checkout", "-q", "--detach")
 	writeFile(t, repo, "untracked.txt", "new\n")
@@ -180,6 +188,7 @@ func TestTakeDetachedHead(t *testing.T) {
 }
 
 func TestTakeWithoutIndexFile(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	if err := os.Remove(filepath.Join(repo, ".git", "index")); err != nil {
 		t.Fatal(err)
@@ -194,12 +203,14 @@ func TestTakeWithoutIndexFile(t *testing.T) {
 }
 
 func TestTakeNotARepo(t *testing.T) {
+	t.Parallel()
 	if _, err := Take(context.Background(), t.TempDir(), "snap"); err == nil {
 		t.Error("Take outside a repo succeeded")
 	}
 }
 
 func TestLFSPaths(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 
@@ -227,6 +238,7 @@ func TestLFSPaths(t *testing.T) {
 }
 
 func TestRepoKeySameAcrossWorktree(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	wt := filepath.Join(filepath.Dir(repo), "wt")
 	runGit(t, repo, "worktree", "add", "-q", wt)
@@ -249,6 +261,7 @@ func TestRepoKeySameAcrossWorktree(t *testing.T) {
 }
 
 func TestRepoKeyPicksLexicallyFirstRoot(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	// Merge in an unrelated history so the repo has two root commits.
 	original := runGit(t, repo, "rev-parse", "--abbrev-ref", "HEAD")
@@ -278,6 +291,7 @@ func TestRepoKeyPicksLexicallyFirstRoot(t *testing.T) {
 }
 
 func TestTakeWithoutConfiguredIdentity(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "config", "--unset", "user.name")
 	runGit(t, repo, "config", "--unset", "user.email")
@@ -293,6 +307,7 @@ func TestTakeWithoutConfiguredIdentity(t *testing.T) {
 }
 
 func TestLFSPathsSpecialNames(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
 	writeFile(t, repo, "with space.bin", "x\n")
@@ -313,6 +328,7 @@ func TestLFSPathsSpecialNames(t *testing.T) {
 }
 
 func TestLFSPathsFromSubdirectory(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	writeFile(t, repo, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n")
 	writeFile(t, repo, "top.bin", "x\n")
@@ -345,6 +361,7 @@ func newLFSRepo(t *testing.T) string {
 }
 
 func TestLFSPathsInBareRepository(t *testing.T) {
+	t.Parallel()
 	repo := newLFSRepo(t)
 	bare := filepath.Join(filepath.Dir(repo), "bare.git")
 	runGit(t, repo, "clone", "-q", "--bare", repo, bare)
@@ -360,6 +377,7 @@ func TestLFSPathsInBareRepository(t *testing.T) {
 }
 
 func TestLFSPathsInLinkedWorktree(t *testing.T) {
+	t.Parallel()
 	repo := newLFSRepo(t)
 	wt := filepath.Join(filepath.Dir(repo), "wt")
 	runGit(t, repo, "worktree", "add", "-q", wt)
@@ -437,6 +455,7 @@ func TestTakeRemovesTempDirOnError(t *testing.T) {
 }
 
 func TestCurrentBranch(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 	runGit(t, repo, "checkout", "-q", "-B", "feature/x")
@@ -453,6 +472,7 @@ func TestCurrentBranch(t *testing.T) {
 }
 
 func TestTopLevel(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 	sub := filepath.Join(repo, "a", "b")
@@ -475,6 +495,7 @@ func TestTopLevel(t *testing.T) {
 // tree counts. A name spelled like pathspec magic or holding wildcards is
 // that name alone: a tracked file the wildcards match changes nothing.
 func TestIgnored(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 	writeFile(t, repo, ".gitignore", "*.secret\n:(top)*\n")
@@ -529,6 +550,7 @@ func TestIgnored(t *testing.T) {
 }
 
 func TestOriginURLStripsCredentials(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "remote", "add", "origin", "https://user:t0ken@example.org/x.git")
 	got, err := OriginURL(context.Background(), repo)
@@ -538,6 +560,7 @@ func TestOriginURLStripsCredentials(t *testing.T) {
 }
 
 func TestOriginURLKeepsScpForm(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "remote", "add", "origin", "git@example.org:team/x.git")
 	got, err := OriginURL(context.Background(), repo)
@@ -547,6 +570,7 @@ func TestOriginURLKeepsScpForm(t *testing.T) {
 }
 
 func TestOriginURLNoOrigin(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	got, err := OriginURL(context.Background(), repo)
 	if err != nil || got != "" {
@@ -557,6 +581,7 @@ func TestOriginURLNoOrigin(t *testing.T) {
 // Git's <transport>::<address> form names a remote helper; the address
 // inside may carry credentials of its own.
 func TestOriginURLStripsCredentialsBehindAHelper(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "remote", "add", "origin", "https::https://user:t0ken@example.org/x.git")
 	got, err := OriginURL(context.Background(), repo)
@@ -568,6 +593,7 @@ func TestOriginURLStripsCredentialsBehindAHelper(t *testing.T) {
 // A URL whose path holds "::" is not a helper form, and its own
 // credentials still go.
 func TestOriginURLWithDoubleColonInPath(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "remote", "add", "origin", "https://user:t0ken@example.org/a::b.git")
 	got, err := OriginURL(context.Background(), repo)
@@ -579,6 +605,7 @@ func TestOriginURLWithDoubleColonInPath(t *testing.T) {
 // An opaque URL (scheme:rest, no //) can hide credentials url.URL does not
 // see, so it is refused rather than recorded.
 func TestOriginURLRefusesOpaqueURL(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	runGit(t, repo, "remote", "add", "origin", "https:user:t0ken@example.org/x.git://")
 	got, err := OriginURL(context.Background(), repo)
@@ -596,6 +623,7 @@ func originOf(t *testing.T, origin string) (string, error) {
 }
 
 func TestOriginURLDropsQueryAndFragment(t *testing.T) {
+	t.Parallel()
 	got, err := originOf(t, "https://example.org/x.git?access_token=abc#f")
 	if err != nil || got != "https://example.org/x.git" || strings.Contains(got, "abc") {
 		t.Errorf("OriginURL = %q, %v; want https://example.org/x.git", got, err)
@@ -603,6 +631,7 @@ func TestOriginURLDropsQueryAndFragment(t *testing.T) {
 }
 
 func TestOriginURLKeepsOnlyTheHelperOfANonURLAddress(t *testing.T) {
+	t.Parallel()
 	got, err := originOf(t, `ext::sh -c "git-upload-pack --token s3cret %S"`)
 	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
 		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
@@ -610,6 +639,7 @@ func TestOriginURLKeepsOnlyTheHelperOfANonURLAddress(t *testing.T) {
 }
 
 func TestOriginURLStripsAHelperURLsCredentialsAndQuery(t *testing.T) {
+	t.Parallel()
 	got, err := originOf(t, "codecommit::https://user:pw@example.org/x?token=s3cret#frag")
 	if err != nil || got != "codecommit::https://example.org/x" || strings.Contains(got, "s3cret") || strings.Contains(got, "pw") {
 		t.Errorf("OriginURL = %q, %v; want codecommit::https://example.org/x", got, err)
@@ -618,6 +648,7 @@ func TestOriginURLStripsAHelperURLsCredentialsAndQuery(t *testing.T) {
 
 // A helper's command line that only mentions a URL is still a command line.
 func TestOriginURLKeepsOnlyTheHelperOfACommandWithAURL(t *testing.T) {
+	t.Parallel()
 	got, err := originOf(t, "ext::/usr/bin/env TOKEN=s3cret /opt/bin/git-proxy https://example.org/x.git")
 	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
 		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
@@ -625,6 +656,7 @@ func TestOriginURLKeepsOnlyTheHelperOfACommandWithAURL(t *testing.T) {
 }
 
 func TestOriginURLKeepsOnlyExtOfAURLShapedCommand(t *testing.T) {
+	t.Parallel()
 	got, err := originOf(t, "ext::tools://bin/git-proxy --token s3cret")
 	if err != nil || got != "ext::" || strings.Contains(got, "s3cret") {
 		t.Errorf("OriginURL = %q, %v; want ext::", got, err)
@@ -669,6 +701,7 @@ func treeFiles(t *testing.T, repo, sha string) []string {
 // snapshot; a sibling whose name is a glob that would match it is, and the
 // user's index is as it was.
 func TestTakeLeavesOutAPath(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	arts := filepath.Join(repo, "allmyram-artifacts")
 	if err := os.MkdirAll(filepath.Join(arts, "r-1"), 0o755); err != nil {
@@ -706,6 +739,7 @@ func TestTakeLeavesOutAPath(t *testing.T) {
 // A path is placed in the tree after resolving symlinks, and Take run from a
 // subdirectory leaves it out all the same.
 func TestTakeLeavesOutAPathByWhereItLeads(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	if err := os.MkdirAll(filepath.Join(repo, "sub", "arts"), 0o755); err != nil {
 		t.Fatal(err)
@@ -728,6 +762,7 @@ func TestTakeLeavesOutAPathByWhereItLeads(t *testing.T) {
 
 // A path outside the working tree leaves nothing out.
 func TestTakeLeavesOutNothingOutsideTheTree(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	writeFile(t, repo, "untracked.txt", "new\n")
 	sha, err := Take(context.Background(), repo, "snap", filepath.Join(t.TempDir(), "elsewhere"), filepath.Dir(repo)+"/repo-sibling")
@@ -743,6 +778,7 @@ func TestTakeLeavesOutNothingOutsideTheTree(t *testing.T) {
 // Leaving out the top level, or a directory that holds it, would leave out
 // everything: it is refused.
 func TestTakeRefusesToLeaveOutTheTree(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	for _, p := range []string{repo, filepath.Dir(repo), repo + "/."} {
 		if _, err := Take(context.Background(), repo, "snap", p); !errors.Is(err, ErrHoldsTree) {
@@ -752,6 +788,7 @@ func TestTakeRefusesToLeaveOutTheTree(t *testing.T) {
 }
 
 func TestTreePath(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
@@ -806,6 +843,7 @@ func TestTakeLeavesOutWhateverThePathspecSettings(t *testing.T) {
 // that the index differs from both HEAD and the working tree, is left out
 // all the same, and the user's index keeps it staged.
 func TestTakeLeavesOutAFileStagedAndChangedAgain(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	if err := os.Mkdir(filepath.Join(repo, "arts"), 0o755); err != nil {
 		t.Fatal(err)
@@ -833,6 +871,7 @@ func TestTakeLeavesOutAFileStagedAndChangedAgain(t *testing.T) {
 // A left-out directory whose name is a glob leaves out that directory
 // alone, not the siblings the glob would match.
 func TestTakeLeavesOutAGlobNamedDirectoryLiterally(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	for _, d := range []string{"a*", "ab"} {
 		if err := os.Mkdir(filepath.Join(repo, d), 0o755); err != nil {
@@ -853,6 +892,7 @@ func TestTakeLeavesOutAGlobNamedDirectoryLiterally(t *testing.T) {
 // In a sparse checkout, tracked files under the left-out path outside the
 // cone are left out too.
 func TestTakeLeavesOutTrackedFilesOutsideTheSparseCone(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	for _, f := range []string{"arts/in/f.txt", "arts/out/g.txt", "keep/h.txt"} {
 		if err := os.MkdirAll(filepath.Join(repo, filepath.Dir(f)), 0o755); err != nil {
@@ -876,6 +916,7 @@ func TestTakeLeavesOutTrackedFilesOutsideTheSparseCone(t *testing.T) {
 // TreePath follows a symlink before the ".." after it, as the filesystem
 // does, and knows the tree by its identity, not its spelling.
 func TestTreePathGoesWhereTheFilesystemGoes(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	ctx := context.Background()
 	if err := os.Mkdir(filepath.Join(repo, "sub"), 0o755); err != nil {
@@ -908,6 +949,7 @@ func TestTreePathGoesWhereTheFilesystemGoes(t *testing.T) {
 
 // A tree whose directory's name ends in a space is still found.
 func TestTreePathInATreeNamedWithATrailingSpace(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	spaced := repo + " "
 	if err := os.Rename(repo, spaced); err != nil {
@@ -922,6 +964,7 @@ func TestTreePathInATreeNamedWithATrailingSpace(t *testing.T) {
 // below the top level as well as in it, leaves out the tree's own
 // spelling.
 func TestTakeLeavesOutAPathSpelledInAnotherCase(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	other := filepath.Join(filepath.Dir(repo), strings.ToUpper(filepath.Base(repo)))
 	if _, err := os.Stat(other); err != nil {
@@ -947,6 +990,7 @@ func TestTakeLeavesOutAPathSpelledInAnotherCase(t *testing.T) {
 // A ".." after a directory that does not exist cancels it, as the
 // filesystem would once it exists, and what that leads to is placed.
 func TestTreePathThroughADirectoryNotThere(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	if err := os.Mkdir(filepath.Join(repo, "arts"), 0o755); err != nil {
 		t.Fatal(err)
@@ -961,6 +1005,7 @@ func TestTreePathThroughADirectoryNotThere(t *testing.T) {
 // is placed under the tree's own spelling, which git matches exactly;
 // one that does not exist yet keeps the spelling given.
 func TestTreePathGivesTheTreesSpelling(t *testing.T) {
+	t.Parallel()
 	repo := newRepo(t)
 	if err := os.Mkdir(filepath.Join(repo, "results"), 0o755); err != nil {
 		t.Fatal(err)

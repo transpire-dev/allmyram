@@ -11,6 +11,10 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Fast Go unit test suite
+
+- [Design](specs/2026-12-21-fast-go-tests-design.md) (2026-12-21)
+
 ## Agent guidelines and repo automation
 
 - [Design](specs/2026-12-21-agent-guidelines-and-automation-design.md) (2026-12-21)

@@ -330,7 +330,7 @@ func TestDialNeverFailsAsTheHolderWindsDown(t *testing.T) {
 }
 
 func TestWedgedHolderFailsTheStarterNamingPidAndLog(t *testing.T) {
-	t.Setenv("TUNNEL_TEST_START_DEADLINE", "2s")
+	t.Setenv("TUNNEL_TEST_START_DEADLINE", "400ms")
 	home := shortHome(t)
 	dir := filepath.Join(home, "c")
 	cfg := writeConfig(t, dir, "tc.json", map[string]string{"smaug": "tcpbogus"})

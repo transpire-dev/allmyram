@@ -47,6 +47,7 @@ func (noBackend) Artifacts(context.Context, warden.ArtifactsRequest) (warden.Art
 }
 
 func TestRunnerRefusesSubmitUntilPassed(t *testing.T) {
+	t.Parallel()
 	r := runner.New(runner.Config{StateDir: t.TempDir()}, noBackend{})
 	defer r.Close()
 	var logs bytes.Buffer
@@ -75,6 +76,7 @@ func TestRunnerRefusesSubmitUntilPassed(t *testing.T) {
 }
 
 func TestWatchEgressTracksEachCheck(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var gate []bool
 	ready := make(chan struct{}, 8)
@@ -137,6 +139,7 @@ func wardenDownErr(t *testing.T) error {
 }
 
 func TestRetryWhileWardenDownWaitsForTheWarden(t *testing.T) {
+	t.Parallel()
 	down := wardenDownErr(t)
 	calls := 0
 	check := func(context.Context) (selfcheck.Report, error) {
@@ -153,6 +156,7 @@ func TestRetryWhileWardenDownWaitsForTheWarden(t *testing.T) {
 }
 
 func TestRetryWhileWardenDownGivesUpAfterTheLimit(t *testing.T) {
+	t.Parallel()
 	down := wardenDownErr(t)
 	calls := 0
 	check := func(context.Context) (selfcheck.Report, error) {
@@ -169,6 +173,7 @@ func TestRetryWhileWardenDownGivesUpAfterTheLimit(t *testing.T) {
 }
 
 func TestRetryWhileWardenDownReturnsOtherErrorsAtOnce(t *testing.T) {
+	t.Parallel()
 	other := errors.New("the probe job exited with code 1")
 	calls := 0
 	check := func(context.Context) (selfcheck.Report, error) {
@@ -181,6 +186,7 @@ func TestRetryWhileWardenDownReturnsOtherErrorsAtOnce(t *testing.T) {
 }
 
 func TestRetryWhileWardenDownStopsWithTheContext(t *testing.T) {
+	t.Parallel()
 	down := wardenDownErr(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	check := func(context.Context) (selfcheck.Report, error) {
@@ -209,6 +215,7 @@ func (f gateFunc) SetEgressReady(ok bool) { f(ok) }
 // backend refuses runs into a VM that failed, and a closed gate would refuse
 // the very Create that starts the next check.
 func TestVMEgressChecker(t *testing.T) {
+	t.Parallel()
 	var gate []bool
 	g := gateFunc(func(ok bool) { gate = append(gate, ok) })
 	var logs bytes.Buffer
@@ -260,6 +267,7 @@ func TestVMEgressChecker(t *testing.T) {
 // A passing check's line carries no detail, which on the host-address
 // canaries lists every address; a failing one keeps it.
 func TestLogEgressReportDetailOnlyForFailures(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	logEgressReport(log, selfcheck.Report{RunID: "r-1", Checks: []selfcheck.Check{
@@ -287,6 +295,7 @@ func TestLogEgressReportDetailOnlyForFailures(t *testing.T) {
 // again after retry, not after the far longer every; the first is logged
 // as a check that could not run.
 func TestWatchEgressRetriesACheckThatCouldNotRunOrFailed(t *testing.T) {
+	t.Parallel()
 	results := []func() (selfcheck.Report, error){
 		func() (selfcheck.Report, error) { return selfcheck.Report{}, errors.New("warden down") },
 		func() (selfcheck.Report, error) { return selfcheck.Report{Passed: false}, nil },

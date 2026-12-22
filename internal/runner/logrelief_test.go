@@ -79,6 +79,7 @@ func (g *testRig) logsThere(runID string) bool {
 // that is active or whose teardown is not done, and records each run whose
 // logs it deleted.
 func TestFloorDeletesOldestFinishedRunsLogsFirst(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByLogs()
 	now := time.Now().UTC()
@@ -127,6 +128,7 @@ func TestFloorDeletesOldestFinishedRunsLogsFirst(t *testing.T) {
 // A run whose logs the backend could not delete is not recorded as without
 // them, and the next one is tried.
 func TestFloorGoesOnPastLogsItCannotDelete(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByLogs()
 	now := time.Now().UTC()
@@ -149,6 +151,7 @@ func TestFloorGoesOnPastLogsItCannotDelete(t *testing.T) {
 // Logs on another filesystem than the one the floor measures free nothing
 // there, so the floor leaves them.
 func TestFloorLeavesLogsOnAnotherFilesystem(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByLogs()
 	id := g.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
@@ -167,6 +170,7 @@ func TestFloorLeavesLogsOnAnotherFilesystem(t *testing.T) {
 // Deleting the logs gets it back above the floor, and the run goes
 // through.
 func TestSubmitDeletesLogsBeforeRefusing(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByLogs()
 	old := g.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
@@ -189,6 +193,7 @@ func TestSubmitDeletesLogsBeforeRefusing(t *testing.T) {
 // output but still the run's final line, saying the output was deleted,
 // so the client keeps the job's exit status.
 func TestAttachToARunWhoseOutputWasDeleted(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	keep := s.floorByLogs()
 	id := s.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
@@ -212,6 +217,7 @@ func TestAttachToARunWhoseOutputWasDeleted(t *testing.T) {
 // Whatever reads a run's logs is told before they go, while they are still
 // there, so it can let go of them: a file held open keeps its space.
 func TestFloorTellsReadersBeforeDeletingLogs(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByLogs()
 	id := g.putRunWithLogs(Exited, time.Now().Add(-time.Hour), false)
@@ -235,6 +241,7 @@ func TestFloorTellsReadersBeforeDeletingLogs(t *testing.T) {
 // and with it the guard that stops runs filling the disk, for one budget
 // in all, not one per run.
 func TestFloorReliefHasOneBudgetPerPass(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByLogs()
 	for range 5 {

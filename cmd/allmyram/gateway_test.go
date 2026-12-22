@@ -22,6 +22,7 @@ destination: default
 `
 
 func TestParseRouteGetDefault(t *testing.T) {
+	t.Parallel()
 	gw, err := parseRouteGetDefault([]byte(routeGetDefault))
 	if err != nil || gw != netip.MustParseAddr("192.168.1.1") {
 		t.Errorf("gateway %v, err %v", gw, err)

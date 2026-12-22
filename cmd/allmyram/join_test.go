@@ -195,6 +195,7 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 // state directory, shows the fingerprint, and returns a bundle that the
 // root-side installer accepts with the invite.
 func TestJoinSavesStateAndBundle(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
@@ -273,6 +274,7 @@ func keysEqual(a, b ssh.PublicKey) bool {
 // A rejoin reads the owner the runner trusts from trust.json and its
 // revocations from the state directory; a first join has neither.
 func TestPreviousTrust(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	trustPath, stateDir := filepath.Join(dir, "trust.json"), filepath.Join(dir, "state")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
@@ -346,6 +348,7 @@ func TestPreviousTrust(t *testing.T) {
 // but fails, saying the laptop did not confirm and how to finish, and
 // writes no bundle; the laptop reports the lost acknowledgement.
 func TestJoinUnconfirmed(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	host := newHostKey(t, dir)
 	hostKey, err := loadHostKey(host)
@@ -388,6 +391,7 @@ func TestJoinUnconfirmed(t *testing.T) {
 }
 
 func TestJoinUsage(t *testing.T) {
+	t.Parallel()
 	code, _, errs := runCmd(t, "join", "-h")
 	for _, want := range []string{"usage: allmyram join", "Use ", "-name", "-host-key", "-state-dir", "stdin"} {
 		if code != 0 || !strings.Contains(errs, want) {
@@ -442,6 +446,7 @@ func writeOwnerState(t *testing.T, dir string, a, b ssh.Signer) (string, string)
 // Revocations signed by another owner than trust.json names are set aside
 // with a note, not an error.
 func TestPreviousTrustSetsAsideAnotherOwnersRevocations(t *testing.T) {
+	t.Parallel()
 	a, b := trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t)
 	trustPath, stateDir := writeOwnerState(t, t.TempDir(), a, b)
 	var stderr strings.Builder
@@ -461,6 +466,7 @@ func TestPreviousTrustSetsAsideAnotherOwnersRevocations(t *testing.T) {
 // After a rejoin under owner B failed past saving, the next rejoin under B
 // succeeds and leaves B's revocations in the state directory.
 func TestRejoinAfterFailedJoinUnderNewOwner(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	a, b := trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t)
 	trustPath, stateDir := writeOwnerState(t, dir, a, b)
@@ -570,6 +576,7 @@ func rejoinWithSinkState(t *testing.T, prev, next ssh.Signer) string {
 // which would not verify under the new one, and the telemetry kept for the
 // old owner's sink, which must never reach the new owner's.
 func TestRejoinUnderNewOwnerDropsSinkRecordAndTelemetry(t *testing.T) {
+	t.Parallel()
 	stateDir := rejoinWithSinkState(t, trusttest.Ed25519Signer(t), trusttest.Ed25519Signer(t))
 	assertMissing(t, runner.Config{StateDir: stateDir}.SinkRecordFile())
 	assertMissing(t, filepath.Join(stateDir, "telemetry"))
@@ -577,6 +584,7 @@ func TestRejoinUnderNewOwnerDropsSinkRecordAndTelemetry(t *testing.T) {
 
 // A rejoin under the same owner keeps the sink record and the telemetry.
 func TestRejoinUnderSameOwnerKeepsSinkRecordAndTelemetry(t *testing.T) {
+	t.Parallel()
 	owner := trusttest.Ed25519Signer(t)
 	stateDir := rejoinWithSinkState(t, owner, owner)
 	for _, f := range []string{runner.Config{StateDir: stateDir}.SinkRecordFile(), filepath.Join(stateDir, "telemetry", "spill.0")} {
@@ -603,6 +611,7 @@ func writeTrustFromBundle(t *testing.T, etc, name, hostPubPath, bundlePath strin
 // A sink told to rejoin is pointed at the install command, which runs the
 // join; `allmyram join --sink` is not something a person types.
 func TestSinkJoinAdviceNamesTheInstallCommand(t *testing.T) {
+	t.Parallel()
 	trustPath := filepath.Join(t.TempDir(), "trust.json")
 	if err := os.WriteFile(trustPath, []byte("not json"), 0o640); err != nil {
 		t.Fatal(err)

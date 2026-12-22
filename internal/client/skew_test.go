@@ -27,6 +27,7 @@ func (g *rig) runnerClockOff(d time.Duration) {
 // from the laptop's is reported as that, not as a revoked key, and not
 // retried.
 func TestRefusalFromClockSkewSaysSo(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		off       time.Duration
@@ -76,6 +77,7 @@ func TestRefusalFromClockSkewSaysSo(t *testing.T) {
 // A runner whose clock is off by more than a minute, but within what
 // certificates allow, is reached, with one warning however often.
 func TestSmallClockSkewWarnsOnce(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		off       time.Duration
 		direction string
@@ -103,6 +105,7 @@ func TestSmallClockSkewWarnsOnce(t *testing.T) {
 
 // A runner within a minute of the laptop's clock draws no warning.
 func TestClockWithinAMinuteIsQuiet(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.runnerClockOff(30 * time.Second)
 	var warn bytes.Buffer
@@ -122,6 +125,7 @@ func laptopOffset(off skew.Offset, asked *atomic.Int32) func() skew.Offset {
 
 // With both offsets known, a refusal names the machine whose clock is wrong.
 func TestRefusalFromClockSkewNamesTheCulprit(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.srvOffset = func() skew.Offset { return skew.Offset{Kind: skew.Measured, Fast: -7*time.Minute - 30*time.Second} }
 	g.runnerClockOff(-7*time.Minute - 30*time.Second)
@@ -144,6 +148,7 @@ func TestRefusalFromClockSkewNamesTheCulprit(t *testing.T) {
 // The warning names the culprit too: here the laptop, whose clock NTP finds
 // slow while the runner's OS keeps the runner's.
 func TestSmallClockSkewWarningNamesTheCulprit(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.srvOffset = func() skew.Offset { return skew.Offset{Kind: skew.OSSynced} }
 	g.runnerClockOff(2*time.Minute + 30*time.Second)
@@ -162,6 +167,7 @@ func TestSmallClockSkewWarningNamesTheCulprit(t *testing.T) {
 
 // The laptop measures its own clock only when it disagrees with a runner.
 func TestLaptopOffsetAskedOnlyOnDisagreement(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.runnerClockOff(30 * time.Second)
 	var asked atomic.Int32
@@ -177,6 +183,7 @@ func TestLaptopOffsetAskedOnlyOnDisagreement(t *testing.T) {
 // A runner whose clock is off but that refuses for another reason, here a
 // revoked key, is reported with that reason; the gap is only a warning.
 func TestRefusalForAnotherReasonIsNotBlamedOnTheClock(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.srvRevocations = []trust.Revocation{g.revoke(g.clientKey)}
 	g.runnerClockOff(7*time.Minute + 30*time.Second)

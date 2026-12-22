@@ -12,7 +12,9 @@ import (
 )
 
 func TestPads(t *testing.T) {
+	t.Parallel()
 	t.Run("pad on the job service", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -34,6 +36,7 @@ volumes:
 	})
 
 	t.Run("scope defaults to repo", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -52,6 +55,7 @@ volumes:
 	})
 
 	t.Run("pad on another service", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -75,6 +79,7 @@ volumes:
 		{"unknown key", "{scop: global}", "scop"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -92,6 +97,7 @@ volumes:
 	}
 
 	t.Run("per-run volume on one service", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -111,6 +117,7 @@ volumes:
 	})
 
 	t.Run("anonymous volume", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -125,6 +132,7 @@ volumes:
 	})
 
 	t.Run("per-run volume shared", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -155,6 +163,7 @@ volumes:
 		{"subpath", "db", "{type: volume, source: data, target: /data, volume: {subpath: sub}}", "data:", "subpath"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			top := ""
 			if c.volumes != "" {
 				top = "volumes:\n" + indent(c.volumes, 2)
@@ -169,6 +178,7 @@ volumes:
 	}
 
 	t.Run("local driver without options", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, fieldCase{lines: "volumes: [\"data:/data\"]\n", top: "volumes: {data: {driver: local}}\n"}.compose())
 		if err != nil {
 			t.Errorf("Load: %v, want the default driver allowed", err)
@@ -176,6 +186,7 @@ volumes:
 	})
 
 	t.Run("transpire", func(t *testing.T) {
+		t.Parallel()
 		top := testRepo(t, "transpire")
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"just", "check"}})
 		want := []job.Pad{{Name: "uv-cache", Scope: job.PadGlobal, Path: "/cache/uv", SoftMaxBytes: 10 << 30}}

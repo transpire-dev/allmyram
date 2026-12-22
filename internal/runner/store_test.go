@@ -33,6 +33,7 @@ func sampleRecord(id, key string) Record {
 }
 
 func TestStoreRoundTrip(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	rec := sampleRecord("run1", "k1")
 	if err := s.Put(rec); err != nil {
@@ -70,6 +71,7 @@ func TestStoreRoundTrip(t *testing.T) {
 // made, so the store never writes them. Put leaves the caller's record as
 // it was.
 func TestStoreLeavesEnvironmentsOut(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	rec := sampleRecord("run1", "k1")
 	rec.Job.Env = map[string]string{"TOKEN": "job-secret"}
@@ -102,6 +104,7 @@ func TestStoreLeavesEnvironmentsOut(t *testing.T) {
 
 // The first Put makes the runs directory, as on a fresh install.
 func TestStorePutCreatesItsDirectory(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: filepath.Join(t.TempDir(), "state", "runs")}
 	if err := s.Put(Record{RunID: "r1", State: Starting}); err != nil {
 		t.Fatal(err)
@@ -112,6 +115,7 @@ func TestStorePutCreatesItsDirectory(t *testing.T) {
 }
 
 func TestStoreGetMissing(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	if _, err := s.Get("nope"); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("want not-exist error, got %v", err)
@@ -119,6 +123,7 @@ func TestStoreGetMissing(t *testing.T) {
 }
 
 func TestStoreFindByIdempotencyKey(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	for _, r := range []Record{sampleRecord("a", "ka"), sampleRecord("b", "kb")} {
 		if err := s.Create(r); err != nil {
@@ -136,6 +141,7 @@ func TestStoreFindByIdempotencyKey(t *testing.T) {
 }
 
 func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	if err := s.Create(sampleRecord("nokey", "")); err != nil {
 		t.Fatal(err)
@@ -149,6 +155,7 @@ func TestStoreFindByIdempotencyKeyIgnoresEmptyKey(t *testing.T) {
 // A key belongs to the client that sent it: another client's run under the
 // same key is not a duplicate.
 func TestStoreIdempotencyKeyIsPerClient(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	a, b := sampleRecord("a", "k"), sampleRecord("b", "k")
 	a.ClientKeyID, b.ClientKeyID = "SHA256:alice", "SHA256:bob"
@@ -175,6 +182,7 @@ func TestStoreIdempotencyKeyIsPerClient(t *testing.T) {
 // A lookup reads only the record its key names, so a damaged record of
 // another run does not stop keyed submits.
 func TestStoreFindByIdempotencyKeyIgnoresOtherDamagedRecords(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
 	if err := s.Create(sampleRecord("good", "k")); err != nil {
 		t.Fatal(err)
@@ -193,6 +201,7 @@ func TestStoreFindByIdempotencyKeyIgnoresOtherDamagedRecords(t *testing.T) {
 // A damaged record that the key names might be the run: the lookup refuses
 // rather than start the job twice.
 func TestStoreFindByIdempotencyKeyRefusesItsOwnDamagedRecord(t *testing.T) {
+	t.Parallel()
 	logs := &logBuffer{}
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
 	if err := s.Create(sampleRecord("r-00000000000000bd", "k")); err != nil {
@@ -214,6 +223,7 @@ func TestStoreFindByIdempotencyKeyRefusesItsOwnDamagedRecord(t *testing.T) {
 // An entry whose record is gone, because the runner stopped between the
 // two writes or the record was pruned, is no run: the key is free again.
 func TestStoreDanglingIdempotencyEntry(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	if err := s.Create(sampleRecord("gone", "k")); err != nil {
 		t.Fatal(err)
@@ -236,6 +246,7 @@ func TestStoreDanglingIdempotencyEntry(t *testing.T) {
 // of one rolled back to such a release, their entries; until then a lookup
 // does not find them, which shows it no longer scans the records.
 func TestStoreIndexKeysCatchesUpOldRecords(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
 	if err := s.Create(sampleRecord("indexed", "k1")); err != nil {
 		t.Fatal(err)
@@ -270,6 +281,7 @@ func TestStoreIndexKeysCatchesUpOldRecords(t *testing.T) {
 // IndexKeys leaves an entry that is there alone, even when another record
 // holds the same key.
 func TestStoreIndexKeysKeepsExistingEntries(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	if err := s.Create(sampleRecord("first", "k")); err != nil {
 		t.Fatal(err)
@@ -292,6 +304,7 @@ func TestStoreIndexKeysKeepsExistingEntries(t *testing.T) {
 // An entry that names no record, as one a crash left before its record was
 // written, is replaced by IndexKeys when a record holds its key.
 func TestStoreIndexKeysReplacesADanglingEntry(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	if err := s.Create(sampleRecord("gone", "k")); err != nil {
 		t.Fatal(err)
@@ -317,6 +330,7 @@ func TestStoreIndexKeysReplacesADanglingEntry(t *testing.T) {
 // IndexKeys replaces a damaged entry, keeps one it can't read or whose
 // record is damaged (lookups of that key refuse), and indexes the rest.
 func TestStoreIndexKeysWithDamagedEntries(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(&logBuffer{}, nil))}
 	if err := s.Create(sampleRecord("r-00000000000000bd", "damaged-record")); err != nil {
 		t.Fatal(err)
@@ -357,6 +371,7 @@ func TestStoreIndexKeysWithDamagedEntries(t *testing.T) {
 // Runners before v0.1.4 recorded no client key, so a retry that now comes
 // with one still finds the run they started; a run of its own client wins.
 func TestStoreFindsARunRecordedWithoutAClientKey(t *testing.T) {
+	t.Parallel()
 	s := &Store{Dir: t.TempDir()}
 	if err := s.Put(sampleRecord("legacy", "k")); err != nil {
 		t.Fatal(err)
@@ -384,6 +399,7 @@ func TestStoreFindsARunRecordedWithoutAClientKey(t *testing.T) {
 // One damaged record must not take every other run with it, but it must
 // not vanish either: ListAll names it.
 func TestStoreUnreadableRecord(t *testing.T) {
+	t.Parallel()
 	logs := &logBuffer{}
 	s := &Store{Dir: t.TempDir(), Log: slog.New(slog.NewTextHandler(logs, nil))}
 	if err := s.Put(sampleRecord("good", "k")); err != nil {
@@ -413,6 +429,7 @@ func TestStoreUnreadableRecord(t *testing.T) {
 // A run ID becomes a file name, so one that isn't a plain name can't reach
 // outside the store's directory.
 func TestStoreRefusesRunIDThatIsNotAFileName(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	s := &Store{Dir: filepath.Join(dir, "runs")}
 	for _, id := range []string{"", ".", "..", "../x", "a/b", ".hidden"} {
@@ -431,6 +448,7 @@ func TestStoreRefusesRunIDThatIsNotAFileName(t *testing.T) {
 // The laptop adds its version only to messages that name a version; this
 // refusal is about corrupt records, which upgrading cannot fix.
 func TestUnreadableRecordsErrorGetsNoLaptopVersion(t *testing.T) {
+	t.Parallel()
 	msg := (&UnreadableRecordsError{RunIDs: []string{"r_1"}}).Error()
 	if got := version.AddLocal(msg); got != msg {
 		t.Errorf("AddLocal(%q) = %q, want it unchanged", msg, got)

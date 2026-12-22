@@ -280,7 +280,12 @@ func TestWatchAddsOneWatchAndLeaksNothing(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, "")
 	path := filepath.Join(l.dir, weekFile(week50))
-	r := runWatch(t, l)
+	w, err := l.StartWatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.settle = 15 * time.Millisecond
+	r := runWatcher(t, w)
 	if n := len(r.fs.WatchList()); n != 1 {
 		t.Fatalf("%d watches after start, want 1", n)
 	}

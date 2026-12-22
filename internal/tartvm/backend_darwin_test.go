@@ -19,6 +19,7 @@ import (
 var _ runner.LogRemover = (*Backend)(nil)
 
 func TestDisabledAndMissingBase(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	ctx := t.Context()
 	if b, err := New(ctx, "", root); err != nil || b != nil {
@@ -40,6 +41,7 @@ func TestDisabledAndMissingBase(t *testing.T) {
 }
 
 func TestRejectUnsafeVMOperations(t *testing.T) {
+	t.Parallel()
 	b := &Backend{}
 	ctx := context.Background()
 	for _, id := range []string{"", "base", "../r-0123456789abcdef", "-h"} {
@@ -61,6 +63,7 @@ func TestRejectUnsafeVMOperations(t *testing.T) {
 }
 
 func TestGuestState(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		exit  int
 		err   error
@@ -74,6 +77,7 @@ func TestGuestState(t *testing.T) {
 }
 
 func TestRejectHostShare(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"AppleVirtIOFS", "virtiofs", "apfs"} {
 		t.Run(kind, func(t *testing.T) {
 			cmd := exec.Command("/bin/bash", "-ec", "mounts=$1; "+checkGuestMounts, "mount-check", "/dev/disk0 on /Volumes/My Shared Files ("+kind+", local, nodev)")
@@ -92,6 +96,7 @@ func TestRejectHostShare(t *testing.T) {
 // RemoveLogs deletes a finished native run's log and no other file, and
 // refuses the run whose guest is current and a run ID that is not one.
 func TestRemoveLogs(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	b := &Backend{root: root}
 	ctx := context.Background()

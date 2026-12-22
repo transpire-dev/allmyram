@@ -21,6 +21,7 @@ import (
 )
 
 func TestWatchUsage(t *testing.T) {
+	t.Parallel()
 	code, out, errs := runCmd(t, "watch", "extra")
 	if code != 2 || out != "" || !strings.Contains(errs, "unexpected arguments") {
 		t.Errorf("watch extra: code %d, stdout %q, stderr %q; want 2", code, out, errs)
@@ -56,6 +57,7 @@ func (w *countingWriter) got() []string {
 }
 
 func TestWatchPrinterWritesOneLinePerEvent(t *testing.T) {
+	t.Parallel()
 	at := time.Date(2026, 12, 15, 14, 7, 0, 250_000_000, time.UTC)
 	w := &countingWriter{}
 	print := watchPrinter(w)
@@ -97,6 +99,7 @@ func openedHoard(t *testing.T) *hoard.Hoard {
 }
 
 func TestWatchExitsZeroWhenItsOutputCloses(t *testing.T) {
+	t.Parallel()
 	for _, err := range []error{syscall.EPIPE, io.ErrClosedPipe} {
 		var errb bytes.Buffer
 		code := watchUntil(context.Background(), openedHoard(t), failingWriter{err}, &errb)
@@ -107,6 +110,7 @@ func TestWatchExitsZeroWhenItsOutputCloses(t *testing.T) {
 }
 
 func TestWatchReportsAWriteThatFailsOtherwise(t *testing.T) {
+	t.Parallel()
 	var errb bytes.Buffer
 	code := watchUntil(context.Background(), openedHoard(t), failingWriter{errors.New("disk on fire")}, &errb)
 	if code != 1 || !strings.Contains(errb.String(), "allmyram watch: could not write the output: disk on fire") {
@@ -115,6 +119,7 @@ func TestWatchReportsAWriteThatFailsOtherwise(t *testing.T) {
 }
 
 func TestWatchPrintsEventsUntilInterrupted(t *testing.T) {
+	t.Parallel()
 	w := &countingWriter{wrote: make(chan struct{}, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -159,6 +164,7 @@ func (s signalingWriter) Write(p []byte) (int, error) {
 }
 
 func TestWatchReturnsWhenInterruptedWithAFullPipe(t *testing.T) {
+	t.Parallel()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -200,6 +206,7 @@ func TestWatchReturnsWhenInterruptedWithAFullPipe(t *testing.T) {
 }
 
 func TestWatchOnABareDirectory(t *testing.T) {
+	t.Parallel()
 	config := ledgerConfig(t)
 	code, out, errs := runCmd(t, "watch", "--config", config)
 	if code != 1 || out != "" || !strings.HasPrefix(errs, "allmyram watch: ") || !strings.Contains(errs, "client.json") {
@@ -208,6 +215,7 @@ func TestWatchOnABareDirectory(t *testing.T) {
 }
 
 func TestUsageListsWatch(t *testing.T) {
+	t.Parallel()
 	var errOut bytes.Buffer
 	run(nil, nil, &bytes.Buffer{}, &errOut)
 	if want := "watch              print the hoard as it changes, one JSON event a line"; !strings.Contains(errOut.String(), want) {
@@ -220,6 +228,7 @@ func bigEvent() hoard.Event {
 }
 
 func TestWatchInterruptedMidWriteDeliversTheLineWhole(t *testing.T) {
+	t.Parallel()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -255,6 +264,7 @@ func TestWatchInterruptedMidWriteDeliversTheLineWhole(t *testing.T) {
 }
 
 func TestWatchInterruptedWithAStalledReaderReturnsAfterTheGrace(t *testing.T) {
+	t.Parallel()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)

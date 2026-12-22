@@ -65,6 +65,7 @@ func hoardLines(t *testing.T, h hoard.Health) (map[string]string, string) {
 }
 
 func TestPrintHoardTable(t *testing.T) {
+	t.Parallel()
 	lines, out := hoardLines(t, testHealth())
 	if f := strings.Fields(lines["RUNNER"]); strings.Join(f, " ") != "RUNNER STATE HEARTBEAT HOARDABLE TOTAL RUNS HOST CERT" {
 		t.Errorf("header %q", lines["RUNNER"])
@@ -95,6 +96,7 @@ func TestPrintHoardTable(t *testing.T) {
 
 // The verdict and its problems come first, before the table.
 func TestPrintHoardProblemsFirst(t *testing.T) {
+	t.Parallel()
 	h := testHealth()
 	h.Verdict = hoard.VerdictWrong
 	h.Problems = []hoard.Problem{
@@ -116,6 +118,7 @@ func TestPrintHoardProblemsFirst(t *testing.T) {
 // A runner older than available_for_jobs_bytes gives only its total: the
 // HOARDABLE column says nothing rather than show the total as what is left.
 func TestPrintHoardOlderRunner(t *testing.T) {
+	t.Parallel()
 	h := testHealth()
 	h.Runners[0].AvailableForJobsBytes = nil
 	lines, _ := hoardLines(t, h)
@@ -125,6 +128,7 @@ func TestPrintHoardOlderRunner(t *testing.T) {
 }
 
 func TestPrintHoardQuietRunnerSeenOnAnotherDay(t *testing.T) {
+	t.Parallel()
 	h := testHealth()
 	before := hoardNow.Add(-36 * time.Hour)
 	h.Runners[1].LastHeartbeat = &hoard.Time{Time: before}
@@ -135,6 +139,7 @@ func TestPrintHoardQuietRunnerSeenOnAnotherDay(t *testing.T) {
 }
 
 func TestPrintHoardWhenTheSinkDidNotAnswer(t *testing.T) {
+	t.Parallel()
 	h := testHealth()
 	for i := range h.Runners {
 		r := &h.Runners[i]
@@ -167,6 +172,7 @@ func TestPrintHoardWhenTheSinkDidNotAnswer(t *testing.T) {
 }
 
 func TestPrintHoardNoSink(t *testing.T) {
+	t.Parallel()
 	h := testHealth()
 	h.Sink = hoard.SinkHealth{SinkStatus: hoard.SinkStatus{Skipped: "the laptop has no sink"}}
 	for i := range h.Runners {
@@ -179,6 +185,7 @@ func TestPrintHoardNoSink(t *testing.T) {
 }
 
 func TestPrintHoardJSON(t *testing.T) {
+	t.Parallel()
 	h := testHealth()
 	// JSON keeps the instant and its offset, not the Location.
 	h.Time = hoard.Time{Time: h.Time.UTC()}
@@ -211,6 +218,7 @@ func TestPrintHoardJSON(t *testing.T) {
 }
 
 func TestHoardOnABareDirectory(t *testing.T) {
+	t.Parallel()
 	config := ledgerConfig(t)
 	code, out, errs := runCmd(t, "hoard", "--config", config)
 	if code != 1 || out != "" || !strings.HasPrefix(errs, "allmyram hoard: ") || !strings.Contains(errs, "client.json") {
@@ -219,6 +227,7 @@ func TestHoardOnABareDirectory(t *testing.T) {
 }
 
 func TestSinkQueryRefusesBadWords(t *testing.T) {
+	t.Parallel()
 	// The config's directory does not exist: a query that got past Parse
 	// would fail to open it and exit 1.
 	config := filepath.Join(t.TempDir(), "absent", "client.json")
@@ -234,6 +243,7 @@ func TestSinkQueryRefusesBadWords(t *testing.T) {
 }
 
 func TestSinkQueryWithoutASink(t *testing.T) {
+	t.Parallel()
 	config, _ := laptopWithDayKey(t, time.Hour)
 	code, out, errs := runCmd(t, "sink-query", "--config", config, "runners")
 	if code != 1 || out != "" || errs != "allmyram sink-query: the laptop has no sink\n" {
@@ -242,6 +252,7 @@ func TestSinkQueryWithoutASink(t *testing.T) {
 }
 
 func TestUsageListsHoardAndSinkQuery(t *testing.T) {
+	t.Parallel()
 	var errOut bytes.Buffer
 	run(nil, nil, &bytes.Buffer{}, &errOut)
 	for _, want := range []string{
@@ -269,6 +280,7 @@ func (w *fullWriter) Write(p []byte) (int, error) {
 
 // A write that fails anywhere, the table or either line after it, exits 1.
 func TestPrintHoardWriteError(t *testing.T) {
+	t.Parallel()
 	var out bytes.Buffer
 	printHoard(&out, testHealth(), false, hoardNow)
 	lines := strings.SplitAfter(out.String(), "\n")
@@ -285,6 +297,7 @@ func TestPrintHoardWriteError(t *testing.T) {
 
 // A write that fails is said on stderr, with --json and without.
 func TestHoardSaysWhenItCannotWrite(t *testing.T) {
+	t.Parallel()
 	config, _ := laptopWithDayKey(t, time.Hour)
 	for _, args := range [][]string{{"--json"}, {}} {
 		var errOut bytes.Buffer

@@ -73,6 +73,7 @@ func (g *testRig) waitForChecks(service string, n int) {
 }
 
 func TestSubmitAnswersBeforeHealthy(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	hc := fastCheck()
 	hc.StartPeriod = time.Hour // failures don't count, so the run keeps waiting
@@ -104,6 +105,7 @@ func TestSubmitAnswersBeforeHealthy(t *testing.T) {
 }
 
 func TestWaitThenRun(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.backend.healthcheck = func(_ context.Context, _ string, n int) (warden.HealthcheckResponse, error) {
 		return warden.HealthcheckResponse{Healthy: n >= 3, Output: "not yet"}, nil
@@ -130,6 +132,7 @@ func TestWaitThenRun(t *testing.T) {
 // The record leaves the job's environments out, so the containers a run
 // starts once its services are healthy get them from the job as submitted.
 func TestWaitThenRunKeepsTheEnvironment(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	j := waitingJob(fastCheck())
 	j.Env = map[string]string{"TOKEN": "job-secret"}
@@ -154,6 +157,7 @@ func TestWaitThenRunKeepsTheEnvironment(t *testing.T) {
 }
 
 func TestHealthRules(t *testing.T) {
+	t.Parallel()
 	t.Run("start period", func(t *testing.T) {
 		// Failures in the start period don't count and come every
 		// StartInterval; after it, Retries failures, Interval apart, end the
@@ -248,6 +252,7 @@ func TestHealthRules(t *testing.T) {
 }
 
 func TestServiceExitedWhileWaiting(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	hc := fastCheck()
 	hc.StartPeriod = time.Hour // an exit ends the wait even in the start period
@@ -272,6 +277,7 @@ func TestServiceExitedWhileWaiting(t *testing.T) {
 }
 
 func TestUnhealthyDetail(t *testing.T) {
+	t.Parallel()
 	t.Run("short", func(t *testing.T) {
 		g := newTestRig(t)
 		g.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
@@ -306,6 +312,7 @@ func TestUnhealthyDetail(t *testing.T) {
 
 // The caps cut on a character boundary, keeping whole characters only.
 func TestCapsCutOnCharacters(t *testing.T) {
+	t.Parallel()
 	s := strings.Repeat("é", 5) // 10 bytes, two to a character
 	if got := capHead(s, 5); got != "éé" {
 		t.Errorf("capHead(%q, 5) = %q, want %q", s, got, "éé")
@@ -316,6 +323,7 @@ func TestCapsCutOnCharacters(t *testing.T) {
 }
 
 func TestCheckFailureDetail(t *testing.T) {
+	t.Parallel()
 	// The client is given the warden's Detail, never its Error, which can
 	// hold runsc's text.
 	const runscText = `runsc: exec "pg_isready": executable file not found in $PATH`
@@ -346,6 +354,7 @@ func TestCheckFailureDetail(t *testing.T) {
 }
 
 func TestHealthcheckCallFailureIsRetried(t *testing.T) {
+	t.Parallel()
 	// A call that never reached the warden says nothing about the service:
 	// it is logged and tried again, and doesn't count as a failed check.
 	g := newTestRig(t)
@@ -368,6 +377,7 @@ func TestHealthcheckCallFailureIsRetried(t *testing.T) {
 }
 
 func TestStartRefusedDetail(t *testing.T) {
+	t.Parallel()
 	const runscText = "warden: start container: /var/lib/allmyram/secret-path"
 	for _, tc := range []struct {
 		name, container, detail, want string
@@ -400,6 +410,7 @@ func TestStartRefusedDetail(t *testing.T) {
 }
 
 func TestServiceToServiceHealth(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	aHC := fastCheck()
 	j := testJob()
@@ -434,6 +445,7 @@ func blockingCheck(entered chan<- struct{}, ended chan<- error) func(context.Con
 }
 
 func TestCancelWhileWaiting(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	entered, ended := make(chan struct{}, 1), make(chan error, 1)
 	g.backend.healthcheck = blockingCheck(entered, ended)
@@ -466,6 +478,7 @@ func TestCancelWhileWaiting(t *testing.T) {
 // Shutting the runner down ends a waiting run as RunnerRestarted, as it
 // does a running one, and ends the healthcheck it was blocked in.
 func TestCloseWhileWaiting(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	entered, ended := make(chan struct{}, 1), make(chan error, 1)
 	g.backend.healthcheck = blockingCheck(entered, ended)
@@ -506,6 +519,7 @@ func TestCloseWhileWaiting(t *testing.T) {
 }
 
 func TestTimeLimitCoversWaiting(t *testing.T) {
+	t.Parallel()
 	const limit = 200 * time.Millisecond
 	t.Run("checks keep failing", func(t *testing.T) {
 		g := newTestRig(t)
@@ -546,6 +560,7 @@ func TestTimeLimitCoversWaiting(t *testing.T) {
 }
 
 func TestAttachWhileWaiting(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	release := make(chan struct{})
 	s.backend.healthcheck = func(context.Context, string, int) (warden.HealthcheckResponse, error) {
@@ -590,6 +605,7 @@ func TestAttachWhileWaiting(t *testing.T) {
 }
 
 func TestNoServicesUnchanged(t *testing.T) {
+	t.Parallel()
 	startedOnly := testJob()
 	startedOnly.Services = []job.Service{{Name: "db", Image: "postgres:17"}}
 	startedOnly.DependsOn = []job.Dependency{{Service: "db", Condition: job.ServiceStarted}}
@@ -614,6 +630,7 @@ func TestNoServicesUnchanged(t *testing.T) {
 // A waiting run whose sandbox has gone (its pod, or a Mac runner's whole VM)
 // ends at once, as a running run does when Status finds no sandbox.
 func TestSandboxGoneWhileWaiting(t *testing.T) {
+	t.Parallel()
 	gone := &warden.Error{Message: "limavm: the VM is not running (Stopped), so run r-1 has no sandbox", Detail: warden.SandboxGoneDetail}
 	for _, tc := range []struct {
 		name  string
@@ -649,6 +666,7 @@ func TestSandboxGoneWhileWaiting(t *testing.T) {
 // Cancelled run does. A :fresh pad's empty clone must never replace the
 // pad's last version.
 func TestPadsNotPublishedWhenTheJobNeverStarted(t *testing.T) {
+	t.Parallel()
 	gone := &warden.Error{Message: "limavm: the VM is not running (Stopped), so run r-1 has no sandbox", Detail: warden.SandboxGoneDetail}
 	for _, tc := range []struct {
 		name   string
@@ -721,6 +739,7 @@ func TestPadsNotPublishedWhenTheJobNeverStarted(t *testing.T) {
 // the run-end report counts. The poll is long, so the usage here comes
 // from the checks alone.
 func TestUsageWhileWaiting(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.poll = time.Hour
 	ends := g.collectRunEnds()
@@ -752,6 +771,7 @@ func TestUsageWhileWaiting(t *testing.T) {
 // run's usage through Status every poll, so heartbeats show it and the
 // run-end report counts it.
 func TestUsageWhileWaitingWithoutChecks(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	use := warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}
@@ -782,18 +802,20 @@ func TestUsageWhileWaitingWithoutChecks(t *testing.T) {
 // call that never answers is given up after a poll, and the healthy
 // service's dependant still starts within about one poll.
 func TestStalledUsageSampleDoesNotDelayTheStart(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
-	g.r.poll = 100 * time.Millisecond
+	g.r.poll = 50 * time.Millisecond
+	g.r.logPathWait = 150 * time.Millisecond
 	g.backend.hangStatus = true
 	j := waitingJob(fastCheck())
 	j.TimeLimit = time.Minute
-	began := time.Now()
 	id := g.mustSubmit(j)
+	began := time.Now()
 	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
 	// One poll for a stalled sample, the check's interval, and room for a
-	// slow machine; far below the time limit the stall would otherwise
-	// last.
-	if took := time.Since(began); took > time.Second {
+	// slow machine under parallel -race load; far below the 1-minute time
+	// limit the stall would otherwise last.
+	if took := time.Since(began); took > 3*time.Second {
 		t.Errorf("the job started %v after submit, want within about a poll of its service being healthy", took)
 	}
 }
@@ -803,6 +825,7 @@ func TestStalledUsageSampleDoesNotDelayTheStart(t *testing.T) {
 // does, keeping the usage sampled before rather than counting the gone
 // sandbox's zeros.
 func TestSandboxGoneWhileSamplingUsage(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	use := warden.Usage{MemoryCurrent: 512 << 20, MemoryPeak: gibibyte, CPUUsec: 1500000}
@@ -840,6 +863,7 @@ func TestSandboxGoneWhileSamplingUsage(t *testing.T) {
 // publishing a job that never ran would let a :fresh pad's empty clone
 // replace the pad's last version, while skipping loses one run's updates.
 func TestPadsPublishedExactlyWhenTheJobStarted(t *testing.T) {
+	t.Parallel()
 	const unconfirmed = "not published: the runner could not confirm the job's container ran"
 	for _, tc := range []struct {
 		name      string
@@ -937,6 +961,7 @@ func TestPadsPublishedExactlyWhenTheJobStarted(t *testing.T) {
 // Stop has worked, a run whose job never started has no output and no pads
 // to wait for, and attach ends at once.
 func TestAttachOfARunWhoseJobNeverStartedEndsWithItsTeardown(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.usePads()
 	s.r.outputWait, s.r.padResultWait = time.Hour, time.Hour
@@ -980,6 +1005,7 @@ func TestAttachOfARunWhoseJobNeverStartedEndsWithItsTeardown(t *testing.T) {
 // that sample gives up: the next sampling tick, ready at the same moment,
 // never goes first. Status here stalls for a whole poll every time.
 func TestDueHealthcheckWinsOverAStalledSample(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.poll = 100 * time.Millisecond
 	g.backend.hangStatus = true

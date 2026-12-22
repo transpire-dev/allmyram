@@ -64,6 +64,7 @@ func (g *testRig) submitBlocked(repo, snap string, jobs ...job.Job) <-chan strin
 // against headroom the other has taken. A run gives its reservation up when
 // it finishes or is cancelled.
 func TestQuickSubmitsReserveTheirLimitsUntilTheyEnd(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	ids := g.submitBlocked(repo, snap, testJob(), testJob())
@@ -92,6 +93,7 @@ func TestQuickSubmitsReserveTheirLimitsUntilTheyEnd(t *testing.T) {
 // negative; the reservations are made directly, as Submit refuses limits
 // this large.
 func TestHugeReservationsDoNotOverflow(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	for _, id := range []string{"r-00000000000000a1", "r-00000000000000a2"} {
 		c := g.r.newCtl(id, false, 6<<60)
@@ -103,6 +105,7 @@ func TestHugeReservationsDoNotOverflow(t *testing.T) {
 }
 
 func TestFailedStartGivesUpItsReservation(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.createErr = errors.New("boom")
@@ -117,6 +120,7 @@ func TestFailedStartGivesUpItsReservation(t *testing.T) {
 // A run whose sandbox can't be stopped may still be using memory, so it
 // keeps its reservation until a Stop works.
 func TestReservationHeldWhileStopFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -137,6 +141,7 @@ func TestReservationHeldWhileStopFails(t *testing.T) {
 // Once its sandbox is stopped a run uses no memory, so it gives its
 // reservation up then, not after the archiving of its artifacts.
 func TestReservationGoneOnceTheSandboxIsStopped(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	archiving, release := make(chan struct{}, 1), make(chan struct{})
@@ -171,6 +176,7 @@ func TestReservationGoneOnceTheSandboxIsStopped(t *testing.T) {
 // reservations; the next process starts with none, and Reconcile ends the
 // runs left from before rather than taking them on.
 func TestShutdownAndRestartHoldNoReservations(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})

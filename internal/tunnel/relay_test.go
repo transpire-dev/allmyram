@@ -37,13 +37,6 @@ func socketPair(t *testing.T) (holderEnd, farEnd *net.UnixConn) {
 	return conn(fds[0]), conn(fds[1])
 }
 
-func setLocalEndDrain(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := localEndDrain
-	localEndDrain = d
-	t.Cleanup(func() { localEndDrain = old })
-}
-
 // testHolder is a holder with no sockets: enough for its destinations'
 // Clients, which are made but never used, so nothing touches the network.
 func testHolder() *holder {
@@ -61,7 +54,7 @@ func carryInBackground(t *testing.T, d *dest, h *holder, local, up net.Conn) <-c
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		d.carry(c, local, up)
+		d.carry(c, local, up, h.drainTimeout(), h.stallTimeout())
 	}()
 	return done
 }
@@ -95,8 +88,9 @@ func assertClosed(t *testing.T, name string, c net.Conn) {
 // once the local side closes, the stream must end within localEndDrain even
 // though upstream never answers or closes.
 func TestRelayEndsWhenLocalClosesAndUpstreamIsSilent(t *testing.T) {
-	setLocalEndDrain(t, 200*time.Millisecond)
+	t.Parallel()
 	h := testHolder()
+	h.localEndDrain = 200 * time.Millisecond
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, _ := socketPair(t) // the server never reads, writes or closes
@@ -114,8 +108,10 @@ func TestRelayEndsWhenLocalClosesAndUpstreamIsSilent(t *testing.T) {
 // the local side, however long it takes: the bound is only for after the local
 // side has stopped.
 func TestRelayWaitsForLocalAfterUpstreamCloses(t *testing.T) {
-	setLocalEndDrain(t, 100*time.Millisecond)
+	t.Parallel()
+	const drain = 100 * time.Millisecond
 	h := testHolder()
+	h.localEndDrain = drain
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
@@ -129,7 +125,7 @@ func TestRelayWaitsForLocalAfterUpstreamCloses(t *testing.T) {
 	select {
 	case <-done:
 		t.Fatal("the relay ended while the local side was still open")
-	case <-time.After(5 * localEndDrain):
+	case <-time.After(5 * drain):
 	}
 	client.Close()
 	waitDone(t, done, 5*time.Second, "upstream closed, then local")
@@ -141,8 +137,9 @@ func TestRelayWaitsForLocalAfterUpstreamCloses(t *testing.T) {
 // When the local side closes and the server answers by closing too, the relay
 // ends at once, well inside the bound, and no byte either way is lost.
 func TestRelayEndsPromptlyWhenUpstreamAnswersTheClose(t *testing.T) {
-	setLocalEndDrain(t, 10*time.Second)
+	t.Parallel()
 	h := testHolder()
+	h.localEndDrain = 10 * time.Second
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
@@ -180,9 +177,10 @@ func TestRelayEndsPromptlyWhenUpstreamAnswersTheClose(t *testing.T) {
 // long as the server keeps sending: the bound is on silence after the local
 // side ends.
 func TestRelayKeepsAHalfClosedStreamWhileUpstreamSends(t *testing.T) {
+	t.Parallel()
 	const drain, every = 200 * time.Millisecond, 100 * time.Millisecond
-	setLocalEndDrain(t, drain)
 	h := testHolder()
+	h.localEndDrain = drain
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
@@ -209,19 +207,13 @@ func TestRelayKeepsAHalfClosedStreamWhileUpstreamSends(t *testing.T) {
 	waitDone(t, done, 5*time.Second, "half-closed client, server done")
 }
 
-func setWriteStall(t *testing.T, d time.Duration) {
-	t.Helper()
-	old := writeStall
-	writeStall = d
-	t.Cleanup(func() { writeStall = old })
-}
-
 // The server went away while the client was uploading: the holder's write
 // upstream blocks with nothing ever read, so it never reads the client's
 // close. The stalled write must end the stream within writeStall.
 func TestRelayEndsWhenAWriteUpstreamStalls(t *testing.T) {
-	setWriteStall(t, 200*time.Millisecond)
+	t.Parallel()
 	h := testHolder()
+	h.writeStall = 200 * time.Millisecond
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, _ := socketPair(t) // the server never reads, writes or closes
@@ -251,8 +243,9 @@ func TestRelayEndsWhenAWriteUpstreamStalls(t *testing.T) {
 // client, still connected, has stopped reading what the server sent. The
 // stalled write must end the stream both ways.
 func TestRelayEndsWhenBothDirectionsStall(t *testing.T) {
-	setWriteStall(t, 200*time.Millisecond)
+	t.Parallel()
 	h := testHolder()
+	h.writeStall = 200 * time.Millisecond
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
@@ -280,8 +273,10 @@ func TestRelayEndsWhenBothDirectionsStall(t *testing.T) {
 // client's next bytes fail to reach it at once. That write did not stall, so
 // the reply must still reach the client in full however long it takes.
 func TestRelayDeliversAReplyAfterAPromptWriteFailure(t *testing.T) {
-	setWriteStall(t, 200*time.Millisecond)
+	t.Parallel()
+	const stall = 200 * time.Millisecond
 	h := testHolder()
+	h.writeStall = stall
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
@@ -292,7 +287,7 @@ func TestRelayDeliversAReplyAfterAPromptWriteFailure(t *testing.T) {
 	if _, err := client.Write(make([]byte, 1024)); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(3 * writeStall)
+	time.Sleep(3 * stall)
 	got, err := io.Copy(io.Discard, client)
 	if err != nil || got != int64(sent) {
 		t.Errorf("the client read %d bytes, %v; want all %d the server sent", got, err, sent)
@@ -304,8 +299,10 @@ func TestRelayDeliversAReplyAfterAPromptWriteFailure(t *testing.T) {
 // An upload that is slow but moving, longer in all than writeStall, is not
 // cut: the bound is on one write.
 func TestRelayKeepsASlowUploadThatMoves(t *testing.T) {
-	setWriteStall(t, 300*time.Millisecond)
+	t.Parallel()
+	const stall = 300 * time.Millisecond
 	h := testHolder()
+	h.writeStall = stall
 	d := h.dest("tcpbogus")
 	local, client := socketPair(t)
 	up, server := socketPair(t)
@@ -337,8 +334,8 @@ func TestRelayKeepsASlowUploadThatMoves(t *testing.T) {
 	if n := <-read; n != total {
 		t.Errorf("the server read %d bytes, want %d", n, total)
 	}
-	if took := time.Since(start); took < 2*writeStall {
-		t.Errorf("the upload took only %v; it does not show that a bound of %v leaves a long upload alone", took, writeStall)
+	if took := time.Since(start); took < 2*stall {
+		t.Errorf("the upload took only %v; it does not show that a bound of %v leaves a long upload alone", took, stall)
 	}
 	client.Close()
 	waitDone(t, done, 5*time.Second, "slow upload done")
@@ -358,7 +355,7 @@ func startOldStream(t *testing.T, h *holder, d *dest) (old *session, client, ser
 	ch := make(chan struct{})
 	go func() {
 		defer close(ch)
-		d.carry(old, local, up)
+		d.carry(old, local, up, h.drainTimeout(), h.stallTimeout())
 	}()
 	return old, client, server, ch
 }
@@ -385,8 +382,9 @@ func serverSays(t *testing.T, d *dest, s *session, client, server net.Conn) {
 // one, rather than errDestinationBad until the old stream's own keepalive
 // gives up minutes later.
 func TestDialFailureOnASilentClientReplacesItAtOnce(t *testing.T) {
-	setLocalEndDrain(t, 200*time.Millisecond)
+	t.Parallel()
 	h := testHolder()
+	h.localEndDrain = 200 * time.Millisecond
 	d := h.dest("tcpbogus")
 	old, client, _, done := startOldStream(t, h, d)
 
@@ -433,8 +431,9 @@ func TestDialFailureOnASilentClientReplacesItAtOnce(t *testing.T) {
 // silent for longer than a live SSH connection ever is, the Client is closed
 // and the next attempt gets a new one.
 func TestDialFailureOnAClientStillHeardKeepsItUntilItFallsSilent(t *testing.T) {
-	setLocalEndDrain(t, 200*time.Millisecond)
+	t.Parallel()
 	h := testHolder()
+	h.localEndDrain = 200 * time.Millisecond
 	d := h.dest("tcpbogus")
 	old, client, server, done := startOldStream(t, h, d)
 	serverSays(t, d, old, client, server)
@@ -474,8 +473,9 @@ func TestDialFailureOnAClientStillHeardKeepsItUntilItFallsSilent(t *testing.T) {
 // the mark clears and the reaper leaves it alone however long it is quiet
 // afterwards, as long as it is not bad.
 func TestBadClientThatIsHeardAgainIsKept(t *testing.T) {
-	setLocalEndDrain(t, 200*time.Millisecond)
+	t.Parallel()
 	h := testHolder()
+	h.localEndDrain = 200 * time.Millisecond
 	d := h.dest("tcpbogus")
 	old, client, server, done := startOldStream(t, h, d)
 	serverSays(t, d, old, client, server)
@@ -505,6 +505,7 @@ func TestBadClientThatIsHeardAgainIsKept(t *testing.T) {
 // monotonic clock still counts the time that passed when the wall clock is
 // set back.
 func TestSilenceCountsSleepAndSurvivesTheClockSetBack(t *testing.T) {
+	t.Parallel()
 	t0 := time.Now()
 	var s session
 	if got := s.silentFor(t0); got < deadSilence {

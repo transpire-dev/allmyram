@@ -131,10 +131,9 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	if opts.RepoTop == "" {
 		return Result{}, errors.New("compose: RepoTop is required")
 	}
-	defer captureLogs(&res.Warnings)()
 
 	top := resolvePath(opts.RepoTop)
-	files, discovered, err := composeFiles(opts, top)
+	files, discovered, err := composeFiles(opts, top, &res.Warnings)
 	if err != nil {
 		return res, err
 	}
@@ -186,7 +185,10 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	} else {
 		dotEnv = ""
 	}
-	project, err := loadProject(ctx, res.Files, opts.Env, dotEnv)
+	var project *types.Project
+	withCapturedLogs(&res.Warnings, func() {
+		project, err = loadProject(ctx, res.Files, opts.Env, dotEnv)
+	})
 	if err != nil {
 		return res, err
 	}
@@ -200,7 +202,9 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 	}
 	// Only the selected services run, so only their env_files are read,
 	// and only once each is known to be inside the repo.
-	project, err = project.WithSelectedServices([]string{name})
+	withCapturedLogs(&res.Warnings, func() {
+		project, err = project.WithSelectedServices([]string{name})
+	})
 	if err != nil {
 		return res, fmt.Errorf("compose: %w", err)
 	}
@@ -217,7 +221,10 @@ func Load(ctx context.Context, opts Options) (res Result, err error) {
 		problems = append(problems, found...)
 	}
 	if len(problems) == 0 {
-		if project, err = project.WithServicesEnvironmentResolved(false); err != nil {
+		withCapturedLogs(&res.Warnings, func() {
+			project, err = project.WithServicesEnvironmentResolved(false)
+		})
+		if err != nil {
 			return res, fmt.Errorf("compose: %w", err)
 		}
 		if services, err = selectServices(project, name); err != nil {
@@ -281,13 +288,21 @@ func captureLogs(warnings *[]string) (restore func()) {
 	}
 }
 
+// withCapturedLogs runs fn while captureLogs redirects logrus's standard
+// logger into warnings, holding logMu only for the duration of fn.
+func withCapturedLogs(warnings *[]string, fn func()) {
+	restore := captureLogs(warnings)
+	defer restore()
+	fn()
+}
+
 // composeFiles returns the absolute paths of the Compose files to load, in
 // load order: opts.Files when set; otherwise the files COMPOSE_FILE names,
 // as nerdctl and Docker honour it; otherwise what compose-go's discovery
 // finds from opts.Dir plus an allmyram override beside them; discovered
 // says it was the last. Every file, after following symlinks, must be
 // inside the repo.
-func composeFiles(opts Options, top string) (files []string, discovered bool, err error) {
+func composeFiles(opts Options, top string, warnings *[]string) (files []string, discovered bool, err error) {
 	if len(opts.Files) > 0 {
 		for _, f := range opts.Files {
 			if !filepath.IsAbs(f) {
@@ -301,12 +316,15 @@ func composeFiles(opts Options, top string) (files []string, discovered bool, er
 	// compose-go reads COMPOSE_FILE from the interpolation environment;
 	// with it unset, its discovery walks up from Dir to the root, only
 	// looking at file names.
-	po, err := cli.NewProjectOptions(nil,
-		cli.WithWorkingDirectory(opts.Dir),
-		envOption(discoveryEnv(opts.Env)),
-		cli.WithConfigFileEnv,
-		cli.WithDefaultConfigPath,
-	)
+	var po *cli.ProjectOptions
+	withCapturedLogs(warnings, func() {
+		po, err = cli.NewProjectOptions(nil,
+			cli.WithWorkingDirectory(opts.Dir),
+			envOption(discoveryEnv(opts.Env)),
+			cli.WithConfigFileEnv,
+			cli.WithDefaultConfigPath,
+		)
+	})
 	if err != nil {
 		return nil, false, fmt.Errorf("compose: %w", err)
 	}

@@ -52,22 +52,26 @@ func testRepo(t *testing.T, elem ...string) string {
 // environment when Options.Env is nil.
 var composeEnvVars = []string{"COMPOSE_FILE", "COMPOSE_PATH_SEPARATOR", "COMPOSE_DISABLE_ENV_FILE"}
 
-// isolateEnv unsets compose-go's variables in the process environment for
-// the rest of the test, so a developer's exported COMPOSE_FILE can't change
-// what a test loads.
-func isolateEnv(t *testing.T) {
-	t.Helper()
-	for _, k := range composeEnvVars {
-		t.Setenv(k, "") // restores the old value after the test
+func TestMain(m *testing.M) {
+	// Isolate git and compose-go process environment once so tests can call
+	// t.Parallel() without per-test t.Setenv. Tests that deliberately set
+	// any of these variables via t.Setenv stay sequential.
+	os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	os.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG"} {
 		os.Unsetenv(k)
 	}
+	for _, k := range composeEnvVars {
+		os.Unsetenv(k)
+	}
+	os.Exit(m.Run())
 }
 
-// load runs Load with an empty interpolation environment and an isolated
-// process environment, so the test doesn't depend on the developer's.
+// load runs Load with an empty interpolation environment, so the test doesn't
+// depend on the developer's. Process-level compose-go variables are cleared
+// once in TestMain.
 func load(t *testing.T, opts Options) (Result, error) {
 	t.Helper()
-	isolateEnv(t)
 	if opts.Env == nil {
 		opts.Env = map[string]string{}
 	}
@@ -103,6 +107,7 @@ func findService(t *testing.T, j job.Job, name string) job.Service {
 }
 
 func TestDiscovery(t *testing.T) {
+	t.Parallel()
 	t.Run("found from a subdirectory, with override and allmyram file", func(t *testing.T) {
 		top := testRepo(t, "discovery")
 		res := mustLoad(t, Options{Dir: filepath.Join(top, "sub"), RepoTop: top, Command: []string{"true"}})
@@ -157,6 +162,7 @@ func TestDiscovery(t *testing.T) {
 }
 
 func TestPathsOutsideRepo(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "outside", "repo")
 	t.Run("Compose file", func(t *testing.T) {
 		_, err := load(t, Options{Dir: top, RepoTop: top, Files: []string{"../other.yaml"}, Command: []string{"true"}})
@@ -179,6 +185,7 @@ func TestPathsOutsideRepo(t *testing.T) {
 }
 
 func TestSelection(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "transpire")
 	res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"just", "check"}})
 	j := res.Job
@@ -251,6 +258,7 @@ func TestSelection(t *testing.T) {
 }
 
 func TestMissingService(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "transpire")
 	_, err := load(t, Options{Dir: top, RepoTop: top, Service: "nope", Command: []string{"true"}})
 	var notFound *ServiceNotFoundError
@@ -291,7 +299,6 @@ func TestInterpolation(t *testing.T) {
 		}
 	})
 	t.Run("COMPOSE_DISABLE_ENV_FILE in the process environment changes nothing", func(t *testing.T) {
-		isolateEnv(t)
 		t.Setenv("COMPOSE_DISABLE_ENV_FILE", "true")
 		res, err := Load(context.Background(), Options{Dir: top, RepoTop: top, Command: []string{"true"}})
 		if err != nil {
@@ -302,7 +309,6 @@ func TestInterpolation(t *testing.T) {
 		}
 	})
 	t.Run("nil Env doesn't read the process environment", func(t *testing.T) {
-		isolateEnv(t)
 		t.Setenv("TAG", "from-process")
 		res, err := Load(context.Background(), Options{Dir: top, RepoTop: top, Command: []string{"true"}})
 		if err != nil {
@@ -327,15 +333,10 @@ func newGitRepo(t *testing.T) string {
 }
 
 // initGitRepo makes dir, which may exist, an empty git repo as newGitRepo
-// does, and returns it.
+// does, and returns it. Git environment variables are isolated once in
+// TestMain.
 func initGitRepo(t *testing.T, dir string) string {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
-	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG"} {
-		t.Setenv(k, "") // restores the old value after the test
-		os.Unsetenv(k)
-	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +353,6 @@ func initGitRepo(t *testing.T, dir string) string {
 // or for a variable listed without a value, and neither is a .env that git
 // ignores.
 func TestLaptopEnvironmentNotRead(t *testing.T) {
-	isolateEnv(t)
 	t.Setenv("LAPTOP_SECRET", "from-process")
 	dir := newGitRepo(t)
 	writeFile(t, filepath.Join(dir, ".gitignore"), ".env\n")
@@ -384,7 +384,7 @@ func TestLaptopEnvironmentNotRead(t *testing.T) {
 // A project .env that can't be looked at is an error, not taken for
 // absent: interpolation would quietly go on without it.
 func TestUnreadableDotEnvReported(t *testing.T) {
-	isolateEnv(t)
+	t.Parallel()
 	dir := newGitRepo(t)
 	writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1}}\n")
 	locked := filepath.Join(dir, "locked")
@@ -409,6 +409,7 @@ func TestUnreadableDotEnvReported(t *testing.T) {
 // laptop would send what the snapshot leaves out: Load refuses it, for a
 // service and for an include.
 func TestIgnoredEnvFileRefused(t *testing.T) {
+	t.Parallel()
 	for name, files := range map[string]map[string]string{
 		"service env_file": {
 			"compose.yaml": "services: {job: {image: a:1, env_file: [vars.secret.env]}}\n",
@@ -424,7 +425,6 @@ func TestIgnoredEnvFileRefused(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			isolateEnv(t)
 			dir := newGitRepo(t)
 			writeFile(t, filepath.Join(dir, ".gitignore"), ".env\n*.secret.env\n")
 			writeFile(t, filepath.Join(dir, "vars.secret.env"), "SECRET=from-env-file\n")
@@ -439,7 +439,6 @@ func TestIgnoredEnvFileRefused(t *testing.T) {
 	}
 	t.Run("tracked despite .gitignore", func(t *testing.T) {
 		// A tracked file is in the snapshot whatever .gitignore says.
-		isolateEnv(t)
 		dir := newGitRepo(t)
 		writeFile(t, filepath.Join(dir, ".gitignore"), "*.secret.env\n")
 		writeFile(t, filepath.Join(dir, "compose.yaml"), "services: {job: {image: a:1, env_file: [vars.secret.env]}}\n")
@@ -477,7 +476,6 @@ func TestIgnoredComposeFile(t *testing.T) {
 	// allmyram file names, holding files.
 	repo := func(t *testing.T, files map[string]string) string {
 		t.Helper()
-		isolateEnv(t)
 		dir := newGitRepo(t)
 		writeFile(t, filepath.Join(dir, ".gitignore"),
 			"*.local.yaml\ncompose.override.yaml\ncompose.allmyram.yaml\nignored/\n")
@@ -601,6 +599,7 @@ func TestIgnoredComposeFile(t *testing.T) {
 }
 
 func TestJobService(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "jobsvc")
 	t.Run("job", func(t *testing.T) {
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"go", "test", "./..."}})
@@ -658,6 +657,7 @@ func TestJobService(t *testing.T) {
 }
 
 func TestRefusalErrorListsEveryProblem(t *testing.T) {
+	t.Parallel()
 	err := &RefusalError{Problems: []Problem{
 		{Service: "a", Field: "user", Reason: "the process would run as a different user"},
 		{Service: "b", Field: "privileged", Reason: "the process expects powers it won't have"},
@@ -670,6 +670,7 @@ func TestRefusalErrorListsEveryProblem(t *testing.T) {
 }
 
 func TestHealthcheckDefaults(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "health")
 	j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}}).Job
 
@@ -695,6 +696,7 @@ func TestHealthcheckDefaults(t *testing.T) {
 }
 
 func TestEntrypointForms(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "entry")
 	j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"/bin/run"}}).Job
 	if j.Entrypoint == nil || len(*j.Entrypoint) != 0 {
@@ -715,6 +717,7 @@ func TestEntrypointForms(t *testing.T) {
 }
 
 func TestSelectionOrder(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "order")
 	for range 20 { // the dependency walk visits siblings in map order
 		j := mustLoad(t, Options{Dir: top, RepoTop: top, Command: []string{"true"}}).Job
@@ -743,7 +746,6 @@ func TestComposeFileEnv(t *testing.T) {
 		}
 	})
 	t.Run("from the process environment when Env is nil", func(t *testing.T) {
-		isolateEnv(t)
 		t.Setenv("COMPOSE_FILE", named)
 		res, err := Load(context.Background(), Options{Dir: dir, RepoTop: dir, Command: []string{"true"}})
 		if err != nil {
@@ -815,6 +817,7 @@ func TestComposeGoWarnings(t *testing.T) {
 }
 
 func TestServiceWorkingDirCleaned(t *testing.T) {
+	t.Parallel()
 	res, err := loadCompose(t, fieldCase{lines: "working_dir: /srv/\n"}.compose())
 	if err != nil {
 		t.Fatal(err)
@@ -825,6 +828,7 @@ func TestServiceWorkingDirCleaned(t *testing.T) {
 }
 
 func TestSymlinkedFilesOutsideRepo(t *testing.T) {
+	t.Parallel()
 	outside := filepath.Join(t.TempDir(), "elsewhere.yaml")
 	writeFile(t, outside, "services: {job: {image: elsewhere:1}}\n")
 	for _, name := range []string{"compose.yaml", "compose.override.yaml", "compose.allmyram.yaml"} {
@@ -848,6 +852,7 @@ func TestSymlinkedFilesOutsideRepo(t *testing.T) {
 // /var) keeps its optional env_files that don't exist: nothing of theirs is
 // sent, so they are not outside the repository.
 func TestMissingOptionalEnvFileInSymlinkedCheckout(t *testing.T) {
+	t.Parallel()
 	real := newGitRepo(t)
 	link := filepath.Join(t.TempDir(), "checkout")
 	if err := os.Symlink(real, link); err != nil {
@@ -869,6 +874,7 @@ func TestMissingOptionalEnvFileInSymlinkedCheckout(t *testing.T) {
 }
 
 func TestReferencedFilesOutsideRepo(t *testing.T) {
+	t.Parallel()
 	outsideDir := t.TempDir()
 	outside := filepath.Join(outsideDir, "base.yaml")
 	writeFile(t, outside, "services: {base: {image: base:1}, extra: {image: extra:1}}\n")
@@ -957,6 +963,7 @@ func TestReferencedFilesOutsideRepo(t *testing.T) {
 }
 
 func TestComposeFileInDotEnvIgnored(t *testing.T) {
+	t.Parallel()
 	// nerdctl reads COMPOSE_FILE before it loads .env, so a COMPOSE_FILE
 	// set only in .env doesn't change which files are read.
 	dir := newGitRepo(t)
@@ -972,6 +979,7 @@ func TestComposeFileInDotEnvIgnored(t *testing.T) {
 // compose-go refuses a service with neither an image nor a build; Load
 // names the service and says --image can't stand in, as with nerdctl.
 func TestServiceWithoutImage(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct{ content, service string }{
 		"job service": {"services:\n  job:\n    environment: {A: '1'}\n", "job"},
 		"dependency":  {"services:\n  job:\n    image: alpine\n    depends_on: [db]\n  db:\n    environment: {A: '1'}\n", "db"},
@@ -991,6 +999,7 @@ func TestServiceWithoutImage(t *testing.T) {
 // an include's when it names no env_file) would send their values with the
 // job, so one that leads outside the repo is refused, as an env_file is.
 func TestImplicitDotEnvOutsideRepo(t *testing.T) {
+	t.Parallel()
 	outsideDir := t.TempDir()
 	outside := filepath.Join(outsideDir, "secrets.env")
 	writeFile(t, outside, "SECRET=1\n")
@@ -1049,6 +1058,7 @@ func TestImplicitDotEnvOutsideRepo(t *testing.T) {
 // allmyram ignores labels, so a service's label_file is never read: one
 // that doesn't exist, or lies outside the repo, changes nothing.
 func TestLabelFileNotRead(t *testing.T) {
+	t.Parallel()
 	res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    label_file: missing.labels\n")
 	if err != nil {
 		t.Fatalf("Load: %v, want the label_file left unread", err)
@@ -1062,6 +1072,7 @@ func TestLabelFileNotRead(t *testing.T) {
 // run: a service the job doesn't depend on may name an env_file that this
 // checkout lacks.
 func TestUnselectedServiceEnvFileNotRead(t *testing.T) {
+	t.Parallel()
 	const other = "  other:\n    image: o:1\n    env_file: .env.local\n"
 	t.Run("job service", func(t *testing.T) {
 		res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    environment: {A: '1'}\n"+other)
@@ -1089,6 +1100,7 @@ func TestUnselectedServiceEnvFileNotRead(t *testing.T) {
 
 // The result names the service the job came from, the default included.
 func TestResultNamesTheService(t *testing.T) {
+	t.Parallel()
 	top := testRepo(t, "transpire")
 	for _, given := range []string{"", DefaultService} {
 		res := mustLoad(t, Options{Dir: top, RepoTop: top, Service: given, Command: []string{"true"}})

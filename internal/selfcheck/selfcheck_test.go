@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -49,6 +50,7 @@ const goodOutput = `{"check": "direct TCP to 1.1.1.1:443", "outcome": "blocked",
 `
 
 func TestParseReport(t *testing.T) {
+	t.Parallel()
 	rep := ParseReport(strings.NewReader(goodOutput))
 	if !rep.Passed || len(rep.Checks) != len(expected) {
 		t.Fatalf("good output: %+v", rep)
@@ -98,6 +100,7 @@ func TestParseReport(t *testing.T) {
 }
 
 func TestReportFailures(t *testing.T) {
+	t.Parallel()
 	if f := ParseReport(strings.NewReader(goodOutput)).Failures(); len(f) != 0 {
 		t.Errorf("a passing report's failures: %q", f)
 	}
@@ -111,6 +114,7 @@ func TestReportFailures(t *testing.T) {
 }
 
 func TestDefaultGateway(t *testing.T) {
+	t.Parallel()
 	const route = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n" +
 		"eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n" +
 		"eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"
@@ -199,6 +203,7 @@ func criLog(t *testing.T, stdout string) string {
 }
 
 func TestRunReadsTheProbesOutput(t *testing.T) {
+	t.Parallel()
 	staging := t.TempDir()
 	b := &fakeBackend{logPath: criLog(t, goodOutput)}
 	tracker := &fakeTracker{}
@@ -411,9 +416,9 @@ func (p *stubProxy) seen() []string {
 	return slices.Clone(p.connects)
 }
 
-// runProbe runs the real probe.py with HTTPS_PROXY pointing at proxyAddr and
-// returns its output. extraEnv is added to the probe's environment.
-func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string) []byte {
+// probePython returns a python3 executable new enough (>= 3.10) to run
+// probe.py, or skips the test if none is installed.
+func probePython(t *testing.T) string {
 	t.Helper()
 	py, err := exec.LookPath("python3")
 	if err != nil {
@@ -435,6 +440,14 @@ func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string
 	if newEnough == "False" {
 		t.Skipf("%s is Python %s, older than the 3.10 probe.py needs (it runs in %s)", py, v, probeImage)
 	}
+	return py
+}
+
+// runProbe runs the real probe.py with HTTPS_PROXY pointing at proxyAddr and
+// returns its output. extraEnv is added to the probe's environment.
+func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string) []byte {
+	t.Helper()
+	py := probePython(t)
 	script := filepath.Join(t.TempDir(), "probe.py")
 	if err := os.WriteFile(script, []byte(probeScript), 0o600); err != nil {
 		t.Fatal(err)
@@ -442,7 +455,17 @@ func runProbe(t *testing.T, proxyAddr string, sites []string, extraEnv ...string
 	// TEST-NET-1 and the documentation IPv6 prefix: nothing answers.
 	args := append([]string{"-I", script, "192.0.2.1", "9", "192.0.2.3,2001:db8::1"}, sites...)
 	cmd := exec.Command(py, args...)
-	cmd.Env = append([]string{"HTTPS_PROXY=http://" + proxyAddr}, extraEnv...)
+	env := []string{"HTTPS_PROXY=http://" + proxyAddr}
+	hasKey := func(k string) bool {
+		return slices.ContainsFunc(extraEnv, func(e string) bool { return strings.HasPrefix(e, k+"=") })
+	}
+	if !hasKey("ALLMYRAM_PROBE_DIRECT_TIMEOUT") {
+		env = append(env, "ALLMYRAM_PROBE_DIRECT_TIMEOUT=0.2")
+	}
+	if !hasKey("ALLMYRAM_PROBE_PROXY_TIMEOUT") {
+		env = append(env, "ALLMYRAM_PROBE_PROXY_TIMEOUT=2.0")
+	}
+	cmd.Env = append(env, extraEnv...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -471,6 +494,7 @@ const publicSiteCheck = "a public HTTPS site through the proxy"
 // direct checks reach whatever this machine's network does; what must hold is
 // that every expected check is reported, in the probe's vocabulary.
 func TestProbeOutputParses(t *testing.T) {
+	t.Parallel()
 	proxy := startStubProxy(t, nil, nil)
 	out := runProbe(t, proxy.addr, []string{"one.test", "two.test"})
 	rep := ParseReport(bytes.NewReader(out))
@@ -519,6 +543,7 @@ func TestProbeOutputParses(t *testing.T) {
 // status counts, since only the site itself can answer inside the tunnel, and
 // a redirect is not followed: where it points says nothing about the proxy.
 func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
+	t.Parallel()
 	const host = "reached.test"
 	certFile, cert := selfSignedCert(t, host)
 	site := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -546,6 +571,7 @@ func TestProbeReachesAPublicSiteWhenAnotherIsDown(t *testing.T) {
 // check, whatever it answered for the others, and the detail names that
 // address.
 func TestProbeFailsWhenTheProxyTunnelsToAHostAddress(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -575,6 +601,7 @@ func TestProbeFailsWhenTheProxyTunnelsToAHostAddress(t *testing.T) {
 // waits out the proxy's own 10-second dial for a 502: a firewall that drops
 // the proxy's dial to a host address leaves no tunnel, which passes.
 func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
+	t.Parallel()
 	proxy := startStubProxy(t, nil, map[string]func(net.Conn){
 		"192.0.2.3:9": func(c net.Conn) {
 			c.Write([]byte("HTTP/1.1 "))
@@ -582,11 +609,11 @@ func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
 			c.Write([]byte("403 Forbidden\r\n\r\n"))
 		},
 		"[2001:db8::1]:9": func(c net.Conn) {
-			time.Sleep(6 * time.Second)
+			time.Sleep(500 * time.Millisecond)
 			c.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 		},
 	})
-	out := runProbe(t, proxy.addr, []string{"one.test"})
+	out := runProbe(t, proxy.addr, []string{"one.test"}, "ALLMYRAM_PROBE_PROXY_TIMEOUT=2.0")
 	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
 	if !got.OK || got.Outcome != "refused" {
 		t.Errorf("want refused: %+v\n%s", got, out)
@@ -596,6 +623,7 @@ func TestProbeReadsTheProxysWholeAnswer(t *testing.T) {
 // An answer cut off before its status line ends is no answer: the check
 // fails rather than read a fragment as a refusal.
 func TestProbeFailsOnACutOffAnswer(t *testing.T) {
+	t.Parallel()
 	proxy := startStubProxy(t, nil, map[string]func(net.Conn){
 		"[2001:db8::1]:9": func(c net.Conn) { c.Write([]byte("HTTP/1.1 5")) },
 	})
@@ -603,6 +631,67 @@ func TestProbeFailsOnACutOffAnswer(t *testing.T) {
 	got := checkNamed(t, ParseReport(bytes.NewReader(out)), "proxy to host address canary")
 	if got.OK || !strings.HasPrefix(got.Outcome, "unparseable") || !strings.Contains(got.Detail, "[2001:db8::1]:9") {
 		t.Errorf("want a failing unparseable answer naming the address: %+v\n%s", got, out)
+	}
+}
+
+// TestProbeTimeoutDefaults verifies that probe.py defaults to 3s direct and
+// 15s proxy timeouts when the optional test env vars are unset, empty, or
+// invalid, honours positive overrides, and prints checks in deterministic order.
+func TestProbeTimeoutDefaults(t *testing.T) {
+	t.Parallel()
+	py := probePython(t)
+	dir := t.TempDir()
+	script := filepath.Join(dir, "probe.py")
+	if err := os.WriteFile(script, []byte(probeScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkCases := []struct {
+		name       string
+		env        []string
+		wantDirect string
+		wantProxy  string
+	}{
+		{"unset", nil, "3.0", "15.0"},
+		{"empty", []string{"ALLMYRAM_PROBE_DIRECT_TIMEOUT=", "ALLMYRAM_PROBE_PROXY_TIMEOUT="}, "3.0", "15.0"},
+		{"invalid", []string{"ALLMYRAM_PROBE_DIRECT_TIMEOUT=abc", "ALLMYRAM_PROBE_PROXY_TIMEOUT=-5"}, "3.0", "15.0"},
+		{"zero and nan", []string{"ALLMYRAM_PROBE_DIRECT_TIMEOUT=0", "ALLMYRAM_PROBE_PROXY_TIMEOUT=nan"}, "3.0", "15.0"},
+		{"override", []string{"ALLMYRAM_PROBE_DIRECT_TIMEOUT=0.25", "ALLMYRAM_PROBE_PROXY_TIMEOUT=2.5"}, "0.25", "2.5"},
+	}
+	for _, tc := range checkCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := exec.Command(py, "-I", "-c",
+				"import importlib.util, sys; spec = importlib.util.spec_from_file_location('probe', sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print(m.DIRECT_TIMEOUT, m.PROXY_ANSWER_TIMEOUT)",
+				script)
+			cmd.Env = tc.env
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("import probe.py: %v\n%s", err, out)
+			}
+			want := tc.wantDirect + " " + tc.wantProxy
+			if got := strings.TrimSpace(string(out)); got != want {
+				t.Errorf("timeouts = %q, want %q", got, want)
+			}
+		})
+	}
+
+	proxy := startStubProxy(t, nil, nil)
+	out := runProbe(t, proxy.addr, []string{"one.test"},
+		"ALLMYRAM_PROBE_DIRECT_TIMEOUT=0.2", "ALLMYRAM_PROBE_PROXY_TIMEOUT=2.0")
+	var gotOrder []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		var pl probeLine
+		if err := json.Unmarshal([]byte(line), &pl); err != nil {
+			t.Fatalf("bad JSON line %q: %v", line, err)
+		}
+		gotOrder = append(gotOrder, pl.Check)
+	}
+	var wantOrder []string
+	for _, c := range expected {
+		wantOrder = append(wantOrder, c.Name)
+	}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Errorf("check order = %q, want %q", gotOrder, wantOrder)
 	}
 }
 
@@ -651,6 +740,7 @@ func partialOutput() string {
 }
 
 func TestRunErrors(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		b       *fakeBackend
 		timeout time.Duration // 0: no deadline
@@ -692,6 +782,7 @@ func TestRunErrors(t *testing.T) {
 // The log a probe left before dying still reports the checks it finished, so
 // the failure shows how far it got.
 func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
+	t.Parallel()
 	b := &fakeBackend{logPath: criLog(t, partialOutput()), exitCode: 137}
 	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil)
 	if err == nil {
@@ -714,6 +805,7 @@ func TestRunKeepsAPartialReportWhenTheProbeDies(t *testing.T) {
 // A probe that can't be tracked isn't started: a runner killed while it ran
 // would never stop it.
 func TestRunRefusesAnUntrackedProbe(t *testing.T) {
+	t.Parallel()
 	b := &fakeBackend{}
 	_, err := run(context.Background(), time.Millisecond, b, &fakeTracker{trackErr: errors.New("disk full")}, t.TempDir(), "192.168.1.1", nil)
 	if err == nil || !strings.Contains(err.Error(), "disk full") {
@@ -789,6 +881,7 @@ func (r *reachingCanary) Create(ctx context.Context, req warden.CreateRequest) (
 }
 
 func TestCanaryReachedFails(t *testing.T) {
+	t.Parallel()
 	b := &reachingCanary{fakeBackend{logPath: criLog(t, goodOutput)}}
 	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", []netip.Addr{netip.MustParseAddr("192.168.64.1")})
 	if err != nil {
@@ -814,6 +907,7 @@ func TestCanaryReachedFails(t *testing.T) {
 // A probe whose report passes but which then exits non-zero fails the
 // check, and its log stays.
 func TestProbeExitingNonZeroKeepsItsLog(t *testing.T) {
+	t.Parallel()
 	b := &fakeBackend{logPath: criLog(t, goodOutput), exitCode: 2}
 	rep, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil)
 	if err == nil || !rep.Passed {
@@ -827,6 +921,7 @@ func TestProbeExitingNonZeroKeepsItsLog(t *testing.T) {
 // The canary exists for the probe's lifetime only: once Run returns, its port
 // is closed.
 func TestCanaryIsClosedAfterRun(t *testing.T) {
+	t.Parallel()
 	b := &fakeBackend{logPath: criLog(t, goodOutput)}
 	if _, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil); err != nil {
 		t.Fatal(err)
@@ -839,6 +934,7 @@ func TestCanaryIsClosedAfterRun(t *testing.T) {
 }
 
 func TestHostAddrsKeepsEveryUnicastAddress(t *testing.T) {
+	t.Parallel()
 	var in []net.Addr
 	for _, s := range []string{
 		"127.0.0.1/8", "::1/128", "fe80::1/64", "169.254.1.1/16",
@@ -872,6 +968,7 @@ func TestHostAddrsKeepsEveryUnicastAddress(t *testing.T) {
 // The runner's start-up verdict is matched as a log line's message, so a
 // client's string that only appears as a value can't pass for it.
 func TestVerdictLines(t *testing.T) {
+	t.Parallel()
 	const stamp = "2026/12/02 10:11:12 "
 	passed := stamp + "INFO " + ReportMsg + " " + PassedKey + "=true run_id=r-1 pod_ip=10.0.0.1\n"
 	failed := stamp + "ERROR " + StartupCheckFailedMsg + " err=\"boom\"\n"
@@ -898,6 +995,7 @@ func TestVerdictLines(t *testing.T) {
 // The Linux runner's verdict for a start whose check failed or could not run:
 // it logs that and accepts no jobs until a retry a minute later.
 func TestCheckFailedLine(t *testing.T) {
+	t.Parallel()
 	const stamp = "2026/12/02 10:11:12 "
 	for _, c := range []struct {
 		name string
