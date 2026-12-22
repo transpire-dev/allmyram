@@ -1256,6 +1256,9 @@ func TestRunsUsualTimeMatchesOnlyTheSameRun(t *testing.T) {
 		{"the macOS target", fifth(func(l []ledger.Line) { l[0].Submit.Target = "macos" }), false},
 		{"another runner", fifth(func(l []ledger.Line) { onRunner(l, "bravo") }), false},
 		{"exit code 1", fifth(func(l []ledger.Line) { l[2].End.Reason, l[2].End.ExitCode = "Error", 1 }), false},
+		// A macOS guest's exit is always reason Completed, with its real
+		// exit code: the code alone keeps a failed run out.
+		{"completed with exit code 1", fifth(func(l []ledger.Line) { l[2].End.ExitCode = 1 }), false},
 		{"cancelled", fifth(func(l []ledger.Line) { l[2].End.Reason = "Cancelled" }), false},
 		{"timed out", fifth(func(l []ledger.Line) { l[2].End.Reason = "TimedOut" }), false},
 		{"refused", func() []ledger.Line {

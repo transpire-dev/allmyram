@@ -244,6 +244,7 @@ func (p *picture) usualChanged(now time.Time) []Event {
 			continue
 		}
 		r := p.ledgerRun(i, now)
+		p.history.fill(&r)
 		if !sameUsual(r, was) {
 			events = append(events, p.send(id, r, now))
 		}
@@ -568,15 +569,15 @@ func (p *picture) sinkRun(runID, runner string, now time.Time) (string, Run, boo
 }
 
 // ledgerRun is the ledger's run at index i of p.runs as Runs would give it
-// now: folded, with its runner's latest reading, its figures and its usual
-// time.
+// now: folded, with its runner's latest reading and its figures. Its usual
+// time is filled by send, so a run that is looked at and not sent, as on
+// each heartbeat, looks up no history.
 func (p *picture) ledgerRun(i int, now time.Time) Run {
 	r := Run{Run: p.runs[i]}
 	if r.RunID != "" {
 		r = p.withLive(r)
 	}
 	fillFigures(&r, now)
-	p.history.fill(&r)
 	return r
 }
 
@@ -733,9 +734,10 @@ func (p *picture) know(l ledger.Line) {
 	}
 }
 
-// send is the run event for r, whose identity is id, and remembers it as
-// what the viewer holds.
+// send is the run event for r, whose identity is id, with its usual time,
+// and remembers it as what the viewer holds.
 func (p *picture) send(id string, r Run, now time.Time) Event {
+	p.history.fill(&r)
 	p.held[id] = r
 	return Event{Type: EventRun, Time: Time{now}, Run: &r}
 }

@@ -32,8 +32,9 @@ type Health struct {
 	// Notes say what is worth knowing and is not a problem: each run the
 	// sink says is running that has run past its usual time (see
 	// Run.Overdue), newest first. They change no verdict. [] when there are
-	// none; absent from the event stream's health, whose runs carry
-	// overdue_at for a viewer to compare with its own clock.
+	// none; absent when they could not be checked (see notes), and from the
+	// event stream's health, whose runs carry overdue_at for a viewer to
+	// compare with its own clock.
 	Notes   []Note         `json:"notes,omitzero"`
 	Runners []RunnerHealth `json:"runners"` // every runner in client.json, by name
 	Sink    SinkHealth     `json:"sink"`
@@ -138,8 +139,14 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 // laptop's runs that hl shows in flight on an up runner, and that has run
 // past its usual time. Only when there is such a run does it read the
 // ledger: the weeks of the runs a watch shows, the last pictureSpan, and
-// once the weeks before them that their history reaches.
+// once the weeks before them that their history reaches. It is nil when
+// they could not be checked: the sink was asked and did not answer, so
+// which runs are running is not known, or those weeks of the ledger could
+// not be read whole. [] would say no run is past its usual time.
 func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []Note {
+	if hl.Sink.Asked && !hl.Sink.Answered {
+		return nil
+	}
 	notes := []Note{}
 	shown := map[string]bool{} // runner and run ID
 	for _, r := range hl.Runners {
@@ -159,6 +166,9 @@ func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []
 	q := h.newRunsQuery(RunsFilter{Since: now.Add(-pictureSpan)})
 	q.now = now
 	q.read(q.f.Since)
+	if l := q.list.Ledger; l.Error != "" || len(l.UnreadFiles) > 0 || l.SkippedLines > 0 {
+		return nil
+	}
 	var runs []Run
 	for _, r := range q.selectRuns() {
 		if a := up[r.RunID]; a != nil && r.RunID != "" && a.Runner == r.Runner {

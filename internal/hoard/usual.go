@@ -48,10 +48,9 @@ func usualOf(durations []time.Duration) (median, threshold time.Duration, ok boo
 	return median, max(fenceOf(sorted), median+OverdueFloor), true
 }
 
-// fenceOf is Tukey's upper fence over durations, in any order, of which
-// there is at least one.
-func fenceOf(durations []time.Duration) time.Duration {
-	sorted := slices.Sorted(slices.Values(durations))
+// fenceOf is Tukey's upper fence over sorted, which is not empty and in
+// ascending order.
+func fenceOf(sorted []time.Duration) time.Duration {
 	q1, q3 := quartile(sorted, 0.25), quartile(sorted, 0.75)
 	return q3 + time.Duration(math.Round(FenceIQRs*float64(q3-q1)))
 }

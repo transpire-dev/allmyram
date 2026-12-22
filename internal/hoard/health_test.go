@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -622,7 +624,8 @@ func TestHealthNotesARunPastItsUsualTime(t *testing.T) {
 }
 
 func TestHealthNotesNothingWithoutTheSink(t *testing.T) {
-	// The sink did not answer, so no run is known to be running.
+	// The sink did not answer, so which runs are running is not known:
+	// notes are left out, not [], which would say none is past its time.
 	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: func(context.Context, sinkquery.Request) ([]byte, error) {
 		return nil, errors.New("connection refused")
 	}}
@@ -632,8 +635,77 @@ func TestHealthNotesNothingWithoutTheSink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustJSON(t, hl); !strings.Contains(got, `"notes":[]`) {
-		t.Errorf("health %s; want notes []", got)
+	if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) {
+		t.Errorf("health %s; want no notes", got)
+	}
+}
+
+// overdueHealth is Health with alpha up and running rid(100), 36m into a
+// run whose usual time is 2m, and rid(102), 3h in, over a ledger that
+// change, when not nil, then spoils.
+func overdueHealth(t *testing.T, change func(h *Hoard)) Health {
+	t.Helper()
+	runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}}
+	active := []sinkquery.ActiveRun{activeRow("alpha", rid(100), 10, 1), activeRow("alpha", rid(102), 10, 1)}
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, fiveAt2mLines()...)
+	appendLines(t, h, currentRun(102, testNow.Add(-3*time.Hour))...)
+	appendLines(t, h, currentRun(100, testNow.Add(-36*time.Minute))...)
+	if change != nil {
+		change(h)
+	}
+	hl, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hl
+}
+
+func TestHealthNotesNewestFirst(t *testing.T) {
+	hl := overdueHealth(t, nil)
+	want := `[{"run_id":"r-0000000000000064","runner":"alpha","text":"r-0000000000000064 on alpha has run 36m; it usually takes 2m"},` +
+		`{"run_id":"r-0000000000000066","runner":"alpha","text":"r-0000000000000066 on alpha has run 3h00m; it usually takes 2m"}]`
+	if got := mustJSON(t, hl.Notes); got != want {
+		t.Errorf("notes %s; want %s", got, want)
+	}
+}
+
+func TestHealthNotesAbsentWhenTheLedgerCannotBeRead(t *testing.T) {
+	skipAsRoot(t)
+	for name, spoil := range map[string]func(h *Hoard){
+		// The week of the runs cannot be read.
+		"unread file": func(h *Hoard) {
+			if err := os.Chmod(h.dir.File(filepath.Join("ledger", "2026-W51.jsonl")), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// A line of it is not a ledger line: it may have been a run's.
+		"skipped line": func(h *Hoard) {
+			f, err := os.OpenFile(h.dir.File(filepath.Join("ledger", "2026-W51.jsonl")), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString("not json\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// The ledger's directory cannot be listed.
+		"unlistable": func(h *Hoard) {
+			dir := h.dir.File("ledger")
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(dir, 0o700) })
+		},
+	} {
+		hl := overdueHealth(t, spoil)
+		if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) || hl.Verdict != VerdictOK {
+			t.Errorf("%s: health %s; want no notes, and verdict ok", name, got)
+		}
 	}
 }
 

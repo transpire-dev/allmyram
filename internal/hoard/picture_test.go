@@ -1081,3 +1081,23 @@ func TestPictureKeepsTheHistoryOfALongLiveRun(t *testing.T) {
 		t.Errorf("%d history runs kept; want 5", got)
 	}
 }
+
+func TestPictureUnchangedHeartbeatFindsNoHistory(t *testing.T) {
+	// fill builds history's sorted runs of a command when it first needs
+	// them. Cleared after the snapshot, they stay unbuilt through a
+	// heartbeat that changes no run's state, so it sent nothing and looked
+	// up no history; the heartbeat that ends the run sends it, and does.
+	started := testNow.Add(-36 * time.Minute)
+	p := newTestPicture(append(fiveAt2mLines(), currentRun(100, started)...)...)
+	followLine(t, p, aSnapshot(hbRun(rid(100))), testNow)
+	clear(p.history.sorted)
+	events := followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(30*time.Second), hbRun(rid(100)))), testNow)
+	checkEvents(t, events, "runner alpha up")
+	if len(p.history.sorted) != 0 {
+		t.Errorf("an unchanged heartbeat looked up history: %v", p.history.sorted)
+	}
+	events = followLine(t, p, heartbeatLine(beat("alpha", sinkNow.Add(time.Minute))), testNow)
+	if got := usualText(runEvent(t, events, "h100")); got != usualAt2m(started) || len(p.history.sorted) != 1 {
+		t.Errorf("settled: %s, %d sorted; want %s and the history looked up", got, len(p.history.sorted), usualAt2m(started))
+	}
+}
