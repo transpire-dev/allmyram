@@ -12,8 +12,10 @@
 //
 // The scenario is a JSON object:
 //
-//	routes            "METHOD /path" -> {"status": N, "body": JSON}; the query is
-//	                  not part of the match. Anything else is 404. A route for
+//	routes            "METHOD /path" -> {"status": N, "body": JSON}, for any
+//	                  query; "METHOD /path?QUERY" answers that query alone,
+//	                  as written in the request, in place of the path's
+//	                  route. Anything else is 404. A route for
 //	                  "GET /v1/events" answers instead of the WebSocket.
 //	events            event lines sent to each viewer as it connects
 //	ping_interval_ms  how often to ping each viewer; 0 for never
@@ -116,6 +118,18 @@ type scenario struct {
 	ReleaseFile     string           `json:"release_file"`
 	Now             string           `json:"now"`
 	Version         string           `json:"version"`
+}
+
+// route is the answer to a request: the route of its exact query, else
+// the route of its path.
+func (sc *scenario) route(method, path, rawQuery string) (route, bool) {
+	if rawQuery != "" {
+		if rt, ok := sc.Routes[method+" "+path+"?"+rawQuery]; ok {
+			return rt, true
+		}
+	}
+	rt, ok := sc.Routes[method+" "+path]
+	return rt, ok
 }
 
 // scenarioTime is a time as the API writes it, or an output frame's time in
@@ -284,7 +298,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// request in the log may change the route without changing this answer.
 	s.mu.Lock()
 	s.requests = append(s.requests, logged{r.Method, r.URL.Path, r.URL.RawQuery, tokenOK, status})
-	rt, routed := s.sc.Routes[r.Method+" "+r.URL.Path]
+	rt, routed := s.sc.route(r.Method, r.URL.Path, r.URL.RawQuery)
 	s.mu.Unlock()
 	if status != 0 {
 		writeError(w, status, http.StatusText(status))

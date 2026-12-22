@@ -65,3 +65,26 @@ func TestReadyVersion(t *testing.T) {
 		t.Errorf("version = %q, want the scenario's", got)
 	}
 }
+
+// A route whose key has a query answers that query alone; any other query,
+// or none, gets the route of the path.
+func TestRouteByQuery(t *testing.T) {
+	sc := scenario{Routes: map[string]route{
+		"GET /v1/runs":          {Status: 200, Body: json.RawMessage(`"day"`)},
+		"GET /v1/runs?since=7d": {Status: 200, Body: json.RawMessage(`"week"`)},
+	}}
+	for _, c := range []struct{ query, want string }{
+		{"", `"day"`},
+		{"since=24h", `"day"`},
+		{"since=7d", `"week"`},
+		{"since=7d&sink=0", `"day"`},
+	} {
+		rt, ok := sc.route("GET", "/v1/runs", c.query)
+		if !ok || string(rt.Body) != c.want {
+			t.Errorf("GET /v1/runs?%s = %s, %v; want %s", c.query, rt.Body, ok, c.want)
+		}
+	}
+	if _, ok := sc.route("GET", "/v1/hoard", "since=7d"); ok {
+		t.Error("GET /v1/hoard has a route; want none")
+	}
+}
