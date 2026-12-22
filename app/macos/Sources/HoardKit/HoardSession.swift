@@ -146,6 +146,15 @@ public final class HoardSession {
         store.serveLost(reason)
     }
 
+    /// What was said of the sink was of another range: the range now
+    /// chosen starts with nothing awaited, failed or timed.
+    private func forgetSinkStateOfAnotherRange() {
+        if store.runsSince != sinkRange {
+            forgetSinkState()
+            sinkRange = store.runsSince
+        }
+    }
+
     /// No sink awaited, failed or timed: as for a new serve or range.
     private func forgetSinkState() {
         runsSinkAwaitedSince = nil
@@ -208,12 +217,7 @@ public final class HoardSession {
         if let awaited = sinkList, awaited.since != store.runsSince {
             awaited.task.cancel()
         }
-        // What was said of the sink was of another range: the new range's
-        // list starts with nothing awaited, failed or timed.
-        if store.runsSince != sinkRange {
-            forgetSinkState()
-            sinkRange = store.runsSince
-        }
+        forgetSinkStateOfAnotherRange()
         // Callers that come while a read waits for its turn share it.
         if let q = queuedRead {
             await q.value
@@ -248,6 +252,8 @@ public final class HoardSession {
     /// sink's figures, which may take serve's whole sink budget.
     private func readRunsOnce() async {
         guard let c = client else { return }
+        // A read queued before the range changed reads the range now chosen.
+        forgetSinkStateOfAnotherRange()
         readingRuns = true
         defer {
             readingRuns = false

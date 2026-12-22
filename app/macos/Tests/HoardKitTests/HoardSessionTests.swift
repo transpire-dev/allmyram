@@ -404,7 +404,8 @@ import Testing
 
     @Test func aNewServeStartsWithNothingAwaited() async throws {
         let sc = scenario()
-        let (session, control) = try await readSession(sc)
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
         defer { Task { await session.stop() } }
         let hold = sc.holdFile("never")
         defer { try? Data().write(to: hold) }
@@ -412,9 +413,12 @@ import Testing
         let read = Task { await session.refreshRuns() }
         try await waitUntil("the sink is awaited") { session.runsSinkAwaitedSince != nil }
         let old = try #require(session.client).ready
+        now = Date(timeIntervalSince1970: 50)
         session.start()
         try await waitUntil("the new serve is ready") { session.client != nil && session.client?.ready != old }
-        #expect(session.runsSinkAwaitedSince == nil)
+        // The new serve may already be asking its own sink, from 50; the
+        // old serve's wait, from 0, is gone.
+        #expect(session.runsSinkAwaitedSince.map { $0 == now } ?? true)
         await read.value
     }
 
