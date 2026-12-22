@@ -4,8 +4,10 @@
 package fdtest
 
 import (
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/fsnotify/fsnotify"
@@ -47,5 +49,34 @@ func TestBaselineWaitsForAClosedWatcher(t *testing.T) {
 	w.Close()
 	if got := Baseline(t, 0); got != before {
 		t.Errorf("%d open once the watcher has closed, want %d", got, before)
+	}
+}
+
+// Only a listening socket counts: a connection accepted on the port keeps
+// the port as its local one, but it is not listening.
+func TestListeningFindsOnlyAListener(t *testing.T) {
+	for _, ip := range []net.IP{net.IPv6unspecified, net.IPv4(127, 0, 0, 1)} {
+		ln, err := net.ListenTCP("tcp", &net.TCPAddr{IP: ip})
+		if err != nil {
+			t.Fatal(err)
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		if !Listening(t, port) {
+			t.Errorf("%v: no listener found on port %d while it listens", ip, port)
+		}
+		c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.Close()
+		if Listening(t, port) {
+			t.Errorf("%v: a listener found on port %d after Close, with only an accepted connection on it", ip, port)
+		}
+		accepted.Close()
+		c.Close()
 	}
 }

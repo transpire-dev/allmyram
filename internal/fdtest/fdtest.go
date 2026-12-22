@@ -1,9 +1,10 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
-// Package fdtest counts a test process's open file descriptors, for tests
-// that prove a watch leaves none behind, and waits for fsnotify watchers
-// closed earlier to finish closing theirs first. Only tests import it.
+// Package fdtest looks at a test process's open file descriptors: it counts
+// them, for tests that prove a watch leaves none behind, waits for fsnotify
+// watchers closed earlier to finish closing theirs first, and says whether
+// a TCP port has a listener of the process's own. Only tests import it.
 package fdtest
 
 import (
@@ -48,6 +49,41 @@ func open(t *testing.T) []int {
 func Open(t *testing.T) int {
 	t.Helper()
 	return len(open(t))
+}
+
+// Listening says whether the process has a TCP socket listening on port,
+// on any address. It asks the process's own descriptors, so another
+// process's listener on the port does not count, and neither does what
+// the kernel does with a connection to the port.
+func Listening(t *testing.T, port int) bool {
+	t.Helper()
+	for _, fd := range open(t) {
+		var p int
+		switch sa := sockname(fd).(type) {
+		case *unix.SockaddrInet4:
+			p = sa.Port
+		case *unix.SockaddrInet6:
+			p = sa.Port
+		default:
+			continue
+		}
+		if p != port {
+			continue
+		}
+		if isListener(fd) {
+			return true
+		}
+	}
+	return false
+}
+
+// sockname is fd's local address, or nil if fd is not a socket.
+func sockname(fd int) unix.Sockaddr {
+	sa, err := unix.Getsockname(fd)
+	if err != nil {
+		return nil
+	}
+	return sa
 }
 
 // Reach waits up to two seconds for Open to give want, and returns the last
