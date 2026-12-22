@@ -13,8 +13,8 @@ public struct FilterChoice: Sendable, Hashable, Identifiable {
 }
 
 /// Where the app keeps a setting between launches: `UserDefaults` in the
-/// app, `MemoryDefaults` in tests and previews, so they leave nothing in
-/// the home.
+/// app, `MemoryDefaults` in tests, so they leave nothing in the home.
+/// Previews give none, and remember nothing.
 public protocol SettingsDefaults: AnyObject {
     func string(forKey defaultName: String) -> String?
     func set(_ value: Any?, forKey defaultName: String)
@@ -228,11 +228,10 @@ public final class RunsModel {
         // Before a list was read, the stream's runs alone say nothing of
         // the runs a filter would match.
         if store.ledger == nil { return "Run list not read yet" }
-        if store.runs.isEmpty {
-            // Until a list of the range chosen comes, the last list says
-            // nothing of it.
-            return listedRange == since ? since.noRuns : "Run list not read yet"
-        }
+        // Until a list of the range chosen comes, the last list says
+        // nothing of it, filtered or not.
+        if listedRange != since { return "Run list not read yet" }
+        if store.runs.isEmpty { return since.noRuns }
         return "No run matches these filters."
     }
 
@@ -247,7 +246,7 @@ public final class RunsModel {
             // The list on show is still the last one taken, of the range
             // before; while the new one is on its way, nothing need be said.
             if let shown = listedRange, shown != since {
-                w.append("The runs shown are of \(shown.phrase), not \(since.phrase).")
+                w.append("The last list read is of \(shown.phrase), not \(since.phrase).")
             }
         }
         if let l = store.ledger {

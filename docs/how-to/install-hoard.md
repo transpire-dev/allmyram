@@ -54,7 +54,8 @@ with a Set Up button in place of the runs. Adding runners is done with the
     laptop's ledger holds. Hoard remembers the choice. The others choose
     which repo, runner and state to show. A run this laptop sends while
     Hoard watches appears whatever the range; a run sent from elsewhere
-    shows only while it runs.
+    shows only while it runs, unless an `allmyram attach` on this laptop
+    saw it end.
 
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you

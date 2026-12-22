@@ -340,6 +340,22 @@ import Testing
         #expect(store.runs.map(\.id) == ["k-recent"])
     }
 
+    @Test func aWholeListCutsRunsAPartialListOfAnotherRangeAdded() throws {
+        let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
+        let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")
+        store.runsSince = "24h"
+        _ = try applyList(Fixture.list(recent))
+        // All, with a week that could not be read, adds an older run.
+        store.runsSince = "all"
+        _ = try applyList(Fixture.list(recent, older).replacingOccurrences(
+            of: #""unread_files":[]"#, with: #""unread_files":["2026-W40.jsonl"]"#))
+        #expect(Set(store.runs.map(\.id)) == ["k-recent", "k-older"])
+        // Back to the day, read whole: the older run goes.
+        store.runsSince = "24h"
+        _ = try applyList(Fixture.list(recent))
+        #expect(store.runs.map(\.id) == ["k-recent"])
+    }
+
     @Test func theFirstListDropsNothingTheStreamBrought() throws {
         store.runsSince = "24h"
         try apply(Fixture.runEvent(Fixture.ownRun(key: "k-streamed", runId: "r-streamed", state: "ended", reason: "Completed")))

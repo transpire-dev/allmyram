@@ -292,7 +292,7 @@ import Testing
         link.runsError = "serve did not answer"
         #expect(m.warnings(runsError: link.runsError) == [
             "The run list could not be read: serve did not answer",
-            "The runs shown are of the last 7 days, not the last 24 hours.",
+            "The last list read is of the last 7 days, not the last 24 hours.",
         ])
         #expect(m.countText == "2 runs")
         // While the new list is on its way, nothing is said of it.
@@ -300,7 +300,17 @@ import Testing
         m.since = .all
         store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runPassed])))
         m.since = .month
-        #expect(m.warnings(runsError: "x").last == "The runs shown are of all runs, not the last 30 days.")
+        #expect(m.warnings(runsError: "x").last == "The last list read is of all runs, not the last 30 days.")
+    }
+
+    @Test func aFilterThatMatchesNothingSaysNothingOfARangeNotYetRead() {
+        let store = HoardStore()
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runPassed])))
+        let m = RunsModel(store: store, actions: { nil })
+        m.outcome = .failed
+        #expect(m.emptyText == "No run matches these filters.")
+        m.since = .all
+        #expect(m.emptyText == "Run list not read yet")
     }
 
     @Test func anEmptyListNamesItsRange() {

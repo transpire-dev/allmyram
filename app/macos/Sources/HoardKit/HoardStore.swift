@@ -57,6 +57,10 @@ public final class HoardStore {
     @ObservationIgnored private var askedSince: String?
     /// The range the runs held were last cut to.
     @ObservationIgnored private var prunedSince: String?
+    /// False once a list of another range, not read whole, may have added
+    /// runs outside `prunedSince`: the next whole list cuts them, even one
+    /// of that range.
+    @ObservationIgnored private var heldOnlyPrunedRange = true
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
@@ -217,11 +221,16 @@ public final class HoardStore {
         let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
         if ledger == nil {
             prunedSince = since
-        } else if since != prunedSince, wholeLedger {
-            for (id, r) in runsByID where !ids.contains(id) && r.state != .running && r.state != .unknown {
-                runsByID[id] = nil
+        } else if since != prunedSince || !heldOnlyPrunedRange {
+            if wholeLedger {
+                for (id, r) in runsByID where !ids.contains(id) && r.state != .running && r.state != .unknown {
+                    runsByID[id] = nil
+                }
+                prunedSince = since
+                heldOnlyPrunedRange = true
+            } else {
+                heldOnlyPrunedRange = false
             }
-            prunedSince = since
         }
         listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat
