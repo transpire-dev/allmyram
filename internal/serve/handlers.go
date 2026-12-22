@@ -44,12 +44,12 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	if v, ok := q["since"]; ok {
 		since = v
 	}
-	window, err := hoard.ParseSince(since)
+	from, err := hoard.ParseSince(since, time.Now())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "since: "+err.Error())
 		return
 	}
-	f := hoard.RunsFilter{Since: time.Now().Add(-window), Runner: q["runner"]}
+	f := hoard.RunsFilter{Since: from, Runner: q["runner"]}
 	if v := q["state"]; v != "" {
 		if f.State, ok = hoard.ParseState(v); !ok {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("state: %q is not no_reply, started, running, unknown or ended", v))

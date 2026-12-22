@@ -106,7 +106,7 @@ problem with its level and a sentence: see [Verdict](hoard-json.md#verdict).
 
 | Parameter | Default | As `runs` |
 |---|---|---|
-| `since` | `24h` | `--since`: a Go duration such as `90m`, or whole days such as `7d` |
+| `since` | `24h` | `--since`: a Go duration such as `90m`, whole days such as `7d`, or `all` |
 | `repo` | | `--repo`: a path on this machine, to any clone or worktree of the repo |
 | `runner` | | `--runner` |
 | `state` | | `--state`: `no_reply`, `started`, `running`, `unknown` or `ended` |

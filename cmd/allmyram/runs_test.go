@@ -166,6 +166,7 @@ func TestRunsFilters(t *testing.T) {
 	threeRuns(t, config)
 	appendLines(t, config, submitted(26*time.Hour, "k-old", "alpha", "rk1", "old"))
 	appendLines(t, config, submitted(50*time.Hour, "k-older", "alpha", "rk1", "older"))
+	appendLines(t, config, submitted(60*24*time.Hour, "k-oldest", "alpha", "rk1", "oldest"))
 	startedOnly := startedLine(10*time.Minute, "k-live", "run-live", "alpha")
 	appendLines(t, config, startedOnly)
 
@@ -200,6 +201,9 @@ func TestRunsFilters(t *testing.T) {
 	}
 	if got := count("--since", "2d"); got != 5 {
 		t.Errorf("--since 2d lists %d runs, want 5", got)
+	}
+	if got := count("--since", "all"); got != 7 { // k-oldest too, from a week months back
+		t.Errorf("--since all lists %d runs, want 7", got)
 	}
 }
 
@@ -437,8 +441,12 @@ func TestRunsRepoName(t *testing.T) {
 
 func TestRunsEmpty(t *testing.T) {
 	code, out, errs := runsCmd(t, ledgerConfig(t))
-	if code != 0 || out != "" || !strings.Contains(errs, "no runs in the last 24h") {
+	if code != 0 || out != "" || errs != "no runs in the last 24h\n" {
 		t.Errorf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+	code, out, errs = runsCmd(t, ledgerConfig(t), "--since", "all")
+	if code != 0 || out != "" || errs != "no runs\n" {
+		t.Errorf("--since all: code %d, stdout %q, stderr %q; want no runs", code, out, errs)
 	}
 }
 

@@ -443,14 +443,14 @@ A run another laptop submitted appears while the sink lists it as running
 or unknown,
 with `sent from elsewhere` for its command, and once an `attach` from this
 one sees it end, as an ended row with no repo or command. When nothing
-matches it prints `no runs in the last 24h` (naming the `--since` value) to
-stderr and exits 0; with `--json` it prints the empty list,
+matches it prints `no runs in the last 24h` (naming the `--since` value),
+or `no runs` with `--since all`, to stderr and exits 0; with `--json` it prints the empty list,
 `"runs":[]`, without that line (the lines about the sink and the ledger
 still go to stderr).
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, or whole days such as `7d`. A run counts from the earliest of its submit, start and end times |
+| `--since` | `24h` | list runs from this long ago: a Go duration such as `90m` or `36h`, whole days such as `7d`, or `all` for every run the ledger holds. A run counts from the earliest of its submit, start and end times |
 | `--repo PATH` | | list only runs of the repo at PATH. Every clone and worktree of a repo matches, since the match is on the repo's key, the first root commit reachable from its `HEAD`; a shallow clone that lacks that commit has another key. A run this laptop did not submit has no repo and never matches |
 | `--runner NAME` | | list only runs on this runner |
 | `--state` | | list only runs in this state, spelled as in JSON: `no_reply`, `started`, `running`, `unknown` or `ended`; `no-reply` is accepted too |

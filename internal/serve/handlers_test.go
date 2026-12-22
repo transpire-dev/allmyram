@@ -58,6 +58,7 @@ func TestRunsParameters(t *testing.T) {
 		{"?state=running&sink=1", 24 * time.Hour, hoard.RunsFilter{State: hoard.StateRunning}},
 		{"?state=&runner=", 24 * time.Hour, hoard.RunsFilter{}},
 		{"?repo=" + url.QueryEscape(repo), 24 * time.Hour, hoard.RunsFilter{RepoKey: repoKey}},
+		{"?since=all", 0, hoard.RunsFilter{}},
 	} {
 		before := time.Now()
 		status, _, body := sv.do(http.MethodGet, "/v1/runs"+c.query, nil)
@@ -68,7 +69,11 @@ func TestRunsParameters(t *testing.T) {
 		}
 		calls := f.called()
 		got := calls[len(calls)-1].filter
-		if got.Since.Before(before.Add(-c.since)) || got.Since.After(after.Add(-c.since)) {
+		if c.query == "?since=all" {
+			if !got.Since.IsZero() {
+				t.Errorf("GET /v1/runs%s: since %v; want the zero time, every week", c.query, got.Since)
+			}
+		} else if got.Since.Before(before.Add(-c.since)) || got.Since.After(after.Add(-c.since)) {
 			t.Errorf("GET /v1/runs%s: since %v; want %v before now", c.query, got.Since, c.since)
 		}
 		got.Since = time.Time{}
@@ -83,7 +88,7 @@ func TestRunsParameters(t *testing.T) {
 	n := len(f.called())
 	for _, query := range []string{
 		"?since=soon", "?since=", "?since=-1h", "?state=done", "?sink=2", "?sink=", "?sink=true",
-		"?repo=", "?repo=" + url.QueryEscape(t.TempDir()), "?limit=5", "?Since=1h", "?since=1h&since=2h", "?since=%zz",
+		"?repo=", "?repo=" + url.QueryEscape(t.TempDir()), "?limit=5", "?Since=1h", "?since=1h&since=2h", "?since=%zz", "?since=All",
 	} {
 		status, header, body := sv.do(http.MethodGet, "/v1/runs"+query, nil)
 		if status != http.StatusBadRequest || header.Get("Content-Type") != "application/json" {

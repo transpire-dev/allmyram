@@ -32,7 +32,7 @@ const maxCommandColumn = 40
 func runRuns(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("runs", fmt.Sprintf("to list the runs this laptop submitted, newest first, from the ledger in the config directory, with each run's duration and peak memory from the sink, whether it is still running, and the runs sent from another machine that are running now. It asks the sink for at most %s and never prompts; when the sink cannot answer, it lists the ledger alone and says why.", hoard.SinkBudget), stderr)
 	configPath := configFlag(fs)
-	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, or whole days such as 7d")
+	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, whole days such as 7d, or all")
 	repo := fs.String("repo", "", "list only runs of the repo at this path, from any clone or worktree of it")
 	runnerName := fs.String("runner", "", "list only runs on this runner")
 	state := fs.String("state", "", "list only runs in this state: no_reply (or no-reply), started, running, unknown or ended")
@@ -41,7 +41,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	window, err := hoard.ParseSince(*since)
+	from, err := hoard.ParseSince(*since, time.Now())
 	if err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: --since: %v\n", err)
 		return 2
@@ -74,11 +74,15 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	list := h.Runs(context.Background(), hoard.RunsFilter{
-		Since: time.Now().Add(-window), RepoKey: wantRepoKey, Runner: *runnerName, State: wantState, NoSink: *noSink,
+		Since: from, RepoKey: wantRepoKey, Runner: *runnerName, State: wantState, NoSink: *noSink,
 	})
 	code := printRuns(stdout, stderr, list, *asJSON)
 	if code == 0 && !*asJSON && len(list.Runs) == 0 {
-		fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
+		if *since == hoard.SinceAll {
+			fmt.Fprintln(stderr, "no runs")
+		} else {
+			fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
+		}
 	}
 	return code
 }

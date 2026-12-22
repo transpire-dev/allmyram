@@ -33,19 +33,27 @@ func ParseState(s string) (string, bool) {
 	return state, ok
 }
 
-// ParseSince reads how far back to list runs: a Go duration, or a whole
-// number of days such as 7d.
-func ParseSince(s string) (time.Duration, error) {
+// SinceAll is the since that lists every run the ledger holds.
+const SinceAll = "all"
+
+// ParseSince reads how far back from now to list runs, as RunsFilter.Since:
+// a Go duration, a whole number of days such as 7d, or SinceAll for the
+// zero time, which reads every week of the ledger.
+func ParseSince(s string, now time.Time) (time.Time, error) {
+	refused := fmt.Errorf("%q is not a duration, a number of days or %s", s, SinceAll)
+	if s == SinceAll {
+		return time.Time{}, nil
+	}
 	if days, ok := strings.CutSuffix(s, "d"); ok {
 		n, err := strconv.Atoi(days)
 		if err != nil || n < 0 || n > math.MaxInt64/int(24*time.Hour) {
-			return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
+			return time.Time{}, refused
 		}
-		return time.Duration(n) * 24 * time.Hour, nil
+		return now.Add(-time.Duration(n) * 24 * time.Hour), nil
 	}
 	d, err := time.ParseDuration(s)
 	if err != nil || d < 0 {
-		return 0, fmt.Errorf("%q is neither a duration nor a number of days", s)
+		return time.Time{}, refused
 	}
-	return d, nil
+	return now.Add(-d), nil
 }
