@@ -97,6 +97,26 @@ type holder struct {
 	// stopped is set when the holder starts to stop; from then on no Client
 	// is made, so the lock is never released with one alive.
 	stopped atomic.Bool
+
+	// Optional per-holder overrides for localEndDrain and writeStall (zero
+	// uses the package defaults). Tests set these per holder so relay tests
+	// can run in parallel without mutating package globals.
+	localEndDrain time.Duration
+	writeStall    time.Duration
+}
+
+func (h *holder) drainTimeout() time.Duration {
+	if h != nil && h.localEndDrain > 0 {
+		return h.localEndDrain
+	}
+	return localEndDrain
+}
+
+func (h *holder) stallTimeout() time.Duration {
+	if h != nil && h.writeStall > 0 {
+		return h.writeStall
+	}
+	return writeStall
 }
 
 type memberListener struct {
@@ -329,38 +349,38 @@ func (h *holder) handle(local net.Conn, m Member) {
 			return
 		}
 	}
-	d.carry(c, local, up)
+	d.carry(c, local, up, h.drainTimeout(), h.stallTimeout())
 }
 
 // carry relays one stream dialled through c, then ends it.
-func (d *dest) carry(c *session, local, up net.Conn) {
+func (d *dest) carry(c *session, local, up net.Conn, drain, stall time.Duration) {
 	defer d.release(c)
-	relay(local, up, func() { d.heard(c) })
+	relay(local, up, drain, stall, func() { d.heard(c) })
 }
 
 // relay copies bytes both ways between local and up until both directions
 // have ended, then closes both. heard is called when bytes from up reach
 // local. Once the local side has stopped sending, a read from up that waits
-// longer than localEndDrain for a byte fails, which ends the relay; a server
+// longer than drain for a byte fails, which ends the relay; a server
 // still sending to a client that only half-closed keeps its stream. When up
 // ends first the relay waits for the local side however long it takes: the
 // SSH client closes its end promptly once the server has.
 //
-// A write to up that takes longer than writeStall fails, and then the relay
+// A write to up that takes longer than stall fails, and then the relay
 // ends both ways.
 //
 // Both bounds are deadlines, not Close, so that ProxyConns still closes up
 // the way it closes any other (it looks for tailcat's own conn type, so up is
 // not wrapped). The lock keeps an earlier read deadline from landing after a
 // later one, and keeps a cut stream cut.
-func relay(local, up net.Conn, heard func()) {
+func relay(local, up net.Conn, drain, stall time.Duration, heard func()) {
 	var mu sync.Mutex
 	cut := false
 	extend := func() {
 		mu.Lock()
 		defer mu.Unlock()
 		if !cut {
-			up.SetReadDeadline(time.Now().Add(localEndDrain))
+			up.SetReadDeadline(time.Now().Add(drain))
 		}
 	}
 	stalled := func() {
@@ -372,7 +392,7 @@ func relay(local, up net.Conn, heard func()) {
 		// stopped reading.
 		local.SetWriteDeadline(time.Now())
 	}
-	tailcat.ProxyConns(&localConn{Conn: local, up: up, heard: heard, readEnded: extend, stalled: stalled}, up)
+	tailcat.ProxyConns(&localConn{Conn: local, up: up, writeStall: stall, heard: heard, readEnded: extend, stalled: stalled}, up)
 }
 
 func (h *holder) dest(addr string) *dest {
@@ -614,11 +634,12 @@ func (h *holder) closeClients() {
 // for every write to it after that.
 type localConn struct {
 	net.Conn
-	up        net.Conn
-	heard     func()
-	readEnded func()
-	stalled   func()
-	ended     atomic.Bool
+	up         net.Conn
+	writeStall time.Duration
+	heard      func()
+	readEnded  func()
+	stalled    func()
+	ended      atomic.Bool
 }
 
 // WriteTo copies the client's bytes to w, the server, and is what
@@ -630,7 +651,7 @@ func (c *localConn) WriteTo(w io.Writer) (int64, error) {
 	for {
 		n, rerr := c.Conn.Read(buf)
 		if n > 0 {
-			c.up.SetWriteDeadline(time.Now().Add(writeStall))
+			c.up.SetWriteDeadline(time.Now().Add(c.writeStall))
 			m, werr := w.Write(buf[:n])
 			total += int64(m)
 			if werr != nil {

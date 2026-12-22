@@ -24,8 +24,9 @@ const Settle = 100 * time.Millisecond
 // notification, reads at most once per Settle, adds its one watch once, and
 // retries a file it cannot read only when the directory changes again.
 type Watcher struct {
-	fs   *fsnotify.Watcher
-	tail *Tail
+	fs     *fsnotify.Watcher
+	tail   *Tail
+	settle time.Duration
 
 	// For the tests: watches added, loop iterations, and calls to ReadNew.
 	adds, wakeups, passes atomic.Int64
@@ -42,7 +43,7 @@ func (l *Ledger) StartWatch() (*Watcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &Watcher{fs: fw}
+	w := &Watcher{fs: fw, settle: Settle}
 	w.adds.Add(1)
 	if err := fw.Add(l.dir); err != nil {
 		fw.Close()
@@ -65,9 +66,13 @@ func (w *Watcher) Run(ctx context.Context, got func(NewLines)) {
 	var settled <-chan time.Time
 	var timer *time.Timer
 	errs := w.fs.Errors // nil while an error's read is pending
+	settle := w.settle
+	if settle <= 0 {
+		settle = Settle
+	}
 	arm := func() {
 		if settled == nil {
-			timer = time.NewTimer(Settle)
+			timer = time.NewTimer(settle)
 			settled = timer.C
 		}
 	}
