@@ -203,6 +203,17 @@ struct Previews {
         scenes.append(Scene(name: "runs-filtered", size: windowSize,
                             view: AnyView(HoardWindow(model: filtered, clock: clock))))
 
+        // Runs over the last 7 days, as chosen in the Since filter.
+        let week = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        week.runs.since = .week
+        scenes.append(Scene(name: "runs-since-week", size: windowSize,
+                            view: AnyView(HoardWindow(model: week, clock: clock))))
+        // No run in the range chosen: the empty list names it.
+        let noneInRange = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: []))
+        noneInRange.runs.since = .month
+        scenes.append(Scene(name: "runs-none-in-range", size: windowSize,
+                            view: AnyView(HoardWindow(model: noneInRange, clock: clock))))
+
         // Runs, before the first list was read.
         let unread = HoardStore()
         unread.apply(Fixtures.event("snapshot", #""health":\#(Fixtures.healthAllWell)"#))

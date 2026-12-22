@@ -28,7 +28,9 @@ final class HoardE2ETests: XCTestCase {
     /// guest's real home, as the tests before the owner key did.
     private func launchAndOpenWindow(environment: [String: String] = [:]) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
-        app.launchArguments = ["-allmyramPath", allmyramPath]
+        // The Runs tab's range as at first launch, whatever an earlier
+        // test chose.
+        app.launchArguments = ["-allmyramPath", allmyramPath, "-runsSince", "24h"]
         app.launchEnvironment = environment
         app.launch()
 
@@ -146,8 +148,8 @@ final class HoardE2ETests: XCTestCase {
             : window.tables.firstMatch
         XCTAssertTrue(table.waitForExistence(timeout: 10), "Runs table did not appear")
 
-        // Filter Repository to "example" so only 2 rows show (a non-full table).
-        let repoPicker = window.popUpButtons.firstMatch
+        // Filter Repo to "example" so only 2 rows show (a non-full table).
+        let repoPicker = window.popUpButtons["runsRepo"]
         XCTAssertTrue(repoPicker.waitForExistence(timeout: 5), "Repository filter not found")
         repoPicker.click()
         let exampleItem = repoPicker.menuItems["example"]
@@ -182,6 +184,25 @@ final class HoardE2ETests: XCTestCase {
         let splitterAfterToggle = window.splitGroups.firstMatch.frame
         XCTAssertLessThanOrEqual(splitterAfterToggle.height, winFrame.height + 2,
                                  "Splitter exceeded window height after toggling inspector: \(splitterAfterToggle) vs \(winFrame)")
+    }
+
+    func testALongerRangeListsTheOlderRun() {
+        let (app, window) = launchAndOpenWindow()
+        defer { app.terminate() }
+        XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
+
+        // fakeserve answers since=7d with one run more, from days before.
+        let since = window.popUpButtons["runsSince"]
+        XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
+        since.click()
+        since.menuItems["Last 7 days"].click()
+        XCTAssertTrue(window.staticTexts["83 runs"].waitForExistence(timeout: 10),
+                      "The week's list did not come: \(said(window))")
+
+        since.click()
+        since.menuItems["Last 24 hours"].click()
+        XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10),
+                      "The older run stayed in the day's list: \(said(window))")
     }
 
     // MARK: the owner key, in a scratch root

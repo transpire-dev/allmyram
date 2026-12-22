@@ -14,6 +14,10 @@ public final class FixedLink: ServeLink {
     public var serve: ServeUpdate?
     public var client: APIClient? { nil }
     public var runsError: String?
+    /// How many times the run list was asked to be read again.
+    public private(set) var refreshes = 0
+
+    public func refreshRuns() async { refreshes += 1 }
 
     public init(serve: ServeUpdate?, runsError: String? = nil) {
         self.serve = serve

@@ -12,6 +12,8 @@ public protocol ServeLink: AnyObject {
     var serve: ServeUpdate? { get }
     var client: APIClient? { get }
     var runsError: String? { get }
+    /// Reads the run list again, over the store's range.
+    func refreshRuns() async
 }
 
 extension HoardSession: ServeLink {}
@@ -52,10 +54,11 @@ public final class AppModel {
     /// `serve`, as for previews and tests. With no `commandLineTool` or
     /// `agentSkill` that section is not shown; with no `ownerKey` the owner
     /// key can't be read or made; with no `dayKeyRenewal` nothing offers to
-    /// renew the day key.
+    /// renew the day key. The Runs tab's range is remembered in
+    /// `runsDefaults`; with none it is not remembered.
     public init(store: HoardStore, settings: SettingsModel, commandLineTool: CommandLineToolModel? = nil,
                 agentSkill: AgentSkillModel? = nil, ownerKey: OwnerKeyModel? = nil,
-                dayKeyRenewal: DayKeyRenewal? = nil,
+                dayKeyRenewal: DayKeyRenewal? = nil, runsDefaults: UserDefaults? = nil,
                 actions: (@MainActor () -> (any RunActions)?)? = nil) {
         self.dayKeyRenewal = dayKeyRenewal ?? DayKeyRenewal(renew: nil)
         self.store = store
@@ -74,6 +77,7 @@ public final class AppModel {
         // The closure reads self later, once init is done.
         weak var me: AppModel?
         self.runs = RunsModel(store: store, hoardRenewsDayKey: self.dayKeyRenewal.status.available,
+                              defaults: runsDefaults, reread: { await me?.link?.refreshRuns() },
                               actions: actions ?? { me?.link?.client })
         me = self
         runs.openDetail = { me?.runWindows[$0]?.detail }

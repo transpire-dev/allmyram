@@ -183,6 +183,98 @@ import Testing
         #expect(RunsModel(store: none, actions: { nil }).emptyText == "No runs in the last 24 hours.")
     }
 
+    // MARK: the range
+
+    /// A defaults suite of its own, empty, for one test.
+    func defaults() -> UserDefaults {
+        let name = "org.allmyram.hoard.tests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: name)!
+        d.removePersistentDomain(forName: name)
+        return d
+    }
+
+    @Test func theRangeIsTheLastDayUnlessChosen() {
+        let m = RunsModel(store: store, defaults: defaults(), actions: { nil })
+        #expect(m.since == .day)
+        #expect(store.runsSince == "24h")
+        #expect(RunsModel(store: HoardStore(), actions: { nil }).since == .day)
+    }
+
+    @Test func eachRangeHasItsQueryAndTitle() {
+        #expect(RunsSince.allCases == [.day, .week, .month, .all])
+        #expect(RunsSince.allCases.map(\.query) == ["24h", "7d", "30d", "all"])
+        #expect(RunsSince.allCases.map(\.title) == ["Last 24 hours", "Last 7 days", "Last 30 days", "All"])
+    }
+
+    @Test func choosingARangeAsksForItsListAtOnce() async {
+        var rereads: [String?] = []
+        let m = RunsModel(store: store, reread: { [store] in rereads.append(store.runsSince) }, actions: { nil })
+        m.since = .week
+        await m.reading?.value
+        #expect(store.runsSince == "7d")
+        #expect(rereads == ["7d"])
+        // The same range again asks for nothing.
+        m.since = .week
+        await m.reading?.value
+        #expect(rereads == ["7d"])
+        m.since = .all
+        await m.reading?.value
+        #expect(rereads == ["7d", "all"])
+    }
+
+    @Test func theRangeIsRememberedAcrossLaunches() {
+        let d = defaults()
+        let first = RunsModel(store: HoardStore(), defaults: d, actions: { nil })
+        first.since = .month
+        #expect(d.string(forKey: RunsModel.sinceKey) == "30d")
+        let store = HoardStore()
+        let next = RunsModel(store: store, defaults: d, actions: { nil })
+        #expect(next.since == .month)
+        #expect(store.runsSince == "30d")
+        // A value no range has is the default.
+        d.set("1y", forKey: RunsModel.sinceKey)
+        #expect(RunsModel(store: HoardStore(), defaults: d, actions: { nil }).since == .day)
+    }
+
+    @Test func aNarrowerRangeShowsFewerRunsAndAWiderMore() async {
+        let store = HoardStore()
+        let m = RunsModel(store: store, reread: { [store] in
+            // serve's answer to the range asked: the week has one more run.
+            let runs = store.runsSince == "24h" ? [Fixtures.runFailed] : [Fixtures.runFailed, Fixtures.runPassed]
+            store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList(runs)))
+        }, actions: { nil })
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runFailed])))
+        #expect(m.countText == "1 run")
+        m.since = .week
+        await m.reading?.value
+        #expect(m.countText == "2 runs")
+        m.since = .day
+        await m.reading?.value
+        #expect(m.countText == "1 run")
+    }
+
+    @Test func theAppReadsTheListAgainFromServeWhenTheRangeChanges() async {
+        let link = FixedLink.ready
+        let app = AppModel(store: store, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"))
+        app.link = link
+        app.runs.since = .all
+        await app.runs.reading?.value
+        #expect(link.refreshes == 1)
+        #expect(store.runsSince == "all")
+    }
+
+    @Test func anEmptyListNamesItsRange() {
+        let none = HoardStore()
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
+        let m = RunsModel(store: none, actions: { nil })
+        let said = RunsSince.allCases.map { since in
+            m.since = since
+            return m.emptyText
+        }
+        #expect(said == ["No runs in the last 24 hours.", "No runs in the last 7 days.",
+                         "No runs in the last 30 days.", "No runs yet."])
+    }
+
     @Test func runningRowsSayHowLongAtTheLastReadingWhileThePictureIsNotLive() {
         let later = ViewClock(now: clock.now.addingTimeInterval(720), timeZone: clock.timeZone)
         let live = Dictionary(uniqueKeysWithValues: model().rows(later, live: true).map { ($0.id, $0) })

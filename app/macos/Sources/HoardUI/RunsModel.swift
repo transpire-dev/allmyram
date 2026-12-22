@@ -12,8 +12,41 @@ public struct FilterChoice: Sendable, Hashable, Identifiable {
     public var id: String { value }
 }
 
+/// How far back the Runs tab lists runs.
+public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
+    case day = "24h"
+    case week = "7d"
+    case month = "30d"
+    case all = "all"
+
+    public var id: Self { self }
+
+    /// The `since` of `GET /v1/runs`.
+    public var query: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .day: "Last 24 hours"
+        case .week: "Last 7 days"
+        case .month: "Last 30 days"
+        case .all: "All"
+        }
+    }
+
+    /// Said in place of the list when no run is in the range.
+    var noRuns: String {
+        switch self {
+        case .day: "No runs in the last 24 hours."
+        case .week: "No runs in the last 7 days."
+        case .month: "No runs in the last 30 days."
+        case .all: "No runs yet."
+        }
+    }
+}
+
 /// The Runs tab: the list, newest first, its filters, and the selection.
-/// It filters the runs the store holds; it asks `serve` for nothing but the
+/// It filters the runs the store holds, and chooses how far back the
+/// store's list reaches; it asks `serve` itself for nothing but the
 /// selected run's output and its cancel.
 @MainActor
 @Observable
@@ -22,6 +55,16 @@ public final class RunsModel {
     public var repo: String?
     public var runner: String?
     public var outcome: RunOutcome?
+    /// How far back the list reaches. Choosing another range reads the
+    /// list again at once, and is remembered.
+    public var since: RunsSince {
+        didSet {
+            guard since != oldValue else { return }
+            store.runsSince = since.query
+            defaults?.set(since.rawValue, forKey: Self.sinceKey)
+            reading = Task { await reread() }
+        }
+    }
     public private(set) var selection: String?
     /// The selected run's output and cancel.
     public private(set) var detail: RunDetailModel?
@@ -34,12 +77,28 @@ public final class RunsModel {
     /// Whether Hoard has an `allmyram` of its own to renew the day key, so a
     /// run's details can point at Renew Day Key.
     @ObservationIgnored private let hoardRenewsDayKey: Bool
+    /// Where the range is remembered; nil for nowhere.
+    @ObservationIgnored private let defaults: UserDefaults?
+    /// Reads the run list again, over the store's range.
+    @ObservationIgnored private let reread: @MainActor () async -> Void
+    /// The read a choice of range started, for tests to wait on.
+    @ObservationIgnored private(set) var reading: Task<Void, Never>?
 
-    public init(store: HoardStore, hoardRenewsDayKey: Bool = true,
+    /// The defaults key under which the range is remembered.
+    public static let sinceKey = "runsSince"
+
+    /// The range is the one remembered in `defaults`, else the last 24
+    /// hours; the store asks for it from the start.
+    public init(store: HoardStore, hoardRenewsDayKey: Bool = true, defaults: UserDefaults? = nil,
+                reread: @escaping @MainActor () async -> Void = {},
                 actions: @escaping @MainActor () -> (any RunActions)?) {
         self.store = store
         self.hoardRenewsDayKey = hoardRenewsDayKey
+        self.defaults = defaults
+        self.reread = reread
         self.actions = actions
+        since = defaults?.string(forKey: Self.sinceKey).flatMap(RunsSince.init(rawValue:)) ?? .day
+        store.runsSince = since.query
     }
 
     /// The detail of a run's open window, if it has one, for the pane to
@@ -137,7 +196,7 @@ public final class RunsModel {
         // Before a list was read, the stream's runs alone say nothing of
         // the runs a filter would match.
         if store.ledger == nil { return "Run list not read yet" }
-        if store.runs.isEmpty { return "No runs in the last 24 hours." }
+        if store.runs.isEmpty { return since.noRuns }
         return "No run matches these filters."
     }
 

@@ -109,19 +109,30 @@ struct RunFilters: View {
     @Bindable var runs: RunsModel
 
     var body: some View {
-        HStack(spacing: 14) {
-            Picker("Repository", selection: $runs.repo) {
+        HStack(spacing: 10) {
+            // Its choices say what it is, so it shows no label, leaving
+            // the narrowest pane room for the other three.
+            Picker("Since", selection: $runs.since) {
+                ForEach(RunsSince.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityIdentifier("runsSince")
+            // "Repo", as the list's column names it, so all four fit the
+            // narrowest pane.
+            Picker("Repo", selection: $runs.repo) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.repoChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(minWidth: 130, maxWidth: 220)
+            .frame(minWidth: 92, maxWidth: 220)
+            .accessibilityIdentifier("runsRepo")
             Picker("Runner", selection: $runs.runner) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.runnerChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(minWidth: 110, maxWidth: 200)
+            .frame(minWidth: 95, maxWidth: 200)
             Picker("State", selection: $runs.outcome) {
                 Text("All").tag(RunOutcome?.none)
                 Divider()
@@ -131,7 +142,7 @@ struct RunFilters: View {
                     Text(o.title).tag(Optional(o))
                 }
             }
-            .frame(minWidth: 100, maxWidth: 180)
+            .frame(minWidth: 90, maxWidth: 180)
             // The pop-ups take their full width before this takes any.
             Spacer(minLength: 0).layoutPriority(-1)
             Text(runs.countText)
