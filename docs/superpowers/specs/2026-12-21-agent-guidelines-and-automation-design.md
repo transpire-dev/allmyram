@@ -10,9 +10,11 @@ sessions with a transcript command census turned up four concrete causes:
 
 - **No repo-level agent map or standing workflow rules.** There is no
   `CLAUDE.md`, `AGENTS.md`, or `app/macos/CLAUDE.md`. Agents spend turns
-  re-mapping 47 packages under `internal/`, running `kata --help` / `roborev
-  --help` repeatedly, and re-writing long standing instructions in subagent
-  prompts.
+  re-mapping 47 packages under `internal/`, running `roborev --help`
+  repeatedly, and re-writing long standing instructions in subagent prompts.
+  In addition, local-only files such as `.kata.toml` live only in the main
+  checkout (via `.git/info/exclude`), so subagents working in `.worktrees/`
+  do not see them.
 - **No review guidelines for `roborev`.** `roborev` runs automatically on every
   commit at `xhigh` reasoning, and 34 of the last 40 reviews failed. Without a
   root `REVIEW.md`, the reviewer sees only generic instructions and has no list
@@ -77,6 +79,13 @@ Go unit test packages, and (3) speeding up Hoard UI tests and screenshots.
 
 ## Constraints
 
+- **Public repository boundary:** `allmyram` is pushed to public GitHub
+  (`transpire-dev/allmyram`). Tracked files (`CLAUDE.md`, `REVIEW.md`,
+  `.agents/skills/`, `justfile`, `scripts/`) must contain no private hostnames,
+  personal remote URLs, or private-only tracker config. `.kata.toml` stays in
+  `.git/info/exclude`; optional personal instructions live in a local-only
+  `CLAUDE.local.md` (also excluded in `.git/info/exclude`) and are symlinked
+  into worktrees on demand by `just worktree-init`.
 - **Tools already present:** `just`, `go`, `python3` (stdlib only for repo
   scripts), `uvx` (for `zensical` and `ansible-core`), `swift` (on macOS). Do
   not add a Python virtualenv or third-party Python dependencies to the repo.
@@ -125,16 +134,18 @@ putting it in agent-only instructions.
 
 ## Design
 
-### 1. Normal developer & build guidance (`justfile`, `CONTRIBUTING.md`)
+### 1. Normal developer & build guidance (`justfile`, `CONTRIBUTING.md`, `.github/workflows/ci.yml`)
 
 Add unified and scoped check recipes directly to `justfile`:
 
-- `just check` — local CI parity: runs `license-check`, host `go vet ./...`,
-  cross-OS `go vet ./...` (`GOOS=linux GOARCH=amd64 CGO_ENABLED=0` on macOS;
+- `just check` — local CI parity: runs `license-check`, `fmt-check`
+  (`gofmt -l` over tracked `.go` files), host `go vet ./...`, cross-OS
+  `go vet ./...` (`GOOS=linux GOARCH=amd64 CGO_ENABLED=0` on macOS;
   `GOOS=darwin GOARCH=arm64 CGO_ENABLED=0` on Linux), `go test ./...`,
   `test-ansible`, `test-scripts`, `app-test` (when running on macOS), and
   `docs-build`. Fails fast with clear section headers.
-- `just check-go` — `license-check`, host + cross-OS `go vet ./...`, `go test ./...`.
+- `just check-go` — `license-check`, `fmt-check`, host + cross-OS
+  `go vet ./...`, `go test ./...`.
 - `just check-app` — `license-check` (Swift/Go) and `app-test` (macOS only;
   refuses with a clear message on non-macOS).
 - `just check-docs` — `docs-build`.
@@ -143,8 +154,14 @@ Add unified and scoped check recipes directly to `justfile`:
   `just test-ansible`).
 - `just install-hooks` — installs the tracked `pre-commit` and `commit-msg`
   hooks (section 5).
-- `just fleet-status`, `just worktree-status`, `just worktree-prune *ARGS`, and
-  `just transcript-census *ARGS` (section 6).
+- `just fleet-status`, `just worktree-init`, `just worktree-status`,
+  `just worktree-prune *ARGS`, and `just transcript-census *ARGS` (section 6).
+
+*Our call:* include `gofmt` checking (`fmt-check`) in `just check`,
+`just check-go`, and `.github/workflows/ci.yml`, and add `just test-ansible`
+and `just test-scripts` to the `go` job in `.github/workflows/ci.yml` so local
+`just check`, the `pre-commit` hook, `just check-fix`, and CI enforce the exact
+same checks (all tracked `.go` files are already `gofmt`-clean).
 
 Update `CONTRIBUTING.md` so the local checks, Mac app tests/previews, hook
 installation, and ops recipes are documented concisely for humans and agents
@@ -173,17 +190,16 @@ rules — never duplicating `just --list` or `CONTRIBUTING.md`.
   slow/full/race/Linux suites (`just test-hoard`, `just test-race`,
   `just test-linux*`) and macOS VM UI jobs (`just app-e2e`) to `allmyram`
   runners when it pays off.
-- **Agent tooling conventions:**
-  - `roborev`: wait for reviews with `roborev job wait --job <id>` (never
-    `for`/`sleep` loops); list open items with `roborev job list --open`; read
-    with `roborev job show --job <id>`; always check intermediate-commit
+- **Agent tooling conventions (public-clean):**
+  - `roborev` (if installed): wait for reviews with `roborev job wait --job <id>`
+    (never `for`/`sleep` loops); list open items with `roborev job list --open`;
+    read with `roborev job show --job <id>`; always check intermediate-commit
     findings against `HEAD` before acting.
-  - `kata`: tracked in `.kata.toml` (project `allmyram`); invoke the
-    `kata-work-tracking` skill for `--as` and `work.*` rules.
-  - Git & worktrees: two remotes (`origin` private Forgejo, `github` public
-    release repo); use a worktree branch when `main` is active; clean up merged
-    worktrees via `just worktree-prune`; invoke `commit-messages` skill for
-    commit subjects.
+  - Git & worktrees: use a worktree branch when `main` is active; run
+    `just worktree-init` in a new worktree to link any local-only config files
+    (such as `.kata.toml` or `CLAUDE.local.md`) from the main checkout; clean
+    up merged repo-local worktrees via `just worktree-prune`; invoke
+    `commit-messages` skill for commit subjects.
   - Docs: invoke `writing-docs` skill; `docs/superpowers/` and
     `docs/acceptance/` are dated archives (never edit to match new code); drop
     merged plans with `just drop-merged-plans`.
@@ -244,11 +260,14 @@ each into `.claude/skills/<name> -> ../../.agents/skills/<name>` (matching
   `allmyram`'s real prefixes (`app`, `docs`, `build`, `runner`, `warden`,
   `client`, `serve`, `hoard`, `owner`, `trust`, `install`, `vmimage`, `ci`,
   `skills`, etc.), body structure, trailers, and hook enforcement.
-- `kata-work-tracking`: when to open a kata issue, `--as <session-name>` rule,
-  `work.attention` / `work.branch` contract for project `allmyram`.
 - `writing-docs`: Diátaxis compass and per-form checklists referencing
   `CONTRIBUTING.md`, `zensical.toml`, `docs/superpowers/index.md`,
   `just docs-build`, and `just drop-merged-plans`.
+
+Personal/local-only tooling skills (such as `kata` work tracking when
+`.kata.toml` stays excluded from public git) are intentionally not tracked
+here; if needed locally, they belong in user-level skills or local-only
+`CLAUDE.local.md` (symlinked into worktrees by `just worktree-init`).
 
 ### 5. Lightweight git hooks (`scripts/` + `just install-hooks`)
 
@@ -296,7 +315,6 @@ agent-friendly output, and have `unittest` coverage under `scripts/` run by
   - Named shapes tailored to `allmyram`:
     - hand-rolled `roborev` polling loops -> `roborev job wait --job <id>`
     - hand-rolled runner `ssh` version/status loops -> `just fleet-status`
-    - `kata ... --help` -> `kata-work-tracking` skill
     - manual `git worktree remove` / cleanup -> `just worktree-prune`
     - `git rm docs/superpowers/plans` -> `just drop-merged-plans`
     - chained `go vet` + `go test` + `license-check` -> `just check` / `just check-go`
@@ -315,26 +333,41 @@ agent-friendly output, and have `unittest` coverage under `scripts/` run by
   - Never fails mid-table if one runner is asleep/offline; reports it as
     `unreachable` and exits 0 unless `--strict` is passed (or inventory loading
     itself fails).
-- **`scripts/worktree-manage.py`** (`just worktree-status`,
-  `just worktree-prune *ARGS`):
+- **`scripts/worktree-manage.py`** (`just worktree-init`,
+  `just worktree-status`, `just worktree-prune *ARGS`):
+  - `init` (for worktrees): symlinks existing local-only files from the main
+    checkout (`.kata.toml`, `CLAUDE.local.md` — skipped silently if absent in
+    the main checkout, never overwriting a real file in the worktree) into the
+    current worktree (or all repo-local worktrees with `--all`). This lets
+    subagents in worktrees see local-only rules without tracking private files
+    in public git.
+  - *Our call on scoping and detached HEAD:* `status` and `prune` manage only
+    repo-local worktrees under `<main>/.worktrees/` and
+    `<main>/.claude/worktrees/`. External tool-managed worktrees (such as
+    `~/.codex/worktrees/`) are reported in a separate read-only "external
+    (untouched)" section in `status` and are never pruned. Detached-HEAD
+    worktrees (such as `.worktrees/docs-preview`) are kept by default unless
+    `--detached` is explicitly passed.
   - Parses `git worktree list --porcelain` (excluding the main checkout and the
     current checkout).
-  - For each worktree, checks: branch name (or detached SHA), clean vs dirty
-    (`git status --porcelain`), whether `HEAD` is an ancestor of `main`
-    (`git merge-base --is-ancestor <sha> main`), and optional disk size
+  - For each repo-local worktree, checks: branch name (or detached SHA), clean
+    vs dirty (`git status --porcelain`), whether `HEAD` is an ancestor of
+    `main` (`git merge-base --is-ancestor <sha> main`), and disk size
     (human-readable, shown in `status`).
   - `status` prints a grouped summary: safe to prune (clean + merged into
-    `main`), unmerged or dirty (kept, with reason), and total reclaimable space.
+    `main`, non-detached), kept (unmerged, dirty, or detached, with reason),
+    external (untouched), and total reclaimable space.
   - `prune` defaults to dry-run (lists what would be removed and prints the
     exact command with `--yes` to execute). With `--yes`, removes only clean,
-    merged worktrees (`git worktree remove`) and optionally deletes their merged
-    local branches (`--delete-branches`, using safe `git branch -d`, never `-D`).
-    Never removes dirty, unmerged, main, or current worktrees.
+    merged, repo-local worktrees (`git worktree remove`) and optionally deletes
+    their merged local branches (`--delete-branches`, using safe `git branch -d`,
+    never `-D`). Never removes dirty, unmerged, external, main, or current
+    worktrees.
 
 ## What's left to the builder
 
 - Exact phrasing and section order of `CLAUDE.md`, `app/macos/CLAUDE.md`, and
-  the three `.agents/skills/` files.
+  the two `.agents/skills/` files (`commit-messages`, `writing-docs`).
 - Mining the 40+ past `roborev` reviews and distilling the verified findings and
   known non-issues into `REVIEW.md`.
 - Exact CLI flags, output column widths, and `unittest` fixtures for the Python
