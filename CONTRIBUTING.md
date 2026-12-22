@@ -68,10 +68,13 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   `internal/warden`, `just test-linux-unit HOST PKG` runs them on a Linux host
   with no sandbox.
 - For the Mac app (`app/macos`): `just app-test` tests `HoardKit`, `HoardUI`,
-  and `fakeserve` locally; `just app-previews` renders views off-screen to
-  `build/app-previews/` for visual checks; `just app` builds `build/Hoard.app`;
-  `just app-e2e` and `just app-screenshots` run XCUITest and docs screenshots
-  in an allmyram macOS VM (never run `just app-e2e-local` on a developer Mac).
+  and `fakeserve` locally; `just app-previews [--only SUBSTR] [--light|--dark]`
+  renders views off-screen to `build/app-previews/` for visual checks (`--list`
+  lists scene names); `just app` builds `build/Hoard.app`; `just app-e2e-fast`
+  runs the 4 fast `fakeserve` UI tests, `just app-e2e` runs all 6 E2E tests,
+  and `just app-screenshots [SHOTS...] [--light|--dark]` captures docs
+  screenshots in an allmyram macOS VM (never run `just app-e2e-local` on a
+  developer Mac).
 
 ## Development ops recipes
 
