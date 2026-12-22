@@ -21,7 +21,7 @@ import (
 
 // runHoard shows the health of every runner, the sink and the laptop's keys.
 func runHoard(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("hoard", fmt.Sprintf("to see the health of the hoard: a verdict (ok, attention or wrong) with what is wrong, worst first; each runner's state (up, quiet: asleep or off, or lost: quiet with a run in flight), its last heartbeat, the memory left for new jobs and the total it lends, runs in flight, as the sink knows them, and the host certificates, the day key and the client certificate, as the laptop's own files say. It asks the sink for at most %s and never prompts.", hoard.SinkBudget), stderr)
+	fs := newFlagSet("hoard", fmt.Sprintf("to see the health of the hoard: a verdict (ok, attention or wrong) with what is wrong, worst first; each runner's state (up, quiet: asleep or off, or lost: quiet with a run in flight), its last heartbeat, the memory left for new jobs and the total it lends, runs in flight, as the sink knows them, with a line for each of this laptop's that has run well past the same command's usual time, and the host certificates, the day key and the client certificate, as the laptop's own files say. It asks the sink for at most %s and never prompts.", hoard.SinkBudget), stderr)
 	configPath := configFlag(fs)
 	asJSON := fs.Bool("json", false, "print the health as one JSON object")
 	if code, ok := parseFlags(fs, args); !ok {
@@ -114,6 +114,13 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 	}
 	if err := tw.Flush(); err != nil {
 		return 1
+	}
+	// Runs past their usual time come under the table that counts them,
+	// apart from the verdict: they are worth knowing, and not a problem.
+	for _, n := range h.Notes {
+		if _, err := fmt.Fprintln(stdout, displayText(n.Text)); err != nil {
+			return 1
+		}
 	}
 	if _, err := fmt.Fprintln(stdout, sinkLine); err != nil {
 		return 1

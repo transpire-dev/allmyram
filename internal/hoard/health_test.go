@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/owner"
 	"allmyram.org/internal/sinkquery"
 )
@@ -580,5 +581,67 @@ func TestHealthReadsTheSinkCertAfterTheSink(t *testing.T) {
 	}
 	if c := hl.Sink.HostCert; c.Expires == nil || !c.Expires.Equal(ended) {
 		t.Errorf("the sink's host certificate = %+v; want the first read's %v", c, ended)
+	}
+}
+
+func TestHealthNotesARunPastItsUsualTime(t *testing.T) {
+	// alpha, up, runs rid(100), 36m in, and rid(101), 5m in; their usual
+	// time is 2m, so rid(100) is past its 7m. rid(103), past it too by the
+	// ledger, is one the sink does not list: it may have ended unseen.
+	runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}}
+	active := []sinkquery.ActiveRun{activeRow("alpha", rid(100), 10, 1), activeRow("alpha", rid(101), 10, 1)}
+	health := func(lines ...ledger.Line) (Health, string) {
+		t.Helper()
+		f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+		h := newTestHoard(t, f, testNow)
+		appendLines(t, h, lines...)
+		hl, err := h.Health(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hl, mustJSON(t, hl)
+	}
+	lines := append(fiveAt2mLines(), currentRun(100, testNow.Add(-36*time.Minute))...)
+	lines = append(lines, currentRun(101, testNow.Add(-5*time.Minute))...)
+	lines = append(lines, currentRun(103, testNow.Add(-36*time.Minute))...)
+	hl, doc := health(lines...)
+	want := `"notes":[{"run_id":"r-0000000000000064","runner":"alpha","text":"r-0000000000000064 on alpha has run 36m; it usually takes 2m"}]`
+	if !strings.Contains(doc, want) {
+		t.Errorf("health %s; want %s in it", doc, want)
+	}
+
+	// The note is advisory: without it, the verdict and problems are the
+	// same.
+	plain, plainDoc := health()
+	if hl.Verdict != VerdictOK || hl.Verdict != plain.Verdict || mustJSON(t, hl.Problems) != mustJSON(t, plain.Problems) {
+		t.Errorf("verdict %s, problems %s; want ok and %s, as without the note", hl.Verdict, mustJSON(t, hl.Problems), mustJSON(t, plain.Problems))
+	}
+	if !strings.Contains(plainDoc, `"notes":[]`) {
+		t.Errorf("health %s; want notes [] when there are none", plainDoc)
+	}
+}
+
+func TestHealthNotesNothingWithoutTheSink(t *testing.T) {
+	// The sink did not answer, so no run is known to be running.
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+		return nil, errors.New("connection refused")
+	}}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, append(fiveAt2mLines(), currentRun(100, testNow.Add(-36*time.Minute))...)...)
+	hl, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustJSON(t, hl); !strings.Contains(got, `"notes":[]`) {
+		t.Errorf("health %s; want notes []", got)
+	}
+}
+
+func TestPictureHealthHasNoNotes(t *testing.T) {
+	// The event stream's runs carry overdue_at, which a viewer compares
+	// with its clock; its health gives no notes, which would go stale.
+	hl := newTestPicture().health(testNow)
+	if got := mustJSON(t, hl); strings.Contains(got, "notes") {
+		t.Errorf("picture health %s; want no notes", got)
 	}
 }

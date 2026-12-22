@@ -5,6 +5,7 @@ package hoard
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -168,4 +169,16 @@ func (hs history) fill(r *Run) {
 	if r.State != ledger.StateEnded && r.Started != nil {
 		r.OverdueAt = &Time{r.Started.Add(threshold)}
 	}
+}
+
+// DurationText is d as `allmyram runs` and `allmyram hoard` show a run's
+// time: 45s, 12m or 1h04m, cut down to the whole second or minute.
+func DurationText(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d/time.Second))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	}
+	return fmt.Sprintf("%dh%02dm", int(d/time.Hour), int(d%time.Hour/time.Minute))
 }

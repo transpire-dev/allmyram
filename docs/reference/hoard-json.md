@@ -45,6 +45,8 @@ these besides. A field that does not apply is left out.
 | `live` | for a `running` or `unknown` run, the run's reading in its runner's latest heartbeat: `seen` (that heartbeat's time), `age_seconds` (seconds since it, by the sink's clock), `memory_bytes` and `cpu_seconds` |
 | `duration_seconds` | how long the run took: `end.sink.finished` minus `end.sink.created` when the sink's ending has them; else `ended` minus `started`; for a `running` run, the laptop's clock minus `started`. Left out otherwise, as for an `unknown` run |
 | `peak_memory_bytes` | an `ended` run's peak memory, `end.usage.memory_peak_bytes`, when its ending has usage. Left out otherwise; a `running` or `unknown` run's memory so far is `live.memory_bytes` |
+| `usual_seconds` | how long the same command usually takes, in seconds: the median of its history, as [below](#usual-time). Left out when it has too little history, and for a run from elsewhere. An `ended` run keeps it |
+| `overdue_at` | when the run, if the sink says it is still running, has run well past its usual time, as below: its `started` plus the threshold. Left out with `usual_seconds`, and for a run that has ended or has no `started` |
 
 An ending the sink gave has `end.from` `sink` and an `end.sink` object with
 `created`, `finished`, `memory_limit_bytes`, `used_gib_minutes`,
@@ -109,6 +111,44 @@ A run from another machine is listed only while it is `running` or
 
 A reader warns only when `asked` is true and `answered` false.
 
+### Usual time
+
+A run's history is the earlier runs in this laptop's ledger with the same
+repo (`submit.repo_key`), the same `submit.target`, the same `runner` and
+the same command, every argument equal, that completed (`end.reason`
+`Completed`) with exit code 0 and have a duration, submitted before the
+run and no more than 30 days before it; the newest ten of them. A run whose
+command was cut short in the ledger (`submit.command_truncated`), or has
+none, has no history and is in none. A refused, failed, cancelled or
+timed-out run is in no history. The runner is part of the match because the
+same command can take different times on different machines.
+
+With fewer than five runs in its history a run has no usual time, and
+neither `usual_seconds` nor `overdue_at`. Otherwise:
+
+- `usual_seconds` is the median of their durations, each as
+  `duration_seconds` gives it.
+- The threshold is the later of Tukey's upper fence over the durations,
+  Q3 + 1.5 × (Q3 − Q1), and the median plus 5 minutes. Quartiles are taken
+  by linear interpolation between the sorted durations, at position
+  p × (n − 1) counting from 0. The fence follows the job's own spread, and
+  one long run in the history barely moves it: nine runs of 2 minutes and
+  one of 50 give a fence of 2 minutes. The 5 minutes keep a job that always
+  takes the same time from being marked a second past it, so that job is
+  marked at 7 minutes.
+- A run has run past its usual time when its `state` is `running` and the
+  laptop's clock is after `overdue_at`. A `started` run is not marked,
+  since it may have ended without this laptop seeing it, as a detached run
+  can; nor an `unknown` run. A viewer compares `overdue_at` with its own
+  clock, so the mark appears without a new event.
+
+The mark is for information. It changes no verdict and no exit status, and
+nothing stops the run.
+
+`runs` reads the ledger weeks before its window that the history of its runs
+reaches. A file among those weeks that cannot be read is not reported in
+`ledger`: the runs have less history.
+
 ## `Health`
 
 | Field | Meaning |
@@ -116,6 +156,7 @@ A reader warns only when `asked` is true and `answered` false.
 | `time` | the laptop's clock when it asked |
 | `verdict` | `ok`, `attention` or `wrong`: the hoard in one word, as [below](#verdict); the worst `level` in `problems`, or `ok` when there are none |
 | `problems` | why, worst first, each `{"level":"wrong","text":"…"}`: `level` is `wrong` or `attention`, `text` a sentence for a person; `[]` when the verdict is `ok` |
+| `notes` | each run of this laptop's the sink lists as running on an up runner that has run past its [usual time](#usual-time), newest first, as `{"run_id":"…","runner":"alpha","text":"r-… on alpha has run 36m; it usually takes 2m"}`; `text` is a sentence for a person. They change neither `verdict` nor `problems`. `[]` when there are none. Left out of a snapshot's `health` on the event stream: its `run` events carry `overdue_at` instead |
 | `runners` | every runner in `client.json`, by name |
 | `sink` | the sink: the fields of `RunList`'s `sink`, and `host_cert` |
 | `laptop` | `day_key` and `client_cert`, each a certificate as below |
@@ -255,7 +296,11 @@ event.
   sent live, or still listed by a heartbeat it holds, past those 8 days.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
-  it did not, `live` while it runs, `end` once it has ended.
+  it did not, `live` while it runs, `end` once it has ended, and
+  `usual_seconds` and `overdue_at` as `runs` gives them. `watch` finds a
+  run's history in the ledger lines it reads when it starts, from the 30
+  days and a week before the 8 days it holds, and in the lines the ledger
+  gains while it runs.
 - An ending the sink gives for a run in this laptop's ledger is saved to
   the ledger, as `runs` saves it: only when it has a `finished` time and
   the ledger has no ending from the sink for that run yet.

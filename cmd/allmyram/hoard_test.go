@@ -307,3 +307,41 @@ func TestHoardSaysWhenItCannotWrite(t *testing.T) {
 		}
 	}
 }
+
+// A run past its usual time is a line under the table, apart from the
+// verdict and its problems, which it does not change.
+func TestPrintHoardNotes(t *testing.T) {
+	t.Parallel()
+	h := testHealth()
+	h.Verdict, h.Problems = hoard.VerdictOK, []hoard.Problem{}
+	var plain bytes.Buffer
+	if code := printHoard(&plain, h, false, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	text := "r-00000000000000a1 on alpha has run 36m; it usually takes 2m"
+	h.Notes = []hoard.Note{{RunID: "r-00000000000000a1", Runner: "alpha", Text: text}}
+	var out bytes.Buffer
+	if code := printHoard(&out, h, false, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if !strings.HasPrefix(out.String(), "hoard: ok\nRUNNER") {
+		t.Errorf("output starts\n%s\nwant hoard: ok, then the table", out.String())
+	}
+	table, rest, _ := strings.Cut(plain.String(), "sink ")
+	if want := table + text + "\nsink " + rest; out.String() != want {
+		t.Errorf("output\n%s\nwant\n%s", out.String(), want)
+	}
+	for _, word := range []string{"overdue", "warning", "attention", "slow"} {
+		if strings.Contains(out.String(), word) {
+			t.Errorf("output says %q:\n%s", word, out.String())
+		}
+	}
+
+	out.Reset()
+	if code := printHoard(&out, h, true, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if want := `"problems":[],"notes":[{"run_id":"r-00000000000000a1","runner":"alpha","text":"` + text + `"}]`; !strings.Contains(out.String(), want) {
+		t.Errorf("JSON %s lacks %s", out.String(), want)
+	}
+}

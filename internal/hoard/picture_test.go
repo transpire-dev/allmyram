@@ -172,6 +172,8 @@ func TestPictureSnapshotIsHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The stream's health gives no notes: see Health.Notes.
+	want.Notes = nil
 	if got, want := mustJSON(t, events[0].Health), mustJSON(t, want); got != want {
 		t.Errorf("snapshot's health =\n%s\nwant Health's\n%s", got, want)
 	}
@@ -772,6 +774,8 @@ func TestPictureMatchesHoardAndRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The stream's health gives no notes: see Health.Notes.
+	health.Notes = nil
 	list := h.Runs(context.Background(), RunsFilter{})
 	if list.Sink.Error != "" {
 		t.Fatalf("Runs: %s", list.Sink.Error)
