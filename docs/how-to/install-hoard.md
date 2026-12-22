@@ -48,6 +48,13 @@ with a Set Up button in place of the runs. Adding runners is done with the
     ![Hoard's menu: all well, three runners, and three runs under way](../images/hoard/menu-light.png#only-light){ width="441" height="351" }
     ![Hoard's menu: all well, three runners, and three runs under way](../images/hoard/menu-dark.png#only-dark){ width="441" height="351" }
 
+    The window's Runs tab lists the runs newest first. Its filters choose
+    how far back it looks (**Since**: the last 24 hours at first, or the
+    last 7 days, the last 30 days, or all the runs this laptop's ledger
+    holds, which Hoard remembers), and which repo, runner and state to
+    show. A run that starts or ends while Hoard watches appears whatever
+    the range.
+
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you
     want a fresh day key now, as before leaving agents running overnight:

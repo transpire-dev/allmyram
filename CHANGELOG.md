@@ -235,6 +235,13 @@ number means anything else.
   (see [hoard --json](docs/reference/hoard-json.md)); the CLI's words are
   unchanged. `allmyram renew-day-key` exits 0 whenever the renewal worked,
   with a warning if the new day key's end can't be read back.
+- **Hoard's Runs tab can look further back than a day.** A Since filter,
+  first in the Runs tab's bar, lists the runs of the last 24 hours, 7
+  days or 30 days, or all of them; Hoard remembers the choice, and an
+  empty list names the range. Runs that start or end while Hoard watches
+  still appear whatever the range. The Repository filter is now called
+  Repo, as its column is. `allmyram runs --since all` and `GET
+  /v1/runs?since=all` list every run the ledger holds.
 - **A native macOS run shows its target, not a blank image and zero
   limits.** The laptop's ledger records a job's `target`, `allmyram
   serve` sends it in the run's `submit`, and Hoard's details of a
