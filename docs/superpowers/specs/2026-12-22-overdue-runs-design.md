@@ -2,6 +2,11 @@
 
 Date: 2026-12-22. Short design, for Gavin's approval.
 
+Considered and set aside for the threshold: twice the median (ignores how
+much the job varies); mean plus three standard deviations (one freak run in
+the history makes it deaf); median plus three scaled median absolute
+deviations (as robust as the fence, harder to explain).
+
 ## Why
 
 On 2026-12-22 a UI test job that takes 1 to 4 minutes ran for 51 minutes, was
@@ -55,14 +60,25 @@ ignored, and then it is worse than nothing.
 **The usual time.** For a run, take earlier runs in the laptop's ledger with
 the same repository, the same command (every argument equal, neither one
 truncated) and the same target (macOS or not), that ended with exit status 0.
-Use the newest ten. With fewer than three there is no usual time, and the
-run is never marked. The usual time is their median duration.
+Use the newest ten. With fewer than five there is no usual time, and the
+run is never marked. The usual time, the figure shown, is their median
+duration.
 
-**When a run is overdue.** A running run is overdue once it has lasted more
-than twice its usual time and more than its usual time plus five minutes.
-Both must hold, so a ten-second job trips after five minutes and ten
-seconds, a two-minute job after seven minutes, a thirty-minute job after an
-hour. The moment it becomes overdue is computed once, in Go, and given with
+**When a run is overdue.** The threshold is Tukey's upper fence over those
+durations: the third quartile plus one and a half times the interquartile
+range (Q3 + 1.5 x IQR), Gavin's choice. It follows the job's own spread, so
+a job that swings between one and ten minutes gets more room than one that
+always takes two, and one freak run in the history barely moves it: nine
+runs of two minutes and one of fifty still give a fence near two minutes,
+where a mean and standard deviation would give about fifty-two. Quartiles
+are taken by linear interpolation between the sorted durations, the one
+method used everywhere.
+
+The fence has a floor: a run is overdue only when it is also more than five
+minutes past its usual time. A job that takes the same time every run has
+an interquartile range near zero, and without the floor one slow second
+would trip it. So a job that always takes two minutes trips at seven. The
+moment it becomes overdue is computed once, in Go, and given with
 the run, so the CLI and Hoard apply one rule:
 
 - `Run` gains `usual_seconds` (absent when there is no usual time) and
@@ -109,6 +125,6 @@ command in the ledger and so no usual time. It is never marked.
 
 ## Open, for Gavin
 
-- The numbers: the newest ten successes, at least three, twice the median
-  and five minutes over. They are guesses to be tried, in one place in the
+- The numbers: the newest ten successes, at least five, the fence's 1.5
+  and the five-minute floor. They are to be tried, in one place in the
   code.
