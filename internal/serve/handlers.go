@@ -44,12 +44,11 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	if v, ok := q["since"]; ok {
 		since = v
 	}
-	from, err := hoard.ParseSince(since, time.Now())
-	if err != nil {
+	if _, err := hoard.ParseSince(since, time.Now()); err != nil {
 		writeError(w, http.StatusBadRequest, "since: "+err.Error())
 		return
 	}
-	f := hoard.RunsFilter{Since: from, Runner: q["runner"]}
+	f := hoard.RunsFilter{Runner: q["runner"]}
 	if v := q["state"]; v != "" {
 		if f.State, ok = hoard.ParseState(v); !ok {
 			writeError(w, http.StatusBadRequest, fmt.Sprintf("state: %q is not no_reply, started, running, unknown or ended", v))
@@ -72,11 +71,14 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "repo: the path is empty")
 			return
 		}
+		var err error
 		if f.RepoKey, err = snapshot.RepoKey(r.Context(), repo); err != nil {
 			writeError(w, http.StatusBadRequest, "repo: "+err.Error())
 			return
 		}
 	}
+	// The window ends now, after the repo's git lookup, however long it took.
+	f.Since, _ = hoard.ParseSince(since, time.Now())
 	// Runs gives the sink hoard.SinkBudget, as `allmyram runs` does.
 	writeJSON(w, http.StatusOK, s.b.Runs(r.Context(), f))
 }

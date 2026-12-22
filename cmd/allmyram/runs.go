@@ -41,8 +41,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	from, err := hoard.ParseSince(*since, time.Now())
-	if err != nil {
+	if _, err := hoard.ParseSince(*since, time.Now()); err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: --since: %v\n", err)
 		return 2
 	}
@@ -62,6 +61,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "allmyram runs: --repo: the path is empty")
 			return 2
 		}
+		var err error
 		if wantRepoKey, err = snapshot.RepoKey(context.Background(), *repo); err != nil {
 			fmt.Fprintf(stderr, "allmyram runs: --repo: %v\n", err)
 			return 2
@@ -73,6 +73,8 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
 		return 1
 	}
+	// The window ends now, after --repo's git lookup, however long it took.
+	from, _ := hoard.ParseSince(*since, time.Now())
 	list := h.Runs(context.Background(), hoard.RunsFilter{
 		Since: from, RepoKey: wantRepoKey, Runner: *runnerName, State: wantState, NoSink: *noSink,
 	})
