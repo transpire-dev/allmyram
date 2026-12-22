@@ -5,9 +5,9 @@
 """Manage git worktrees for allmyram: link local-only files, inspect, and safely prune.
 
 Subcommands:
-  init    Symlink existing local-only files (.kata.toml, CLAUDE.local.md) from
-          the main checkout into the current worktree (or all repo-local
-          worktrees with --all).
+  init    Symlink existing local-only files (.kata.toml, .roborev.toml,
+          CLAUDE.local.md) from the main checkout into the current worktree (or
+          all repo-local worktrees with --all).
   status  Show repo-local worktrees grouped by prune safety (clean + merged vs
           kept) and list external tool-managed worktrees separately.
   prune   Dry-run by default; pass --yes to remove clean, merged, repo-local
@@ -25,7 +25,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-LOCAL_FILES: tuple[str, ...] = (".kata.toml", "CLAUDE.local.md")
+LOCAL_FILES: tuple[str, ...] = (".kata.toml", ".roborev.toml", "CLAUDE.local.md")
 
 
 @dataclass(frozen=True)

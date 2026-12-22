@@ -44,25 +44,45 @@ class TestWorktreeManage(unittest.TestCase):
             root = Path(tmp).resolve()
             main = _make_repo(root)
             (main / ".kata.toml").write_text("version = 1\n", encoding="utf-8")
+            (main / ".roborev.toml").write_text('review_reasoning = "high"\n', encoding="utf-8")
             # Leave CLAUDE.local.md absent to verify skipped-missing.
 
             wt = main / ".worktrees" / "wt1"
             _git(main, "worktree", "add", str(wt), "-b", "wip/wt1")
 
             res = worktree_manage.init_worktree(main, wt)
-            self.assertEqual(res, [(".kata.toml", "linked"), ("CLAUDE.local.md", "skipped-missing")])
+            self.assertEqual(
+                res,
+                [(".kata.toml", "linked"), (".roborev.toml", "linked"), ("CLAUDE.local.md", "skipped-missing")],
+            )
             self.assertTrue((wt / ".kata.toml").is_symlink())
             self.assertEqual((wt / ".kata.toml").resolve(), (main / ".kata.toml").resolve())
+            self.assertTrue((wt / ".roborev.toml").is_symlink())
+            self.assertEqual((wt / ".roborev.toml").resolve(), (main / ".roborev.toml").resolve())
 
             # Second run is idempotent.
             res2 = worktree_manage.init_worktree(main, wt)
-            self.assertEqual(res2, [(".kata.toml", "already-linked"), ("CLAUDE.local.md", "skipped-missing")])
+            self.assertEqual(
+                res2,
+                [
+                    (".kata.toml", "already-linked"),
+                    (".roborev.toml", "already-linked"),
+                    ("CLAUDE.local.md", "skipped-missing"),
+                ],
+            )
 
             # Existing real file is never overwritten.
             (main / "CLAUDE.local.md").write_text("main\n", encoding="utf-8")
             (wt / "CLAUDE.local.md").write_text("custom\n", encoding="utf-8")
             res3 = worktree_manage.init_worktree(main, wt)
-            self.assertEqual(res3, [(".kata.toml", "already-linked"), ("CLAUDE.local.md", "skipped-exists")])
+            self.assertEqual(
+                res3,
+                [
+                    (".kata.toml", "already-linked"),
+                    (".roborev.toml", "already-linked"),
+                    ("CLAUDE.local.md", "skipped-exists"),
+                ],
+            )
             self.assertFalse((wt / "CLAUDE.local.md").is_symlink())
             self.assertEqual((wt / "CLAUDE.local.md").read_text(encoding="utf-8"), "custom\n")
 
