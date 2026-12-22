@@ -11,6 +11,10 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Fast Hoard UI tests, previews, and screenshots
+
+- [Design](specs/2026-12-22-fast-hoard-ui-tests-design.md) (2026-12-22)
+
 ## Fast Go unit test suite
 
 - [Design](specs/2026-12-21-fast-go-tests-design.md) (2026-12-21)
