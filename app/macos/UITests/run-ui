@@ -31,8 +31,9 @@ usage() {
 # A whole run takes 1 to 4 minutes, and a hung one holds the runner's Mac,
 # so each is bounded. A test gets 3 minutes (the slowest, setting a laptop
 # up, waits at most 2 for init), and none more than 5; one past it fails
-# and the result bundle still comes back. The job gets 30 minutes, room
-# for a build in the guest when its Xcode differs from this Mac's.
+# and the result bundle still comes back. The job's 30 minutes are a
+# backstop for a hang outside any test, with room for a build in the guest
+# when its Xcode differs from this Mac's.
 test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowance 180
     -maximum-test-execution-time-allowance 300)
 job_time_limit=30m
@@ -240,8 +241,16 @@ EOF
     fi
 
     if [[ $status != 0 ]]; then
-        echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
-        tail -n 40 build/xcode.log >&2
+        # A job on a runner hands the whole log back with the result bundle
+        # (hand_back_failure); anywhere else, such as CI, this is the only
+        # place it can be read.
+        if [[ -n ${ALLMYRAM_ARTIFACTS-} ]]; then
+            echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
+            tail -n 40 build/xcode.log >&2
+        else
+            echo "run-ui: xcodebuild exited with status $status; build/xcode.log:" >&2
+            cat build/xcode.log >&2
+        fi
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         rm -rf "$root"
         exit "$status"
