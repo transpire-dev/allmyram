@@ -67,6 +67,7 @@ func writeRunnerJSON(t *testing.T, dir, trustPath, extra string) string {
 }
 
 func TestLoadConfigReadsTrustFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tf := validTrustFile(t)
 	cfg, err := LoadConfig(writeRunnerJSON(t, dir, writeTrustFile(t, dir, tf), ""))
@@ -86,6 +87,7 @@ func TestLoadConfigReadsTrustFile(t *testing.T) {
 // The runner still starts with one, and a trust file read from it is
 // written without the field.
 func TestLoadConfigIgnoresOldTailnetPeer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	tf := validTrustFile(t)
 	old, err := json.Marshal(map[string]any{
@@ -122,6 +124,7 @@ func TestLoadConfigIgnoresOldTailnetPeer(t *testing.T) {
 }
 
 func TestLoadConfigRejectsBadTrust(t *testing.T) {
+	t.Parallel()
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -191,6 +194,7 @@ func newStateRig(t *testing.T) stateRig {
 }
 
 func TestFileStoreRoundTrip(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	store := FileStore{Config: g.cfg}
 	rev, err := trust.SignRevocation(g.owner, trusttest.Ed25519Signer(t).PublicKey())
@@ -236,6 +240,7 @@ func TestFileStoreRoundTrip(t *testing.T) {
 }
 
 func TestLoadTrustStateMissingRevocationsIsEmpty(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	if err := (FileStore{Config: g.cfg}).SaveHostCert(g.hostCert); err != nil {
 		t.Fatal(err)
@@ -250,6 +255,7 @@ func TestLoadTrustStateMissingRevocationsIsEmpty(t *testing.T) {
 }
 
 func TestLoadTrustStateRefusesBadFiles(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	store := FileStore{Config: g.cfg}
 	if err := store.SaveHostCert(g.hostCert); err != nil {
@@ -281,6 +287,7 @@ func TestLoadTrustStateRefusesBadFiles(t *testing.T) {
 }
 
 func TestNotJoinedExplained(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	_, _, err := LoadTrustState(g.cfg)
 	if err == nil || !strings.Contains(err.Error(), "allmyram-warden install --join") {
@@ -289,6 +296,7 @@ func TestNotJoinedExplained(t *testing.T) {
 }
 
 func TestLoadSinkRecordMissing(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	logs := &logBuffer{}
 	if rec := LoadSinkRecord(g.cfg, slog.New(slog.NewTextHandler(logs, nil))); rec != nil {
@@ -300,6 +308,7 @@ func TestLoadSinkRecordMissing(t *testing.T) {
 }
 
 func TestSinkRecordRoundTrip(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	rec, err := trust.SignSinkRecord(g.owner, time.Now(), key.NewNode().Public())
 	if err != nil {
@@ -331,6 +340,7 @@ func TestSinkRecordRoundTrip(t *testing.T) {
 // A record the runner can't use is set aside with a warning naming the
 // file: the runner starts without a sink rather than not at all.
 func TestLoadSinkRecordSetsAsideBadFiles(t *testing.T) {
+	t.Parallel()
 	g := newStateRig(t)
 	foreign, err := trust.SignSinkRecord(trusttest.Ed25519Signer(t), time.Now(), key.NewNode().Public())
 	if err != nil {

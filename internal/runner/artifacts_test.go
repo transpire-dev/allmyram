@@ -116,6 +116,7 @@ func archiveCalls(f *fakeBackend) []warden.ArtifactsRequest {
 }
 
 func TestKeepFor(t *testing.T) {
+	t.Parallel()
 	start := time.Date(2026, 12, 17, 10, 0, 0, 123456789, time.UTC)
 	for run, want := range map[time.Duration]time.Duration{
 		30 * time.Second:           time.Hour,
@@ -137,6 +138,7 @@ func TestKeepFor(t *testing.T) {
 }
 
 func TestSubmitRecordsClientKey(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -180,6 +182,7 @@ func TestSubmitRecordsClientKey(t *testing.T) {
 
 // The submit command takes the key from the session's certificate.
 func TestSubmitCommandRecordsSessionKey(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	body, err := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -202,6 +205,7 @@ func TestSubmitCommandRecordsSessionKey(t *testing.T) {
 }
 
 func TestRunKeepsArtifacts(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, key := testClientKey(t)
 	var pendingAtArtifacts bool
@@ -274,6 +278,7 @@ func (g *testRig) nativeRig() *fakeBackend {
 func nativeJob() job.Job { return job.Job{Target: job.TargetMacOS, Command: []string{"true"}} }
 
 func TestNativeArchivesBeforeStop(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	nb := g.nativeRig()
 	pub, key := testClientKey(t)
@@ -303,6 +308,7 @@ func TestNativeArchivesBeforeStop(t *testing.T) {
 }
 
 func TestArtifactsOverLimitRecorded(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	g.backend.artifactsNotKept = artifacts.NotKeptTooLarge
@@ -317,6 +323,7 @@ func TestArtifactsOverLimitRecorded(t *testing.T) {
 }
 
 func TestArtifactsWardenErrorRecorded(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	// The warden's error names the job's file; it is the runner's log's
@@ -349,6 +356,7 @@ func TestArtifactsWardenErrorRecorded(t *testing.T) {
 // The other ways nothing is kept each record a fixed reason, never the
 // warden's own words.
 func TestArtifactsNotKeptReasons(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		setup func(f *fakeBackend)
 		want  string
@@ -384,6 +392,7 @@ func TestArtifactsNotKeptReasons(t *testing.T) {
 // A run whose job left only links, special files or unreadable entries
 // says so.
 func TestArtifactsOnlySkippedRecorded(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	sb := &skippingBackend{fakeBackend: g.backend, skipped: 2}
@@ -411,6 +420,7 @@ func (s *skippingBackend) Artifacts(ctx context.Context, r warden.ArtifactsReque
 }
 
 func TestNoClientKeyDiscards(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	id, rec := g.artifactsRun(nil, map[string]string{"out.txt": "x"}, exitedOK)
 	if rec.Artifacts != nil {
@@ -430,6 +440,7 @@ func TestNoClientKeyDiscards(t *testing.T) {
 // On a Linux host a job owns its artifacts directory and can close it; the
 // runner gives it back before the warden archives it.
 func TestKeepRestoresArtifactsDirAccess(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	g.r.cfg.Backend = BackendWarden
@@ -464,6 +475,7 @@ func TestKeepRestoresArtifactsDirAccess(t *testing.T) {
 // in the warden's root would keep the warden's Stop from moving it back;
 // the runner restores it, and the run ends.
 func TestJobThatClosesItsArtifactsDirStillEnds(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	wsRoot := g.useWorkspaceRoot()
@@ -492,6 +504,7 @@ func TestJobThatClosesItsArtifactsDirStillEnds(t *testing.T) {
 // The Artifacts call follows only a Stop that worked: the job may still be
 // writing until then.
 func TestNoArtifactsBeforeStopSucceeds(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	g.backend.setStopErr(errors.New("warden: stop: containerd is unavailable"))
@@ -518,6 +531,7 @@ func TestNoArtifactsBeforeStopSucceeds(t *testing.T) {
 
 // A guest that never answers can't hold the run's ending open.
 func TestArtifactsDeadline(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.artifactsTimeout = 50 * time.Millisecond
 	pub, _ := testClientKey(t)
@@ -534,6 +548,7 @@ func TestArtifactsDeadline(t *testing.T) {
 // A run whose sandbox was never made has no artifacts to archive: nothing
 // is asked of the guest, and nothing recorded.
 func TestUnstartedRunKeepsNoArtifacts(t *testing.T) {
+	t.Parallel()
 	t.Run("linux", func(t *testing.T) {
 		g := newTestRig(t)
 		pub, _ := testClientKey(t)
@@ -573,6 +588,7 @@ func TestUnstartedRunKeepsNoArtifacts(t *testing.T) {
 }
 
 func TestReconcileRetriesArtifactsAfterRestart(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, key := testClientKey(t)
 	entered := make(chan struct{})
@@ -621,6 +637,7 @@ func TestReconcileRetriesArtifactsAfterRestart(t *testing.T) {
 // A native run the runner was ending when it stopped lost its guest, and
 // with it any artifacts: Reconcile says so.
 func TestReconcileNativeRecordsArtifactsLost(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.nativeRig()
 	pub, _ := testClientKey(t)
@@ -657,6 +674,7 @@ func TestReconcileNativeRecordsArtifactsLost(t *testing.T) {
 }
 
 func TestArtifactsStoredAcrossFilesystemsByCopy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "staging.age"), filepath.Join(dir, "store", "r.age")
 	if err := os.Mkdir(filepath.Dir(dst), 0o700); err != nil {
@@ -730,6 +748,7 @@ func TestArtifactsStoreUnavailableRecorded(t *testing.T) {
 }
 
 func TestRunEndReportsArtifactCounts(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	pub, _ := testClientKey(t)
@@ -750,6 +769,7 @@ func TestRunEndReportsArtifactCounts(t *testing.T) {
 }
 
 func TestArtifactsResultAvailable(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		a    *ArtifactsResult
 		want bool
@@ -767,6 +787,7 @@ func TestArtifactsResultAvailable(t *testing.T) {
 }
 
 func TestLoadConfigArtifactsRoot(t *testing.T) {
+	t.Parallel()
 	trustPath := writeTrustFile(t, t.TempDir(), validTrustFile(t))
 	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
 		"trust_file":"` + trustPath + `","host_key":"/hk"`
@@ -807,6 +828,7 @@ func TestLoadConfigArtifactsRoot(t *testing.T) {
 // The log the sink also gets names the run and the fixed reason; the
 // backend's own words, which can name the job's files, stay in the local log.
 func TestArtifactsErrorStaysOffTheSink(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	local := &logBuffer{}
 	g.r.localLog = slog.New(slog.NewTextHandler(local, nil))
@@ -844,6 +866,7 @@ func (g *testRig) pendingEnding(pub ssh.PublicKey, state State, created time.Tim
 // The result goes on the record as soon as the archive is stored, before
 // the final write: a restart in between must find it there.
 func TestKeptArtifactsRecordedAtOnce(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	e := g.pendingEnding(pub, Exited, time.Now().UTC())
@@ -861,6 +884,7 @@ func TestKeptArtifactsRecordedAtOnce(t *testing.T) {
 // run's final write, finishes the ending without asking again: the staged
 // directory is gone, and a second call would find nothing.
 func TestReconcileKeepsArtifactsRecordedBeforeRestart(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	e := g.pendingEnding(pub, Exited, time.Now().UTC())
@@ -883,6 +907,7 @@ func TestReconcileKeepsArtifactsRecordedBeforeRestart(t *testing.T) {
 // A refusal that arrives as the runner stops is still the answer: it is
 // recorded, not asked again at the next start.
 func TestArtifactsRefusalDuringShutdownSettles(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	e := g.pendingEnding(pub, Exited, time.Now().UTC())
@@ -903,6 +928,7 @@ func TestArtifactsRefusalDuringShutdownSettles(t *testing.T) {
 // another reason may be read later, so the ending is tried again and the
 // files stay.
 func TestUnreadableRecordDiscardsArtifacts(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		spoil   func(t *testing.T, path string)
 		discard bool
@@ -958,6 +984,7 @@ func TestUnreadableRecordDiscardsArtifacts(t *testing.T) {
 // A run still Starting when the runner stopped may have had its sandbox
 // made: Reconcile archives what its job wrote.
 func TestReconcileArchivesStartingRun(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, key := testClientKey(t)
 	e := g.pendingEnding(pub, Starting, time.Now().UTC())
@@ -977,6 +1004,7 @@ func TestReconcileArchivesStartingRun(t *testing.T) {
 // A run whose end could not be written yet is kept as long as one that
 // ends now: an hour-long run's archive for a day.
 func TestExpiryOfRunWhoseEndIsUnwritten(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	e := g.pendingEnding(pub, Running, time.Now().UTC().Add(-time.Hour))
@@ -992,6 +1020,7 @@ func TestExpiryOfRunWhoseEndIsUnwritten(t *testing.T) {
 // Once the copy is in place the archive is stored, even if its source
 // can't be removed (removeStaged tries again).
 func TestArtifactsCopiedButSourceStuck(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	dir := t.TempDir()
 	stage := filepath.Join(dir, "staging")
@@ -1020,6 +1049,7 @@ func TestArtifactsCopiedButSourceStuck(t *testing.T) {
 // The log the sink gets says only whether there were artifacts, how many
 // files and how large; what was left out stays local.
 func TestKeptArtifactsLogLine(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	local := &logBuffer{}
 	g.r.localLog = slog.New(slog.NewTextHandler(local, nil))
@@ -1038,6 +1068,7 @@ func TestKeptArtifactsLogLine(t *testing.T) {
 // can't hold the runner's start, nor a SIGTERM during it: the ending stays
 // pending for the next start.
 func TestReconcileArchiveEndsWithItsContext(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	e := g.pendingEnding(pub, Exited, time.Now().UTC())
@@ -1142,6 +1173,7 @@ func (g *testRig) submitArtifactsRun(pub ssh.PublicKey, files map[string]string)
 }
 
 func TestFetchServesSubmitter(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	id, rec := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
 	want, err := os.ReadFile(s.r.artifactPath(id))
@@ -1192,6 +1224,7 @@ func TestFetchServesSubmitter(t *testing.T) {
 }
 
 func TestOtherKeySeesNoArtifacts(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	other, _ := s.dial()
 	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
@@ -1239,6 +1272,7 @@ func TestOtherKeySeesNoArtifacts(t *testing.T) {
 }
 
 func TestFetchPendingWhileTearingDown(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	other, _ := s.dial()
 	entered, release := holdArtifacts(t, s.backend)
@@ -1269,6 +1303,7 @@ func TestFetchPendingWhileTearingDown(t *testing.T) {
 }
 
 func TestAttachWaitsForArtifacts(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	other, _ := s.dial()
 	entered, release := holdArtifacts(t, s.backend)
@@ -1326,6 +1361,7 @@ func TestAttachWaitsForArtifacts(t *testing.T) {
 }
 
 func TestFetchNotKept(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	other, _ := s.dial()
 	s.backend.artifactsNotKept = artifacts.NotKeptTooLarge
@@ -1343,6 +1379,7 @@ func TestFetchNotKept(t *testing.T) {
 }
 
 func TestFetchUnknownRun(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	const unknown = "r-0000000000000009"
 	for _, command := range []string{"artifacts", "artifacts-done"} {
@@ -1361,6 +1398,7 @@ func TestFetchUnknownRun(t *testing.T) {
 }
 
 func TestFetchMissingArchive(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
 	if err := os.Remove(s.r.artifactPath(id)); err != nil {
@@ -1380,6 +1418,7 @@ func TestFetchMissingArchive(t *testing.T) {
 }
 
 func TestCancelWhileArchivingSucceeds(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	// Long enough that the archive, which this Cancel's stop sets off,
 	// has begun when the wait runs out; the archive is held past it.
@@ -1423,6 +1462,7 @@ func TestCancelWhileArchivingSucceeds(t *testing.T) {
 }
 
 func TestDefaultArtifactsWaitCoversArchiving(t *testing.T) {
+	t.Parallel()
 	if defaultArtifactsWait < defaultArtifactsTimeout+defaultPadResultWait {
 		t.Errorf("defaultArtifactsWait %v is shorter than one Artifacts call (%v) and the pads after it (%v)", defaultArtifactsWait, defaultArtifactsTimeout, defaultPadResultWait)
 	}
@@ -1434,6 +1474,7 @@ func TestDefaultArtifactsWaitCoversArchiving(t *testing.T) {
 // A Stop that keeps failing holds back the archive of a run that is not
 // native, so attach gives up on its artifacts as it does on its output.
 func TestAttachDoesNotWaitForArtifactsBehindAFailingStop(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.outputWait = 100 * time.Millisecond
 	s.backend.setStopErr(errors.New("warden: dial unix: connection refused"))
@@ -1464,6 +1505,7 @@ func TestAttachDoesNotWaitForArtifactsBehindAFailingStop(t *testing.T) {
 // rest of the teardown. The teardown here is held after the archive by a
 // final record write that fails until the test lets it through.
 func TestAttachDoesNotWaitForTeardownWhenNoArtifacts(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	s := newSSHRig(t)
 	s.r.artifactsWait = time.Minute
@@ -1519,6 +1561,7 @@ func TestAttachDoesNotWaitForTeardownWhenNoArtifacts(t *testing.T) {
 // Once a Stop fails, attach stops waiting for the artifacts and keeps only
 // the pads' shorter wait.
 func TestTeardownWaitDropsArtifactsWhenStopFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.padResultWait = 200 * time.Millisecond
 	g.r.artifactsWait = time.Minute
@@ -1548,6 +1591,7 @@ func TestTeardownWaitDropsArtifactsWhenStopFails(t *testing.T) {
 // Artifacts recorded before the pads are published keep the artifacts'
 // deadline for the pads that follow them.
 func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterIt(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.padResultWait = 100 * time.Millisecond
 	g.r.artifactsWait = time.Minute
@@ -1578,6 +1622,7 @@ func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterIt(t *testing.T) {
 // read again: the artifacts are not called pending when the record says
 // the teardown is done.
 func TestArtifactsToComeRereadsAStaleRecord(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	stale := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
@@ -1607,6 +1652,7 @@ func TestArtifactsToComeRereadsAStaleRecord(t *testing.T) {
 // out, keeps the artifacts' deadline for the pads that follow, as
 // artifacts recorded do.
 func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterNone(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.padResultWait = 100 * time.Millisecond
 	g.r.artifactsWait = time.Minute
@@ -1633,6 +1679,7 @@ func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterNone(t *testing.T) {
 // A Stop that works on a retry during the wait brings the artifacts'
 // deadline back, and it holds for the pads after the archive.
 func TestTeardownWaitResumesArtifactsDeadlineAfterStopRetry(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.padResultWait = 100 * time.Millisecond
 	g.r.artifactsWait = time.Minute
@@ -1695,6 +1742,7 @@ func (g *testRig) assertArchiveKept(id string) {
 }
 
 func TestSweepDeletesExpired(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	old, _ := g.artifactsRun(pub, map[string]string{"out.txt": "old"}, exitedOK)
@@ -1715,6 +1763,7 @@ func TestSweepDeletesExpired(t *testing.T) {
 // A record whose archive went without it saying so is marked all the
 // same: the record is what is served from.
 func TestSweepMarksAnArchiveAlreadyGone(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
@@ -1738,6 +1787,7 @@ func TestSweepMarksAnArchiveAlreadyGone(t *testing.T) {
 }
 
 func TestReconcileStartsTheSweeper(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
@@ -1762,6 +1812,7 @@ func TestReconcileStartsTheSweeper(t *testing.T) {
 }
 
 func TestDefaultArtifactSweepEvery(t *testing.T) {
+	t.Parallel()
 	if defaultArtifactSweepEvery != time.Minute {
 		t.Errorf("defaultArtifactSweepEvery %v, want a minute", defaultArtifactSweepEvery)
 	}
@@ -1771,6 +1822,7 @@ func TestDefaultArtifactSweepEvery(t *testing.T) {
 }
 
 func TestDropArtifactsOfRevokedKey(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	a, _ := testClientKey(t)
 	b, _ := testClientKey(t)
@@ -1793,6 +1845,7 @@ func TestDropArtifactsOfRevokedKey(t *testing.T) {
 }
 
 func TestReconcileRemovesOrphanArchives(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	kept, _ := g.artifactsRun(pub, map[string]string{"out.txt": "kept"}, exitedOK)
@@ -1854,6 +1907,7 @@ func TestReconcileRemovesOrphanArchives(t *testing.T) {
 // An archive whose run is still being ended may be on its way into the
 // store, its record not yet written: the sweep leaves it.
 func TestOrphanSweepLeavesRunsBeingEnded(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	key := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
@@ -1874,6 +1928,7 @@ func TestOrphanSweepLeavesRunsBeingEnded(t *testing.T) {
 }
 
 func TestFetchRefusesExpiredArchive(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	id, _ := s.artifactsRun(s.clientKey, map[string]string{"out.txt": "hello\n"}, exitedOK)
 	at := time.Now().UTC().Add(-time.Second)
@@ -1893,6 +1948,7 @@ func TestFetchRefusesExpiredArchive(t *testing.T) {
 // A record no longer available by the time the fetch finds its file gone
 // (an expiry got there first) is not logged as a missing archive.
 func TestArtifactsMissingLogsOnlyWhatItRecords(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
 	id, _ := g.artifactsRun(pub, map[string]string{"out.txt": "x"}, exitedOK)
@@ -1911,6 +1967,7 @@ func TestArtifactsMissingLogsOnlyWhatItRecords(t *testing.T) {
 // A run that ends after its submitter's key was revoked keeps nothing to
 // fetch: the runner remembers the keys it was told of.
 func TestArchiveOfRevokedKeyIsDropped(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	a, _ := testClientKey(t)
 	b, _ := testClientKey(t)

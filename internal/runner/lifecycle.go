@@ -278,6 +278,26 @@ func New(cfg Config, b Backend) *Runner {
 	return r
 }
 
+// SetPollInterval overrides how often running jobs' status is polled. Non-positive
+// values are ignored, preserving the default. Intended for tests.
+func (r *Runner) SetPollInterval(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	r.poll = d
+}
+
+// SetLogger overrides the runner's loggers (including the run store's logger).
+// A nil logger is ignored. Intended for tests that isolate runner logs per rig.
+func (r *Runner) SetLogger(l *slog.Logger) {
+	if l == nil {
+		return
+	}
+	r.log = l
+	r.localLog = l
+	r.store.Log = l
+}
+
 // openPads opens the pads store at cfg.PadsRoot and checks, once, whether
 // its filesystem clones files or pads are plain copies, and whether runs'
 // clones can be moved into it to publish them.
