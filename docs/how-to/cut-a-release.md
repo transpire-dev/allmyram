@@ -6,8 +6,8 @@ the workflow builds, checks, signs and notarizes the binaries and the Mac
 app, Hoard, then waits for you to try them. Once you accept them, it tags
 the commit and publishes the release on the [releases
 page](https://github.com/transpire-dev/allmyram/releases). The tag reaches
-GitHub only then, so a run that fails or that you cancel leaves no tag and
-no release. Release builds happen only in GitHub Actions. You need a clean
+GitHub only then, so a run that fails, or that you cancel, before you
+approve `publish` leaves no tag and no release. Release builds happen only in GitHub Actions. You need a clean
 checkout of main, `gh` signed in to GitHub, and push access to both
 remotes: `github` (the public repository, `transpire-dev/allmyram`) and
 `origin`.
@@ -101,7 +101,9 @@ allmyram, with anything they must do before upgrading first.
     gh run watch RUN_ID --repo transpire-dev/allmyram --exit-status
     ```
 
-    `RUN_ID` is the number in the list's ID column. The run checks the
+    `RUN_ID` is the number in the list's ID column; the run's title,
+    `Release vX.Y.Z`, names its version, so check it before you approve
+    anything. The run checks the
     version again and that its tag is not on GitHub, then vets and tests
     the code, builds the linux/amd64 and darwin/arm64 binaries and Hoard,
     checks that each binary's version is exactly the version, signs the
@@ -169,7 +171,10 @@ laptop](set-up-the-laptop.md#upgrade-the-laptop).
 
 While the run waits at `publish`, try the files it will publish. Use a Mac
 other than the one that built it, and download with a browser, as an owner
-would, so that macOS quarantines the download and Gatekeeper checks it:
+would, so that macOS quarantines the download and Gatekeeper checks it.
+Moving the new Hoard to Applications replaces any Hoard there, and the
+command it installs, so on a Mac you use, reinstall the published Hoard
+afterwards if you cancel the run:
 
 1. Open the run's page on GitHub in Safari and download the `final`
    artifact from its Artifacts list.
@@ -198,11 +203,11 @@ quarantine, so it checks the signature but not Gatekeeper:
 gh run download RUN_ID --repo transpire-dev/allmyram --name final
 chmod +x allmyram
 codesign --verify --strict --verbose=2 allmyram
-allmyram --version
+./allmyram --version
 ```
 
 The `chmod` is needed because a workflow artifact loses the executable
-bit. `--version` should print `allmyram vX.Y.Z`.
+bit. The first line of `--version` should be `allmyram vX.Y.Z`.
 
 ## Approve the jobs
 
@@ -279,17 +284,22 @@ pushed tag.
 - If `gh workflow run` failed, check with `gh run list --repo
   transpire-dev/allmyram --workflow release.yml --limit 1` whether a run
   started anyway before running `just release` again.
-- If the run failed before `publish`, or you cancelled it, there is no tag
-  and no release. If the code or the workflow needs a fix, fix it on main,
+- If the run failed before `publish`, or you cancelled it before approving
+  `publish`, there is no tag and no release. If the code or the workflow needs a fix, fix it on main,
   push main to GitHub, wait for CI, and run `just release vX.Y.Z` again
   with the same version. If the run failed for a reason outside the code,
   such as a download that timed out, re-run it: `gh run rerun RUN_ID --repo
   transpire-dev/allmyram`, and approve the jobs again. A re-run builds the
   same commit, even if main has moved. If only `notarize` timed out, use
   `--failed` as in [Approve the jobs](#approve-the-jobs).
-- If `publish` failed, re-run it with `--failed` and approve it again. It
-  finds the tag it pushed the first time, on the same commit, deletes any
-  draft and starts the release over.
+- If `publish` failed or was cancelled, check whether it pushed the tag:
+  `git ls-remote --tags github vX.Y.Z`. Either way, re-run it and approve
+  it again: `gh run rerun RUN_ID --repo transpire-dev/allmyram --failed`
+  after a failure, or after a cancel `gh run rerun --job JOB_ID --repo
+  transpire-dev/allmyram`, with `publish`'s ID from `gh run view RUN_ID
+  --repo transpire-dev/allmyram`. It finds the tag it pushed the first
+  time, on the same commit, deletes any draft and starts the release over.
+  Once the tag is on GitHub, a new run for that version is refused.
 - If the tag is on GitHub but the release can't be finished from that run,
   the version is used. Fix main and cut the next patch version: after a
   failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`

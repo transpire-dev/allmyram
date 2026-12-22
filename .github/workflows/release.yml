@@ -1,4 +1,6 @@
 name: Release
+# Names the version in the run list, so `gh run list` tells one release's run from another's.
+run-name: Release ${{ inputs.version }}
 
 # Started by `just release vX.Y.Z`, which runs this by hand on main with
 # the version as input. Pushing a tag starts nothing. build checks the
@@ -19,7 +21,10 @@ name: Release
 #
 # publish names the `publish` environment, which holds no secrets and
 # needs the owner's approval: it is the owner's chance to try the `final`
-# files before anything is public. It pushes the tag, on the run's commit,
+# files before there is a tag or a release. (The `final` artifact itself
+# is visible to anyone signed in to GitHub who opens the run, as every
+# artifact of a public repository's runs is.) It pushes the tag, on the
+# run's commit,
 # then creates the release as a draft and publishes it once every file is
 # uploaded, so a failed run leaves at most a draft; re-running publish
 # finds its own tag, deletes the draft and starts over.
@@ -327,6 +332,13 @@ jobs:
     if: ${{ !inputs.bad_notary_key }}
     runs-on: ubuntu-latest
     environment: publish
+    # Two runs for one version and commit both pass build. Without this,
+    # the second publish would take the first's tag for its own and
+    # delete the first's draft while it uploads. With it, the second
+    # waits, then finds the release published and stops.
+    concurrency:
+      group: publish-${{ inputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write

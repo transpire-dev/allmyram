@@ -620,9 +620,10 @@ vm-image-publish REPO="transpire-dev/allmyram":
       "${assets[@]}"
 
 # Every check runs before anything starts, and each refusal is one line. CI must have passed on the commit on GitHub
-# first, so the release run is unlikely to fail; a run that fails costs nothing but time, as the tag reaches GitHub only
-# when its publish job is approved. git ls-remote takes one remote at a time, so each is asked in turn. The run builds
-# github/main's HEAD, which the checks say is this checkout's HEAD.
+# first, so the release run is unlikely to fail. A run that fails before its publish job pushes the tag costs nothing but
+# time and can be started again with the same version; once the tag is pushed, re-run that run's failed publish job.
+# git ls-remote takes one remote at a time, so each is asked in turn. The run builds github/main's HEAD, which the
+# checks say is this checkout's HEAD.
 [group('release')]
 [doc("Start the release workflow on main for VERSION (vX.Y.Z); it tags and publishes once you approve. Use on main, clean and pushed to github, once CI has passed on it.")]
 release VERSION:
