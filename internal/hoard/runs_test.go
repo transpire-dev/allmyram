@@ -1109,3 +1109,370 @@ func TestRunsLedgerAloneWithoutASinkName(t *testing.T) {
 		}
 	}
 }
+
+// usualCommand is the command of the runs in the usual-time tests.
+var usualCommand = []string{"go", "test", "./..."}
+
+// pastRun is the lines of run n on alpha of usualCommand in repo-a,
+// submitted at at and started 10 seconds later, that completed with exit
+// code 0 after took: a run that can be another's history.
+func pastRun(n int, at time.Time, took time.Duration) []ledger.Line {
+	key := fmt.Sprintf("h%d", n)
+	started := at.Add(10 * time.Second)
+	submit := submitLine(key, "alpha", "repo-a", at)
+	submit.Submit.Command = slices.Clone(usualCommand)
+	return []ledger.Line{
+		submit,
+		startedLine(key, rid(n), "alpha", started),
+		clientEndLine(key, rid(n), "alpha", started.Add(took), ledger.End{State: "Exited", Reason: "Completed"}),
+	}
+}
+
+// currentRun is the submit and started lines of run n on alpha of
+// usualCommand in repo-a, started at started and submitted 10 seconds
+// before.
+func currentRun(n int, started time.Time) []ledger.Line {
+	return pastRun(n, started.Add(-10*time.Second), 0)[:2]
+}
+
+// fiveAt2m appends five runs that make a usual time of 2m and a threshold
+// of 7m for a run submitted from testNow - 12h on: one a day for the five
+// days before testNow - 12h.
+func fiveAt2m(t *testing.T, h *Hoard) {
+	t.Helper()
+	appendLines(t, h, fiveAt2mLines()...)
+}
+
+// fiveAt2mLines is the lines fiveAt2m appends.
+func fiveAt2mLines() []ledger.Line {
+	var lines []ledger.Line
+	for n := 1; n <= 5; n++ {
+		lines = append(lines, pastRun(n, testNow.Add(-12*time.Hour-time.Duration(n)*24*time.Hour), 2*time.Minute)...)
+	}
+	return lines
+}
+
+// onRunner is lines with every runner named runner.
+func onRunner(lines []ledger.Line, runner string) []ledger.Line {
+	for i := range lines {
+		lines[i].Runner = runner
+	}
+	return lines
+}
+
+// usualText is r's usual time and the moment it becomes overdue, as a test
+// compares them.
+func usualText(r Run) string {
+	usual, at := "none", "none"
+	if r.UsualSeconds != nil {
+		usual = fmt.Sprint(*r.UsualSeconds)
+	}
+	if r.OverdueAt != nil {
+		at = r.OverdueAt.UTC().Format(TimeLayout)
+	}
+	return "usual " + usual + ", overdue at " + at
+}
+
+// usualAt2m is usualText for a run started at started whose history makes
+// a usual time of 2m and a threshold of 7m.
+func usualAt2m(started time.Time) string {
+	return "usual 120, overdue at " + started.Add(7*time.Minute).UTC().Format(TimeLayout)
+}
+
+func TestRunsUsualTimeFromEarlierWeeks(t *testing.T) {
+	// The list's window is the last 24 hours, from Sunday 2026-12-13
+	// 22:00 in week 50; its three runs are in week 51. Their history lies
+	// in weeks 46 to 50, most of it before the window and the week more
+	// Runs reads for the sink's endings.
+	f := &fakeLaptop{sink: "collector", answer: sinkWith(t, nil, []sinkquery.ActiveRun{
+		activeRow("alpha", rid(100), 5, 1), activeRow("alpha", rid(101), 5, 1), activeRow("alpha", rid(102), 5, 1),
+	})}
+	h := newTestHoard(t, f, testNow)
+	for i, daysAgo := range []int{3, 9, 16, 22, 29} {
+		appendLines(t, h, pastRun(i+1, testNow.Add(-time.Duration(daysAgo)*24*time.Hour), 2*time.Minute)...)
+	}
+	started := map[string]time.Time{
+		rid(100): testNow.Add(-36*time.Minute + 123), rid(101): testNow.Add(-5 * time.Minute), rid(102): testNow.Add(-3 * time.Hour),
+	}
+	for n := 100; n <= 102; n++ {
+		appendLines(t, h, currentRun(n, started[rid(n)])...)
+	}
+	if weeks, err := os.ReadDir(h.dir.File("ledger")); err != nil || len(weeks) != 6 {
+		t.Fatalf("the ledger has %d week files (%v); want 6", len(weeks), err)
+	}
+
+	for _, filter := range []RunsFilter{{Since: testNow.Add(-24 * time.Hour)}, {Since: testNow.Add(-24 * time.Hour), NoSink: true}} {
+		q := h.newRunsQuery(filter)
+		list := q.runs(context.Background())
+		if got, want := runIDs(list), rid(101)+" "+rid(100)+" "+rid(102); got != want {
+			t.Errorf("NoSink %v: runs = %s; want %s, the window's", filter.NoSink, got, want)
+			continue
+		}
+		for _, r := range list.Runs {
+			if got, want := usualText(r), usualAt2m(started[r.RunID]); got != want {
+				t.Errorf("NoSink %v: %s (%s): %s; want %s", filter.NoSink, r.RunID, r.State, got, want)
+			}
+		}
+		// Only a run the sink says is running is overdue: one the ledger
+		// alone has as started may have ended unseen, as a detached run
+		// does.
+		r := runByID(t, list, rid(100))
+		if got, want := r.Overdue(testNow), !filter.NoSink; got != want {
+			t.Errorf("NoSink %v: %s (%s) overdue = %v; want %v", filter.NoSink, r.RunID, r.State, got, want)
+		}
+		if q.historyReads != 1 {
+			t.Errorf("NoSink %v: the history weeks were read %d times; want once for the list", filter.NoSink, q.historyReads)
+		}
+		if len(list.Ledger.UnreadFiles) != 0 || list.Ledger.SkippedLines != 0 {
+			t.Errorf("NoSink %v: Ledger = %+v; want nothing unread", filter.NoSink, list.Ledger)
+		}
+	}
+}
+
+func TestRunsUsualTimeMatchesOnlyTheSameRun(t *testing.T) {
+	started := testNow.Add(-36 * time.Minute)
+	submitted := started.Add(-10 * time.Second)
+	fifth := func(change func([]ledger.Line)) func() []ledger.Line {
+		return func() []ledger.Line {
+			l := pastRun(5, testNow.Add(-5*24*time.Hour), 2*time.Minute)
+			change(l)
+			return l
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		fifth func() []ledger.Line // the run beside four that match
+		usual bool
+	}{
+		{"a fifth that matches", fifth(func([]ledger.Line) {}), true},
+		{"submitted 30 days before to the nanosecond", func() []ledger.Line { return pastRun(5, submitted.Add(-HistoryWindow), 2*time.Minute) }, true},
+		{"submitted a nanosecond more than 30 days before", func() []ledger.Line { return pastRun(5, submitted.Add(-HistoryWindow-1), 2*time.Minute) }, false},
+		{"submitted after the run", func() []ledger.Line { return pastRun(5, testNow.Add(-20*time.Minute), 2*time.Minute) }, false},
+		{"another repo", fifth(func(l []ledger.Line) { l[0].Submit.RepoKey = "repo-b" }), false},
+		{"a longer command", fifth(func(l []ledger.Line) { l[0].Submit.Command = append(l[0].Submit.Command, "-v") }), false},
+		{"a shorter command", fifth(func(l []ledger.Line) { l[0].Submit.Command = l[0].Submit.Command[:2] }), false},
+		{"the command truncated", fifth(func(l []ledger.Line) { l[0].Submit.CommandTruncated = true }), false},
+		{"the command removed", fifth(func(l []ledger.Line) { l[0].Submit.Command, l[0].Submit.CommandTruncated = []string{}, true }), false},
+		{"the macOS target", fifth(func(l []ledger.Line) { l[0].Submit.Target = "macos" }), false},
+		{"another runner", fifth(func(l []ledger.Line) { onRunner(l, "bravo") }), false},
+		{"exit code 1", fifth(func(l []ledger.Line) { l[2].End.Reason, l[2].End.ExitCode = "Error", 1 }), false},
+		{"cancelled", fifth(func(l []ledger.Line) { l[2].End.Reason = "Cancelled" }), false},
+		{"timed out", fifth(func(l []ledger.Line) { l[2].End.Reason = "TimedOut" }), false},
+		{"refused", func() []ledger.Line {
+			l := pastRun(5, testNow.Add(-5*24*time.Hour), 2*time.Minute)
+			return []ledger.Line{l[0], clientEndLine(l[0].Key, "", "alpha", l[0].Time.Add(time.Second), ledger.End{Reason: ledger.ReasonRefused})}
+		}, false},
+		{"not ended", func() []ledger.Line { return pastRun(5, testNow.Add(-5*24*time.Hour), 2*time.Minute)[:2] }, false},
+		{"ended before it started", fifth(func(l []ledger.Line) { l[2].Time = l[1].Time.Add(-time.Second) }), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newTestHoard(t, &fakeLaptop{}, testNow)
+			for n := 1; n <= 4; n++ {
+				appendLines(t, h, pastRun(n, testNow.Add(-time.Duration(n)*24*time.Hour), 2*time.Minute)...)
+			}
+			appendLines(t, h, c.fifth()...)
+			appendLines(t, h, currentRun(100, started)...)
+			list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+			want := "usual none, overdue at none"
+			if c.usual {
+				want = usualAt2m(started)
+			}
+			if got := usualText(runByID(t, list, rid(100))); got != want {
+				t.Errorf("%s; want %s", got, want)
+			}
+		})
+	}
+}
+
+func TestRunsUsualTimeNotForATruncatedOrRemovedCommand(t *testing.T) {
+	for name, change := range map[string]func(*ledger.Submit){
+		"truncated": func(s *ledger.Submit) { s.CommandTruncated = true },
+		"removed":   func(s *ledger.Submit) { s.Command, s.CommandTruncated = []string{}, true },
+		"empty":     func(s *ledger.Submit) { s.Command = []string{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The run and its five would-be history runs all have the same
+			// command, changed alike.
+			h := newTestHoard(t, &fakeLaptop{}, testNow)
+			for n := 1; n <= 5; n++ {
+				l := pastRun(n, testNow.Add(-time.Duration(n)*24*time.Hour), 2*time.Minute)
+				change(l[0].Submit)
+				appendLines(t, h, l...)
+			}
+			l := currentRun(100, testNow.Add(-36*time.Minute))
+			change(l[0].Submit)
+			appendLines(t, h, l...)
+			list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+			if got := usualText(runByID(t, list, rid(100))); got != "usual none, overdue at none" {
+				t.Errorf("%s; want none", got)
+			}
+		})
+	}
+}
+
+func TestRunsUsualTimeIsPerRunner(t *testing.T) {
+	// Five runs on alpha give a run on bravo no usual time.
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	fiveAt2m(t, h)
+	appendLines(t, h, onRunner(currentRun(100, testNow.Add(-36*time.Minute)), "bravo")...)
+	list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+	if got := usualText(runByID(t, list, rid(100))); got != "usual none, overdue at none" {
+		t.Errorf("%s; want none", got)
+	}
+}
+
+func TestRunsUsualTimeOfTheNewestTen(t *testing.T) {
+	// Ten at 4m, then ten at 2m. The newest ten give a median of 2m; all
+	// twenty would give 3m, halfway between the tenth and eleventh.
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	for n := 1; n <= 20; n++ {
+		took := 2 * time.Minute
+		if n > 10 {
+			took = 4 * time.Minute
+		}
+		appendLines(t, h, pastRun(n, testNow.Add(-time.Duration(n)*time.Hour), took)...)
+	}
+	started := testNow.Add(-10 * time.Minute)
+	appendLines(t, h, currentRun(100, started)...)
+	list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+	if got, want := usualText(runByID(t, list, rid(100))), usualAt2m(started); got != want {
+		t.Errorf("%s; want %s", got, want)
+	}
+}
+
+func TestRunsUsualTimeAfterNewerRefusals(t *testing.T) {
+	// Five successes, then six newer refusals of the same command: the
+	// refusals are no history, so they do not push the successes out of
+	// the newest ten.
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	fiveAt2m(t, h)
+	for n := 1; n <= 6; n++ {
+		at := testNow.Add(-time.Duration(n) * time.Hour)
+		submit := submitLine(fmt.Sprintf("refused%d", n), "alpha", "repo-a", at)
+		submit.Submit.Command = slices.Clone(usualCommand)
+		appendLines(t, h, submit, clientEndLine(submit.Key, "", "alpha", at.Add(time.Second), ledger.End{Reason: ledger.ReasonRefused}))
+	}
+	started := testNow.Add(-10 * time.Minute)
+	appendLines(t, h, currentRun(100, started)...)
+	list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+	if got, want := usualText(runByID(t, list, rid(100))), usualAt2m(started); got != want {
+		t.Errorf("%s; want %s", got, want)
+	}
+}
+
+func TestRunsUsualTimeTakesTheSinksDuration(t *testing.T) {
+	// The laptop saw each history run take 10m from start to end; the
+	// sink's record, which DurationSeconds prefers, says 2m.
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	for n := 1; n <= 5; n++ {
+		at := testNow.Add(-time.Duration(n) * 24 * time.Hour)
+		appendLines(t, h, pastRun(n, at, 10*time.Minute)...)
+		created := at.Add(time.Minute)
+		appendLines(t, h, ledger.Line{Kind: ledger.KindEnded, Time: created.Add(2 * time.Minute), RunID: rid(n), Runner: "alpha", End: &ledger.End{
+			Reason: "Completed", From: ledger.FromSink, Sink: &ledger.SinkEnd{Created: created, Finished: created.Add(2 * time.Minute)},
+		}})
+	}
+	started := testNow.Add(-10 * time.Minute)
+	appendLines(t, h, currentRun(100, started)...)
+	list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+	if got, want := usualText(runByID(t, list, rid(100))), usualAt2m(started); got != want {
+		t.Errorf("%s; want %s", got, want)
+	}
+}
+
+func TestRunsWithAnUnreadableHistoryWeek(t *testing.T) {
+	skipAsRoot(t)
+	// Week 47's file is needed only for history. It cannot be read, so the
+	// run has less history, and the list says nothing of it.
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	fiveAt2m(t, h)
+	appendLines(t, h, currentRun(100, testNow.Add(-36*time.Minute))...)
+	if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	list := h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-24 * time.Hour), NoSink: true})
+	if got := mustJSON(t, list.Ledger); got != `{"skipped_lines":0,"unread_files":[]}` {
+		t.Errorf("Ledger = %s; want nothing unread", got)
+	}
+	if got := usualText(runByID(t, list, rid(100))); got != usualAt2m(testNow.Add(-36*time.Minute)) {
+		t.Errorf("%s; want the five runs' usual time", got)
+	}
+
+	// A week inside the window that cannot be read is reported as before.
+	if err := os.Chmod(h.dir.File(filepath.Join("ledger", "2026-W50.jsonl")), 0); err != nil {
+		t.Fatal(err)
+	}
+	list = h.Runs(context.Background(), RunsFilter{Since: testNow.Add(-24 * time.Hour), NoSink: true})
+	if got := list.Ledger.UnreadFiles; !slices.Equal(got, []string{"2026-W50.jsonl"}) {
+		t.Errorf("unread files = %v; want [2026-W50.jsonl]", got)
+	}
+}
+
+func TestRunsEndedRunKeepsItsUsualTime(t *testing.T) {
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	fiveAt2m(t, h)
+	appendLines(t, h, pastRun(100, testNow.Add(-time.Hour), 40*time.Minute)...)
+	list := h.Runs(context.Background(), RunsFilter{NoSink: true})
+	r := runByID(t, list, rid(100))
+	if got := usualText(r); got != "usual 120, overdue at none" {
+		t.Errorf("%s; want usual 120 and no overdue_at", got)
+	}
+	if r.Overdue(testNow) {
+		t.Error("an ended run is overdue")
+	}
+	got := mustJSON(t, r)
+	if !strings.Contains(got, `"usual_seconds":120`) || strings.Contains(got, "overdue_at") {
+		t.Errorf("JSON = %s; want usual_seconds 120 and no overdue_at", got)
+	}
+}
+
+func TestRunCarriesItsUsualTime(t *testing.T) {
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	fiveAt2m(t, h)
+	started := testNow.Add(-36 * time.Minute)
+	appendLines(t, h, currentRun(100, started)...)
+	r, _, err := h.Run(context.Background(), rid(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := usualText(r), usualAt2m(started); got != want {
+		t.Errorf("%s; want %s", got, want)
+	}
+}
+
+func TestRunOverdue(t *testing.T) {
+	at := Time{testNow.Add(-time.Minute)}
+	for _, c := range []struct {
+		state     string
+		overdueAt *Time
+		now       time.Time
+		want      bool
+	}{
+		{StateRunning, &at, testNow, true},
+		{StateRunning, &at, at.Time, false}, // at overdue_at, not after it
+		{StateRunning, &at, at.Add(-time.Second), false},
+		{StateRunning, nil, testNow, false},
+		{ledger.StateStarted, &at, testNow, false},
+		{StateUnknown, &at, testNow, false},
+		{ledger.StateNoReply, &at, testNow, false},
+		{ledger.StateEnded, &at, testNow, false},
+	} {
+		r := Run{Run: ledger.Run{State: c.state}, OverdueAt: c.overdueAt}
+		if got := r.Overdue(c.now); got != c.want {
+			t.Errorf("%s with overdue_at %v at %v: Overdue = %v; want %v", c.state, c.overdueAt, c.now, got, c.want)
+		}
+	}
+	elsewhere := Run{Run: ledger.Run{State: StateRunning}, Elsewhere: true, OverdueAt: &at}
+	if elsewhere.Overdue(testNow) {
+		t.Error("a run from elsewhere is overdue")
+	}
+}
+
+func TestRunJSONOverdueAt(t *testing.T) {
+	usual := 120.0
+	at := Time{time.Date(2026, 12, 14, 21, 31, 0, 123, time.FixedZone("PST", -8*3600))}
+	got := mustJSON(t, Run{Run: ledger.Run{State: StateRunning}, UsualSeconds: &usual, OverdueAt: &at})
+	if want := `"usual_seconds":120,"overdue_at":"2026-12-15T05:31:00.000000123Z"`; !strings.Contains(got, want) {
+		t.Errorf("JSON = %s; want %s in it", got, want)
+	}
+}

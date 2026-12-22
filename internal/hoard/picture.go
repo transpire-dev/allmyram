@@ -37,6 +37,10 @@ type picture struct {
 	runs  []ledger.Run    // lines folded, newest first
 	byID  map[string]int  // run ID → index in runs
 	byKey map[string]int  // key → index in runs
+	// history is the runs that can be the history of a run the picture
+	// sends: those of runs as each refold finds them, and any older that
+	// addHistory gave. The trim forgets those no run it could send reaches.
+	history history
 
 	runners map[string]*heard // by name: the runners the sink has heard since it started
 	unheard RunnerState       // the state of a runner it has not: "" while the sink is young
@@ -76,7 +80,7 @@ type heard struct {
 func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known map[string]bool, ledgerWhole bool) *picture {
 	p := &picture{
 		ex: ex, sinkName: sinkName, ledgerWhole: ledgerWhole, known: map[string]time.Time{},
-		lines: slices.Clone(lines), seen: map[string]bool{},
+		lines: slices.Clone(lines), seen: map[string]bool{}, history: history{},
 		runners: map[string]*heard{}, unheard: RunnerQuiet,
 		held: map[string]Run{}, endedElsewhere: map[string]time.Time{}, saved: map[string]bool{},
 		endings: map[string]sinkquery.RunEnd{},
@@ -93,6 +97,14 @@ func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known m
 	}
 	p.refold()
 	return p
+}
+
+// addHistory adds to the picture's history those of runs, folded from
+// ledger lines older than its own, that can be another run's history.
+func (p *picture) addHistory(runs []ledger.Run) {
+	for _, r := range runs {
+		p.history.note(r)
+	}
 }
 
 // setExpiries replaces the laptop's files the picture's objects are built
@@ -520,13 +532,15 @@ func (p *picture) sinkRun(runID, runner string, now time.Time) (string, Run, boo
 }
 
 // ledgerRun is the ledger's run at index i of p.runs as Runs would give it
-// now: folded, with its runner's latest reading, and its figures.
+// now: folded, with its runner's latest reading, its figures and its usual
+// time.
 func (p *picture) ledgerRun(i int, now time.Time) Run {
 	r := Run{Run: p.runs[i]}
 	if r.RunID != "" {
 		r = p.withLive(r)
 	}
 	fillFigures(&r, now)
+	p.history.fill(&r)
 	return r
 }
 
@@ -586,6 +600,7 @@ func (p *picture) trim() {
 	}
 	p.lastTrim = now
 	cutoff := now.Add(-pictureSpan)
+	p.history.forget(cutoff.Add(-HistoryWindow))
 	// The held heartbeats do not change while the trim runs.
 	listed := p.listedRuns()
 	defer p.trimHeld(listed)
@@ -680,11 +695,13 @@ func (p *picture) send(id string, r Run, now time.Time) Event {
 	return Event{Type: EventRun, Time: Time{now}, Run: &r}
 }
 
-// refold folds p.lines into p.runs and indexes them.
+// refold folds p.lines into p.runs, indexes them, and notes them in the
+// history.
 func (p *picture) refold() {
 	p.runs = ledger.Runs(p.lines)
 	p.byID, p.byKey = map[string]int{}, map[string]int{}
 	for i, r := range p.runs {
+		p.history.note(r)
 		if r.RunID != "" {
 			p.byID[r.RunID] = i
 		}

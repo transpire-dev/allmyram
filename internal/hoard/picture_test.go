@@ -637,7 +637,10 @@ func TestPictureTrimsRunsThatEndedLongAgo(t *testing.T) {
 	current := append(startedRun("k0", rid(2), testNow.Add(-7*24*time.Hour)), clientEndLine("k0", rid(2), "alpha", testNow.Add(-7*24*time.Hour+time.Hour), end))
 	current = append(current, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
 	p := newTestPicture(append(slices.Clone(old), current...)...)
+	// The twin has the old runs as history only, as Watch gives a picture
+	// the lines older than its own: they still make k1's usual time.
 	twin := newTestPicture(current...)
+	twin.addHistory(ledger.Runs(old))
 	clock := testNow
 	p.clock = func() time.Time { return clock }
 	twin.clock = p.clock
@@ -658,7 +661,8 @@ func TestPictureTrimsRunsThatEndedLongAgo(t *testing.T) {
 		t.Errorf("%d lines seen after the hour; want %d", len(p.seen), len(current))
 	}
 
-	// k1's events are as a picture that never held the old runs gives them.
+	// k1's events are as a picture that never held the old runs' lines
+	// gives them.
 	followLine(t, twin, snapshotLine(sinkNow, sinkNow.Add(-time.Hour)), testNow)
 	hb := heartbeatLine(beat("alpha", sinkNow.Add(time.Hour), hbRun(rid(1))))
 	got, want := followLine(t, p, hb, clock), followLine(t, twin, hb, clock)
@@ -974,5 +978,60 @@ func TestPictureKeepsALedgerEndingAHeldHeartbeatStillLists(t *testing.T) {
 	readLedger(t, p, nil, clock)
 	if a := runnerByName(t, p.health(clock), "alpha"); a.State != RunnerQuiet || len(a.ActiveRuns) != 0 {
 		t.Errorf("after the trim, alpha = %s with %+v; want quiet with none", a.State, a.ActiveRuns)
+	}
+}
+
+func TestPictureRunOnTheStreamGetsItsUsualTime(t *testing.T) {
+	// A run submitted after the picture began: its events carry its usual
+	// time from the history the picture holds.
+	p := newTestPicture(fiveAt2mLines()...)
+	started := testNow.Add(-36 * time.Minute)
+	r := runEvent(t, readLedger(t, p, currentRun(100, started), testNow), "h100")
+	if got, want := usualText(r), usualAt2m(started); got != want {
+		t.Errorf("started: %s; want %s", got, want)
+	}
+	r = runEvent(t, followLine(t, p, heartbeatLine(beat("alpha", sinkNow, hbRun(rid(100)))), testNow), "h100")
+	if got, want := usualText(r), usualAt2m(started); got != want || r.State != StateRunning || !r.Overdue(testNow) {
+		t.Errorf("running: %s (%s, overdue %v); want %s, running and overdue", got, r.State, r.Overdue(testNow), want)
+	}
+}
+
+func TestPictureLaterEventsKeepTheUsualTime(t *testing.T) {
+	// A run the picture began with, as a list gave it: the snapshot that
+	// lists it, and its ending, carry its usual time; the ending has no
+	// overdue_at.
+	started := testNow.Add(-36 * time.Minute)
+	p := newTestPicture(append(fiveAt2mLines(), currentRun(100, started)...)...)
+	r := runEvent(t, followLine(t, p, aSnapshot(hbRun(rid(100))), testNow), "h100")
+	if got, want := usualText(r), usualAt2m(started); got != want || r.State != StateRunning {
+		t.Errorf("running: %s (%s); want %s, running", got, r.State, want)
+	}
+	events, save, _ := p.follow(runEndLine(sinkEnd(rid(100), started)), testNow)
+	if len(save) != 1 {
+		t.Errorf("the ending saves %d lines; want 1", len(save))
+	}
+	r = runEvent(t, events, "h100")
+	if got := usualText(r); got != "usual 120, overdue at none" || r.State != ledger.StateEnded {
+		t.Errorf("ended: %s (%s); want usual 120, no overdue_at, ended", got, r.State)
+	}
+}
+
+func TestPictureForgetsHistoryPastItsReach(t *testing.T) {
+	// The trim forgets history no run the picture could send can reach:
+	// submitted more than pictureSpan and HistoryWindow ago. The five were
+	// submitted 1.5 to 5.5 days before testNow.
+	clock := testNow
+	p := newTestPicture(fiveAt2mLines()...)
+	p.clock = func() time.Time { return clock }
+	p.trim() // starts the count
+	clock = clock.Add(pictureSpan + HistoryWindow - 6*24*time.Hour)
+	p.trim()
+	if len(p.history) != 1 {
+		t.Fatalf("history = %v; want the five runs still", p.history)
+	}
+	clock = clock.Add(7 * 24 * time.Hour)
+	p.trim()
+	if len(p.history) != 0 {
+		t.Errorf("history = %v; want none", p.history)
 	}
 }

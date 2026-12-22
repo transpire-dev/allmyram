@@ -67,6 +67,7 @@ func (h *Hoard) Run(ctx context.Context, id string) (Run, SinkStatus, error) {
 	runs := q.askSink(ctx, []Run{r})
 	r, _ = runWithID(runs, id)
 	fillFigures(&r, q.now)
+	q.history([]Run{r}).fill(&r)
 	return r, q.list.Sink, nil
 }
 
