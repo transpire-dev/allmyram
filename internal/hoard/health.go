@@ -35,10 +35,14 @@ type Health struct {
 	// none; absent when they could not be checked (see notes), and from the
 	// event stream's health, whose runs carry overdue_at for a viewer to
 	// compare with its own clock.
-	Notes   []Note         `json:"notes,omitzero"`
-	Runners []RunnerHealth `json:"runners"` // every runner in client.json, by name
-	Sink    SinkHealth     `json:"sink"`
-	Laptop  LaptopHealth   `json:"laptop"`
+	Notes []Note `json:"notes,omitzero"`
+	// NotesLedgerUnread is set when Notes is nil because the ledger could
+	// not be read whole, so a reader can say so; the sink not answering
+	// is in Sink. It is no part of the JSON.
+	NotesLedgerUnread bool           `json:"-"`
+	Runners           []RunnerHealth `json:"runners"` // every runner in client.json, by name
+	Sink              SinkHealth     `json:"sink"`
+	Laptop            LaptopHealth   `json:"laptop"`
 }
 
 // RunnerState is a runner's state: RunnerUp, RunnerQuiet, RunnerLost, or
@@ -131,7 +135,7 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 		}
 	}
 	hl := healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet)
-	hl.Notes = h.notes(hl, active, now)
+	hl.Notes, hl.NotesLedgerUnread = h.notes(hl, active, now)
 	return hl, nil
 }
 
@@ -141,14 +145,15 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 // ledger: the weeks of the runs a watch shows, the last pictureSpan, and
 // once the weeks before them that their history reaches. It is nil when
 // they could not be checked: the sink was asked and did not answer, so
-// which runs are running is not known, or those weeks of the ledger, or
-// the earlier ones their history needs, could not be read whole. [] would
-// say no run is past its usual time.
-func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []Note {
+// which runs are running is not known; or, with ledgerUnread, those weeks
+// of the ledger could not be read whole (a skipped line among them may be
+// a run's own), or a week before them that their history needs could not
+// be read. [] would say no run is past its usual time.
+func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) (notes []Note, ledgerUnread bool) {
 	if hl.Sink.Asked && !hl.Sink.Answered {
-		return nil
+		return nil, false
 	}
-	notes := []Note{}
+	notes = []Note{}
 	shown := map[string]bool{} // runner and run ID
 	for _, r := range hl.Runners {
 		for _, a := range r.ActiveRuns {
@@ -162,13 +167,13 @@ func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []
 		}
 	}
 	if len(up) == 0 {
-		return notes
+		return notes, false
 	}
 	q := h.newRunsQuery(RunsFilter{Since: now.Add(-pictureSpan)})
 	q.now = now
 	q.read(q.f.Since)
 	if l := q.list.Ledger; l.Error != "" || len(l.UnreadFiles) > 0 || l.SkippedLines > 0 {
-		return nil
+		return nil, true
 	}
 	var runs []Run
 	for _, r := range q.selectRuns() {
@@ -178,7 +183,7 @@ func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []
 	}
 	hs := q.history(runs)
 	if q.historyPartial {
-		return nil
+		return nil, true
 	}
 	for _, r := range runs {
 		fillFigures(&r, now)
@@ -188,7 +193,7 @@ func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []
 				r.RunID, r.Runner, DurationText(now.Sub(*r.Started)), DurationText(time.Duration(*r.UsualSeconds*float64(time.Second))))})
 		}
 	}
-	return notes
+	return notes, false
 }
 
 // healthOf is the hoard's health at the laptop's now, from the laptop's

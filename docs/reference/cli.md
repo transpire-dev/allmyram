@@ -624,9 +624,13 @@ RUNNER has run 36m; it usually takes 2m`, newest run first. The line is for
 information: it is not a problem, and the verdict and the exit status are
 what they would be without it. `hoard` reads the ledger for these lines
 only when an up runner lists a run, and judges only runs sent in the last
-8 days. When the sink did not answer, or those days of the ledger or the
-weeks their history reaches could not be read whole, it prints no such lines and says nothing either way;
-in JSON, `notes` is then left out.
+8 days. When the sink did not answer, it prints no such lines; the sink's
+own line says why. When those days of the ledger could not be read whole
+(it could not be listed, a file could not be read, or a line was
+skipped), or a file of the weeks before them that the runs' history
+reaches could not be read, it prints `run times not compared with the
+usual: the laptop's ledger could not be read whole` in their place. Either
+way, in JSON, `notes` is left out.
 
 | Exit | Meaning |
 |---|---|

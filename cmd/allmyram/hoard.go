@@ -117,8 +117,16 @@ func printHoard(stdout io.Writer, h hoard.Health, asJSON bool, now time.Time) in
 	}
 	// Runs past their usual time come under the table that counts them,
 	// apart from the verdict: they are worth knowing, and not a problem.
+	notes := make([]string, 0, len(h.Notes))
 	for _, n := range h.Notes {
-		if _, err := fmt.Fprintln(stdout, displayText(n.Text)); err != nil {
+		notes = append(notes, displayText(n.Text))
+	}
+	// A sink that did not answer says so in its own line below.
+	if h.NotesLedgerUnread {
+		notes = append(notes, "run times not compared with the usual: the laptop's ledger could not be read whole")
+	}
+	for _, n := range notes {
+		if _, err := fmt.Fprintln(stdout, n); err != nil {
 			return 1
 		}
 	}

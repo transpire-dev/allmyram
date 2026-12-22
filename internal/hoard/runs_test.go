@@ -1479,3 +1479,28 @@ func TestRunJSONOverdueAt(t *testing.T) {
 		t.Errorf("JSON = %s; want %s in it", got, want)
 	}
 }
+
+func TestRunsHistoryReadThatFails(t *testing.T) {
+	skipAsRoot(t)
+	// The list's own read succeeded; the ledger then cannot be listed when
+	// history reads the weeks before it. The history is what the list's
+	// read holds, the read is marked partial, and the list's Ledger says
+	// nothing of it.
+	h := newTestHoard(t, &fakeLaptop{}, testNow)
+	appendLines(t, h, currentRun(100, testNow.Add(-36*time.Minute))...)
+	q := h.newRunsQuery(RunsFilter{Since: testNow.Add(-24 * time.Hour), NoSink: true})
+	q.read(q.f.Since)
+	runs := q.selectRuns()
+	dir := h.dir.File("ledger")
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	q.history(runs)
+	if !q.historyPartial || q.historyReads != 1 {
+		t.Errorf("historyPartial %v after %d reads; want true after 1", q.historyPartial, q.historyReads)
+	}
+	if got := mustJSON(t, q.list.Ledger); got != `{"skipped_lines":0,"unread_files":[]}` {
+		t.Errorf("Ledger = %s; want nothing of the history read", got)
+	}
+}

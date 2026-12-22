@@ -97,8 +97,10 @@ type runsQuery struct {
 	from time.Time
 	// historyReads counts the reads of weeks before from for history.
 	historyReads int
-	// historyPartial is set when such a read could not be done whole: a
-	// run may lack some of its history. Runs ignores it; Health does not.
+	// historyPartial is set when such a read failed or left a file unread:
+	// a run may lack much of its history. A skipped line does not set it:
+	// it costs at most one run of history. Runs ignores it; Health does
+	// not.
 	historyPartial bool
 }
 
@@ -455,8 +457,8 @@ func (q *runsQuery) history(runs []Run) *history {
 			q.historyReads++
 			// Only lines matter to the list; what could not be read is
 			// left out of its Ledger.
-			earlier, skipped, unread, err := q.ledger.ReadBefore(from, q.from)
-			q.historyPartial = err != nil || skipped > 0 || len(unread) > 0
+			earlier, _, unread, err := q.ledger.ReadBefore(from, q.from)
+			q.historyPartial = err != nil || len(unread) > 0
 			if err == nil {
 				lines = append(earlier, q.lines...)
 			}

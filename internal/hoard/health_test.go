@@ -635,8 +635,8 @@ func TestHealthNotesNothingWithoutTheSink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) {
-		t.Errorf("health %s; want no notes", got)
+	if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) || hl.NotesLedgerUnread {
+		t.Errorf("health %s, NotesLedgerUnread %v; want no notes, and not for the ledger", got, hl.NotesLedgerUnread)
 	}
 }
 
@@ -668,6 +668,22 @@ func TestHealthNotesNewestFirst(t *testing.T) {
 		`{"run_id":"r-0000000000000066","runner":"alpha","text":"r-0000000000000066 on alpha has run 3h00m; it usually takes 2m"}]`
 	if got := mustJSON(t, hl.Notes); got != want {
 		t.Errorf("notes %s; want %s", got, want)
+	}
+	if hl.NotesLedgerUnread {
+		t.Error("NotesLedgerUnread with the ledger read whole")
+	}
+}
+
+func TestHealthNotesDespiteASkippedLineInAHistoryWeek(t *testing.T) {
+	// A line that is not a ledger line in a week read only for history
+	// costs at most one run of history; the notes are still given.
+	hl := overdueHealth(t, func(h *Hoard) {
+		if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), []byte("not json\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := len(hl.Notes); got != 2 || hl.NotesLedgerUnread {
+		t.Errorf("%d notes, NotesLedgerUnread %v; want 2, false", got, hl.NotesLedgerUnread)
 	}
 }
 
@@ -709,8 +725,8 @@ func TestHealthNotesAbsentWhenTheLedgerCannotBeRead(t *testing.T) {
 		},
 	} {
 		hl := overdueHealth(t, spoil)
-		if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) || hl.Verdict != VerdictOK {
-			t.Errorf("%s: health %s; want no notes, and verdict ok", name, got)
+		if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) || hl.Verdict != VerdictOK || !hl.NotesLedgerUnread {
+			t.Errorf("%s: health %s, NotesLedgerUnread %v; want no notes for the ledger, and verdict ok", name, got, hl.NotesLedgerUnread)
 		}
 	}
 }
