@@ -84,6 +84,9 @@ func TestRouteByQuery(t *testing.T) {
 			t.Errorf("GET /v1/runs?%s = %s, %v; want %s", c.query, rt.Body, ok, c.want)
 		}
 	}
+	if _, ok := sc.route("GET", "/v1/runs?since=7d", ""); ok {
+		t.Error("GET /v1/runs%3Fsince=7d has a route; want none")
+	}
 	if _, ok := sc.route("GET", "/v1/hoard", "since=7d"); ok {
 		t.Error("GET /v1/hoard has a route; want none")
 	}

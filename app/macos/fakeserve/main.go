@@ -121,8 +121,12 @@ type scenario struct {
 }
 
 // route is the answer to a request: the route of its exact query, else
-// the route of its path.
+// the route of its path. A path with a "?" in it, which only an escaped
+// one gives, has none, since "?" in a key starts its query.
 func (sc *scenario) route(method, path, rawQuery string) (route, bool) {
+	if strings.Contains(path, "?") {
+		return route{}, false
+	}
 	if rawQuery != "" {
 		if rt, ok := sc.Routes[method+" "+path+"?"+rawQuery]; ok {
 			return rt, true
