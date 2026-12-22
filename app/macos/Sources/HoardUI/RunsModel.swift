@@ -278,8 +278,7 @@ public final class RunsModel {
         // Until a list of the range chosen comes, the last list says
         // nothing of it, filtered or not.
         if store.ledger == nil || listedRange != since { return "Run list not read yet" }
-        // The ledger has none; the sink may yet add runs from elsewhere.
-        if store.runs.isEmpty { return sinkWait().since == nil ? since.noRuns : "\(since.noRuns) Waiting for the sink…" }
+        if store.runs.isEmpty { return since.noRuns }
         return "No run matches these filters."
     }
 

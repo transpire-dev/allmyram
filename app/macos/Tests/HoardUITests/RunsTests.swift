@@ -223,15 +223,16 @@ import Testing
         #expect(app.runsWarnings == ["The run list could not be read: serve did not answer"])
     }
 
-    @Test func anEmptyLedgerListSaysTheSinkIsAwaited() throws {
+    @Test func onlyTheBarSaysTheSinkIsAwaited() throws {
+        // The empty list's words would show at once, where the bar waits
+        // a moment so a quick answer flashes nothing.
         let none = HoardStore()
         let waiting = RunsModel(store: none, sinkWait: { SinkWait(since: Fixtures.clock.now) }, actions: { nil })
-        // Before the ledger's list, nothing is said of the sink.
         #expect(waiting.emptyText == "Run list not read yet")
         let ask = none.beginRunList(sink: false)
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: ask)
-        #expect(waiting.emptyText == "No runs in the last 24 hours. Waiting for the sink…")
-        #expect(RunsModel(store: none, actions: { nil }).emptyText == "No runs in the last 24 hours.")
+        #expect(waiting.emptyText == "No runs in the last 24 hours.")
+        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs")
         #expect(waiting.countLine(clock.now.addingTimeInterval(2)).text == "Waiting for the sink… 2s")
     }
 

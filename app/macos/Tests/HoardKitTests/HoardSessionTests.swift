@@ -113,7 +113,7 @@ import Testing
         defer { Task { await session.stop() } }
         try await waitUntil("serve is ready") { session.client != nil }
         let control = FakeControl(ready: try #require(session.client).ready)
-        try await waitUntil("the first list is read") { !session.store.runs.isEmpty && session.runListWaiters == 0 }
+        try await waitUntil("the first list is read") { session.store.runsSink != nil && session.runListWaiters == 0 && session.runsSinkAwaitedSince == nil }
 
         // The next list is held until the test lets it go: the first
         // refresh's read is in flight while the other four come, so they
@@ -227,13 +227,46 @@ import Testing
     @Test func aLaptopWithNoSinkIsAskedOnce() async throws {
         let (session, control) = try await readSession(scenario())
         defer { Task { await session.stop() } }
-        try await control.route("GET /v1/runs?sink=0", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#)
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
         let before = try await runQueries(control).count
         await session.refreshRuns()
         #expect(try await runQueries(control).suffix(from: before) == ["sink=0"])
         #expect(session.runsSinkAwaitedSince == nil)
         #expect(session.runsSinkTook == nil)
         #expect(session.runsError == nil)
+    }
+
+    @Test func aSinkWhoseNameCannotBeReadIsAskedWhy() async throws {
+        let (session, control) = try await readSession(scenario())
+        defer { Task { await session.stop() } }
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#)
+        try await control.route("GET /v1/runs", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":false,"day_key_busy":false,"error":"owner.pub is missing"}}"#)
+        let before = try await runQueries(control).count
+        await session.refreshRuns()
+        #expect(try await runQueries(control).suffix(from: before) == ["sink=0", ""])
+        #expect(session.store.runsSink?.error == "owner.pub is missing")
+    }
+
+    @Test func anotherRangeChosenWhileTheLedgersListComesAsksTheSinkOnlyOfIt() async throws {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("ledger")
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: hold)
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun))
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        let before = try await runQueries(control).count
+        let day = Task { await session.refreshRuns() }
+        try await eventually("the day's ledger list is asked") { try await runQueries(control).count == before + 1 }
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await waitUntil("the week's read waits") { session.runListWaiters == 2 }
+        try Data().write(to: hold)
+        await day.value
+        await week.value
+        #expect(try await runQueries(control).suffix(from: before) == ["sink=0", "since=7d&sink=0", "since=7d"])
+        #expect(session.store.listedSince == "7d")
+        #expect(session.runsSinkAwaitedSince == nil)
     }
 
     @Test func anotherRangeDoesNotWaitForTheSinksListOfTheLast() async throws {
@@ -311,6 +344,26 @@ import Testing
         #expect(try await listsAsked(control) == 0)
         try await control.send(Fixture.snapshot())
         try await eventually("the list is asked") { try await listsAsked(control) == 1 }
+    }
+
+    @Test func showsTheLedgersListBeforeTheStreamsFirstEvent() async throws {
+        // A new serve's stream gives its first event once the sink has
+        // answered or failed, which on a slow link takes seconds; the
+        // ledger's list does not wait for it.
+        var sc = scenario()
+        sc.events = []
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the ledger's list") { session.store.ledger != nil }
+        #expect(session.store.runs.map(\.id) == ["k-ended"])
+        #expect(session.runsSinkAwaitedSince != nil, "the sink's figures are awaited")
+        let control = FakeControl(ready: try #require(session.client).ready)
+        #expect(try await listsAsked(control) == 0)
+        try await control.send(Fixture.snapshot())
+        try await eventually("the list with the sink") { try await listsAsked(control) == 1 }
+        try await waitUntil("the sink's list taken") { session.store.runsSink?.answered == true && session.runListWaiters == 0 }
+        #expect(session.runsSinkAwaitedSince == nil)
     }
 
     @Test func readsTheRunListAgainWhenTheSinkComesBack() async throws {

@@ -199,6 +199,12 @@ public final class HoardStore {
         return RunListAsk(query: RunsQuery(since: runsSince, sink: sink), number: asks)
     }
 
+    /// Whether `ask`'s list is still the one awaited: no list was begun
+    /// since, nor was it abandoned.
+    public func awaits(_ ask: RunListAsk) -> Bool {
+        ask.number == asks && sinceListAsked != nil
+    }
+
     /// Call when `GET /v1/runs` failed, so the store stops keeping what
     /// the stream changes for a list that will not come. An ask overtaken
     /// by a newer one changes nothing; nil abandons whichever is awaited.
@@ -243,7 +249,7 @@ public final class HoardStore {
     /// it ended. A run the store did not hold is not told of.
     @discardableResult
     public func applyRunList(_ list: RunList, asked: RunListAsk? = nil) -> [Notice] {
-        if let asked, asked.number != asks || sinceListAsked == nil { return [] }
+        if let asked, !awaits(asked) { return [] }
         let ofSink = sinceListAsked == nil || askedSink
         let withSink = ofSink && list.sink.answered
         let ids = Set(list.runs.map(\.id))
@@ -276,6 +282,9 @@ public final class HoardStore {
             }
         }
         for var r in list.runs {
+            // An ending held stands over the ledger's alone, which may lack
+            // the sink's figures when they could not be kept in it.
+            if !ofSink, let held = runsByID[r.id], held.state == .ended, held.end != nil { continue }
             if !withSink, r.state != .ended, let held = heldInFlight(r) {
                 // The newer reading wins, and with it its state.
                 if r.live == nil || (held.live != nil && held.live!.seen > r.live!.seen) {

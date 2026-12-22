@@ -118,6 +118,7 @@ public final class HoardSession {
             client = c
             follow(c)
             askHealth(c)
+            Task { await self.readLedgerAtOnce(c) }
         case .exited(-1, let reason, _, _):
             dropStream("allmyram serve: \(reason)")
         case .exited(let status, let reason, _, _):
@@ -132,6 +133,7 @@ public final class HoardSession {
         streamTask?.cancel()
         streamTask = nil
         client = nil
+        runsSinkAwaitedSince = nil
         store.serveLost(reason)
     }
 
@@ -206,6 +208,22 @@ public final class HoardSession {
         await read.value
     }
 
+    /// The ledger's list as soon as serve is ready. The list with the
+    /// sink is asked once the stream has given its first event (rule 1),
+    /// which a new serve gives only once the sink has answered or failed;
+    /// until then the sink is awaited. A read begun since overtakes this.
+    private func readLedgerAtOnce(_ c: APIClient) async {
+        let ask = store.beginRunList(sink: false)
+        guard let list = try? await c.runs(ask.query), client?.ready == c.ready, store.awaits(ask) else {
+            store.abandonRunList(ask)
+            return
+        }
+        tell(store.applyRunList(list, asked: ask))
+        if !list.sink.laptopHasNoSink, runsSinkAwaitedSince == nil {
+            runsSinkAwaitedSince = now()
+        }
+    }
+
     /// The ledger's list, shown at once, then the same list with the
     /// sink's figures, which may take serve's whole sink budget.
     private func readRunsOnce() async {
@@ -240,11 +258,15 @@ public final class HoardSession {
         }
         tell(store.applyRunList(ledgerList, asked: ledgerAsk))
         runsError = nil
-        // A laptop with no sink has nothing more to say.
-        guard ledgerList.sink.name?.isEmpty == false else {
+        // A laptop with no sink has nothing more to say. A name that could
+        // not be read is asked about, so the sink's list says why.
+        guard !ledgerList.sink.laptopHasNoSink else {
             runsSinkTook = nil
             return
         }
+        // The owner chose another range while this list came: the read
+        // queued for it asks the sink, and is not kept waiting behind it.
+        guard store.runsSince == ledgerAsk.query.since else { return }
 
         if runsSinkAwaitedSince == nil { runsSinkAwaitedSince = now() }
         runsSinkTook = nil

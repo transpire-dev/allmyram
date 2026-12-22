@@ -315,6 +315,23 @@ final class HoardE2ETests: HoardUITestCase {
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10),
                       "The older run stayed in the day's list: \(said(window))")
     }
+
+    func testTheLedgersListShowsWhileTheSinkIsAwaited() {
+        let (app, window) = launchAndOpenWindow()
+        defer { app.terminate() }
+        XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
+
+        // fakeserve answers the month's list from the ledger at once, and
+        // never answers it with the sink.
+        let since = window.popUpButtons["runsSince"]
+        XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
+        since.click()
+        since.menuItems["Last 30 days"].click()
+        XCTAssertTrue(runsTable(window).staticTexts["just release"].waitForExistence(timeout: 10),
+                      "The ledger's list did not show while the sink was awaited: \(said(window))")
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Waiting for the sink")).firstMatch.waitForExistence(timeout: 10),
+                      "The bar does not say the sink is awaited: \(said(window))")
+    }
 }
 
 /// Owner-key setup, day-key renewal, and key-replacement E2E tests running

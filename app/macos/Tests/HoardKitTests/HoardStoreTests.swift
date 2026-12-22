@@ -326,6 +326,16 @@ import Testing
         #expect(store.runs.first?.state == .ended)
     }
 
+    @Test func theLedgersListKeepsAnEndingWithTheSinksFigures() throws {
+        // The sink's ending could not be kept in the ledger, which has the
+        // client's alone.
+        _ = try applyList(Fixture.list(Fixture.endedRun))
+        let before = store.runs
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.ownRun(key: "k-ended", runId: "r-00000000000000e1", state: "ended",
+                                                                  reason: "Error", exitCode: 3)))
+        #expect(store.runs == before)
+    }
+
     @Test func narrowingTakesEffectOnTheLedgersList() throws {
         store.runsSince = "7d"
         _ = try applyList(Fixture.list(
@@ -350,6 +360,7 @@ import Testing
         // The sink's list of the range before comes late.
         let late = store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(
             recent, Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Error", exitCode: 1))), asked: sinkAsk)
+        #expect(!store.awaits(sinkAsk))
         #expect(late.isEmpty)
         #expect(store.runs.map(\.id) == ["k-recent"])
         #expect(store.listedSince == "24h")
