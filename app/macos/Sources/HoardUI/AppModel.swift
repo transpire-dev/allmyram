@@ -12,6 +12,11 @@ public protocol ServeLink: AnyObject {
     var serve: ServeUpdate? { get }
     var client: APIClient? { get }
     var runsError: String? { get }
+    /// When the run list's sink figures began to be awaited; nil while
+    /// they are not.
+    var runsSinkAwaitedSince: Date? { get }
+    /// How long the sink took to answer the last run list, in seconds.
+    var runsSinkTook: TimeInterval? { get }
     /// Reads the run list again, over the store's range.
     func refreshRuns() async
 }
@@ -78,6 +83,9 @@ public final class AppModel {
         weak var me: AppModel?
         self.runs = RunsModel(store: store, hoardRenewsDayKey: self.dayKeyRenewal.status.available,
                               defaults: runsDefaults, reread: { await me?.link?.refreshRuns() },
+                              sinkWait: {
+                                  SinkWait(since: me?.link?.runsSinkAwaitedSince, took: me?.link?.runsSinkTook)
+                              },
                               actions: actions ?? { me?.link?.client })
         me = self
         runs.openDetail = { me?.runWindows[$0]?.detail }

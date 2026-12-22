@@ -20,18 +20,29 @@ public final class HoardSession {
     public private(set) var runsError: String?
     /// serve's recent stderr lines, newest last.
     public private(set) var warnings: [String] = []
+    /// When the run list's sink figures began to be awaited, the ledger's
+    /// list shown; nil while they are not. A read queued behind keeps it,
+    /// so a view shows one wait.
+    public private(set) var runsSinkAwaitedSince: Date?
+    /// How long the sink took to answer the last run list, from its
+    /// request to its answer, in seconds; nil while it is awaited, when it
+    /// did not answer, and when it was not asked.
+    public private(set) var runsSinkTook: TimeInterval?
 
     /// Called on the main actor for each notice.
     @ObservationIgnored public var onNotice: (@MainActor (Notice) -> Void)?
 
     @ObservationIgnored let process: ServeProcess
     @ObservationIgnored private let streamOptions: StreamOptions
+    @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private var serveTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     /// One run list is asked for at a time, since the store keeps what the
     /// stream changes for one list; each read waits for the one before.
     @ObservationIgnored private var lastRead: Task<Void, Never>?
     @ObservationIgnored private var queuedRead: Task<Void, Never>?
+    /// The sink's list awaited, and the range it is of.
+    @ObservationIgnored private var sinkList: (task: Task<RunList, any Error>, since: String?)?
     /// A run list is being read, and a snapshot came while it was.
     @ObservationIgnored private var readingRuns = false
     @ObservationIgnored private var snapshotDuringRead = false
@@ -46,11 +57,13 @@ public final class HoardSession {
     /// The store holds every run of its list (`GET /v1/runs` over the
     /// store's `runsSince`) and what the stream adds; views filter what
     /// they show, or ask the client for other lists.
+    /// `now` times the run list's reads.
     public init(configuration: ServeConfiguration, store: HoardStore = HoardStore(),
-                streamOptions: StreamOptions = StreamOptions()) {
+                streamOptions: StreamOptions = StreamOptions(), now: @escaping @MainActor () -> Date = Date.init) {
         self.store = store
         self.process = ServeProcess(configuration)
         self.streamOptions = streamOptions
+        self.now = now
     }
 
     /// Starts `serve`, or starts it again after `stop` or a failure to
@@ -76,6 +89,7 @@ public final class HoardSession {
         let t = serveTask
         serveTask = nil
         t?.cancel()
+        sinkList?.task.cancel()
         // A start still on its way to ServeProcess gets there first, so the
         // stop below finds its child.
         await t?.value
@@ -171,6 +185,11 @@ public final class HoardSession {
     private func readRuns() async {
         runListWaiters += 1
         defer { runListWaiters -= 1 }
+        // The sink's list of a range no longer chosen is not waited for:
+        // the ledger's list of the new one shows at once.
+        if let awaited = sinkList, awaited.since != store.runsSince {
+            awaited.task.cancel()
+        }
         // Callers that come while a read waits for its turn share it.
         if let q = queuedRead {
             await q.value
@@ -187,7 +206,11 @@ public final class HoardSession {
         await read.value
     }
 
+    /// The ledger's list, shown at once, then the same list with the
+    /// sink's figures, which may take serve's whole sink budget.
     private func readRunsOnce() async {
+        // A read queued behind this one goes on waiting.
+        defer { if queuedRead == nil { runsSinkAwaitedSince = nil } }
         guard let c = client else { return }
         readingRuns = true
         defer {
@@ -199,18 +222,49 @@ public final class HoardSession {
                 }
             }
         }
-        let query = store.beginRunList()
+        let ledgerAsk = store.beginRunList(sink: false)
+        let ledgerList: RunList
         do {
-            let list = try await c.runs(query)
-            guard client?.ready == c.ready else {
-                store.abandonRunList()
-                return
-            }
-            tell(store.applyRunList(list))
-            runsError = nil
+            ledgerList = try await c.runs(ledgerAsk.query)
         } catch {
-            store.abandonRunList()
-            if client?.ready == c.ready { runsError = error.description }
+            store.abandonRunList(ledgerAsk)
+            if client?.ready == c.ready {
+                runsError = error.description
+                runsSinkTook = nil
+            }
+            return
+        }
+        guard client?.ready == c.ready else {
+            store.abandonRunList(ledgerAsk)
+            return
+        }
+        tell(store.applyRunList(ledgerList, asked: ledgerAsk))
+        runsError = nil
+        // A laptop with no sink has nothing more to say.
+        guard ledgerList.sink.name?.isEmpty == false else {
+            runsSinkTook = nil
+            return
+        }
+
+        if runsSinkAwaitedSince == nil { runsSinkAwaitedSince = now() }
+        runsSinkTook = nil
+        let sinkAsk = store.beginRunList()
+        let asked = now()
+        let task = Task { try await c.runs(sinkAsk.query) }
+        sinkList = (task, sinkAsk.query.since)
+        let result = await task.result
+        sinkList = nil
+        guard client?.ready == c.ready, !task.isCancelled else {
+            store.abandonRunList(sinkAsk)
+            return
+        }
+        switch result {
+        case .success(let list):
+            tell(store.applyRunList(list, asked: sinkAsk))
+            if list.sink.answered { runsSinkTook = now().timeIntervalSince(asked) }
+        case .failure(let error):
+            store.abandonRunList(sinkAsk)
+            runsError = (error as? APIError)?.description ?? error.localizedDescription
         }
     }
 

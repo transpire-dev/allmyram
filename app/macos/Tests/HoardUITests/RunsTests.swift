@@ -142,12 +142,97 @@ import Testing
         #expect(m.rows(clock).map(\.id) == ["r-00000000000000e1"])
     }
 
-    @Test func theFiltersFitTheNarrowestPane() {
-        let m = model()
+    @Test(arguments: [
+        SinkWait.idle,
+        // The sink awaited for 75s, the longest the bar says it at its widest.
+        SinkWait(since: Fixtures.clock.now.addingTimeInterval(-75)),
+        // After a slow sink, its time beside the count when there is room.
+        SinkWait(took: 75),
+    ])
+    func theFiltersFitTheNarrowestPane(_ wait: SinkWait) {
+        let m = RunsModel(store: store, sinkWait: { wait }, actions: { nil })
         m.repo = "example" // the count is then at its longest
         let narrowest = CGSize(width: 560, height: 60)
-        let host = NSHostingController(rootView: RunFilters(runs: m))
+        let host = NSHostingController(rootView: RunFilters(runs: m, clock: clock))
         #expect(host.sizeThatFits(in: narrowest).width <= narrowest.width)
+    }
+
+    // MARK: waiting for the sink
+
+    func waiting(_ state: SinkWait) -> RunsModel {
+        RunsModel(store: store, sinkWait: { state }, actions: { nil })
+    }
+
+    func awaitedFor(_ seconds: TimeInterval) -> RunCountLine {
+        waiting(SinkWait(since: clock.now.addingTimeInterval(-seconds))).countLine(clock.now)
+    }
+
+    @Test func aQuickSinkShowsNoWait() {
+        #expect(RunsModel.waitShownAfter == 0.4)
+        #expect(awaitedFor(0.3) == RunCountLine(text: "8 runs"))
+        #expect(awaitedFor(0.41) == RunCountLine(text: "Waiting for the sink…", waiting: true, short: "",
+                                                  help: "The list is this laptop's own; the sink's figures follow.",
+                                                  accessibilityLabel: "Waiting for the sink's figures"))
+    }
+
+    @Test func theWaitCountsItsSecondsUp() {
+        #expect(awaitedFor(0.9).text == "Waiting for the sink…")
+        #expect(awaitedFor(1).text == "Waiting for the sink… 1s")
+        #expect(awaitedFor(9.8).text == "Waiting for the sink… 9s")
+        #expect(awaitedFor(59.9).text == "Waiting for the sink… 59s")
+        #expect(awaitedFor(60).text == "Waiting for the sink… 1m00s")
+        #expect(awaitedFor(75).text == "Waiting for the sink… 1m15s")
+        // Where the bar has no room for the words, the seconds alone.
+        #expect(awaitedFor(75).short == "1m15s")
+        // Its label stays the same each second, so VoiceOver is not told
+        // of every tick.
+        #expect(awaitedFor(9.8).accessibilityLabel == awaitedFor(75).accessibilityLabel)
+    }
+
+    @Test func aSlowSinkSaysHowLongItTookUntilTheNextWait() {
+        func after(_ seconds: TimeInterval) -> RunCountLine { waiting(SinkWait(took: seconds)).countLine(clock.now) }
+        #expect(after(0.4) == RunCountLine(text: "8 runs"))
+        #expect(after(0.99) == RunCountLine(text: "8 runs"))
+        #expect(after(1) == RunCountLine(text: "8 runs", withTime: "8 runs · sink took 1.0s", help: "The sink took 1.0s to answer"))
+        #expect(after(9.8) == RunCountLine(text: "8 runs", withTime: "8 runs · sink took 9.8s", help: "The sink took 9.8s to answer"))
+        #expect(after(59.9).help == "The sink took 59.9s to answer")
+        #expect(after(75).help == "The sink took 1m15s to answer")
+        // A new wait puts the time away.
+        #expect(waiting(SinkWait(since: clock.now)).countLine(clock.now) == RunCountLine(text: "8 runs"))
+    }
+
+    @Test func theLinkSaysWhatIsAwaited() {
+        // The app's model reads the session it links to now: a session
+        // replaced while the sink is awaited leaves nothing waiting.
+        let app = AppModel(store: store, settings: SettingsModel(path: "", environmentPATH: nil, home: "/nonexistent"))
+        let old = FixedLink.ready
+        old.runsSinkAwaitedSince = clock.now.addingTimeInterval(-5)
+        app.link = old
+        #expect(app.runs.countLine(clock.now).text == "Waiting for the sink… 5s")
+        app.link = FixedLink.ready
+        #expect(app.runs.countLine(clock.now) == RunCountLine(text: "8 runs"))
+        let slow = FixedLink.ready
+        slow.runsSinkTook = 9.8
+        app.link = slow
+        #expect(app.runs.countLine(clock.now).withTime == "8 runs · sink took 9.8s")
+        // A list that failed leaves no time, and the warning says why.
+        let failed = FixedLink.ready
+        failed.runsError = "serve did not answer"
+        app.link = failed
+        #expect(app.runs.countLine(clock.now) == RunCountLine(text: "8 runs"))
+        #expect(app.runsWarnings == ["The run list could not be read: serve did not answer"])
+    }
+
+    @Test func anEmptyLedgerListSaysTheSinkIsAwaited() throws {
+        let none = HoardStore()
+        let waiting = RunsModel(store: none, sinkWait: { SinkWait(since: Fixtures.clock.now) }, actions: { nil })
+        // Before the ledger's list, nothing is said of the sink.
+        #expect(waiting.emptyText == "Run list not read yet")
+        let ask = none.beginRunList(sink: false)
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: ask)
+        #expect(waiting.emptyText == "No runs in the last 24 hours. Waiting for the sink…")
+        #expect(RunsModel(store: none, actions: { nil }).emptyText == "No runs in the last 24 hours.")
+        #expect(waiting.countLine(clock.now.addingTimeInterval(2)).text == "Waiting for the sink… 2s")
     }
 
     @Test func filterChoicesComeFromTheRunsAndTheHoard() {

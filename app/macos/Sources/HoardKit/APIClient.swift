@@ -87,7 +87,14 @@ public struct APIClient: Sendable {
 
     /// `GET /v1/runs`.
     public func runs(_ query: RunsQuery = RunsQuery()) async throws(APIError) -> RunList {
-        try await get(["v1", "runs"], query: query.items)
+        try await send(runsRequest(query))
+    }
+
+    /// serve gives the run list's sink 30 s (hoard.SinkQueryBudget), as
+    /// for output; this waits longer, so its words come in place of a
+    /// timeout of its own.
+    func runsRequest(_ query: RunsQuery) -> URLRequest {
+        request(["v1", "runs"], query: query.items, timeout: 40)
     }
 
     /// `GET /v1/runs/ID`; `id` is a run's key or run ID.

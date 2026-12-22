@@ -139,6 +139,12 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
         #expect(c.outputRequest("k", from: OutputCursor()).timeoutInterval == 40)
     }
 
+    @Test func theRunListWaitsLongerThanServeGivesTheSink() {
+        // serve gives the run list's sink 30 s too.
+        let c = APIClient(ready: Ready(listen: "127.0.0.1:4000", token: "t", version: "v"))
+        #expect(c.runsRequest(RunsQuery()).timeoutInterval == 40)
+    }
+
     @Test func keepsAnIdWithASlashOneSegment() {
         let c = APIClient(ready: Ready(listen: "127.0.0.1:4000", token: "t", version: "v"))
         #expect(c.url(scheme: "http", ["v1", "runs", "a/b c"]).absoluteString == "http://127.0.0.1:4000/v1/runs/a%2Fb%20c")

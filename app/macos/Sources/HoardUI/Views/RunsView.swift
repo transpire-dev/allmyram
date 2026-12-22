@@ -56,7 +56,7 @@ public struct RunsView: View {
     private func table(_ clock: ViewClock) -> some View {
         GeometryReader { pane in
             VStack(spacing: 0) {
-                RunFilters(runs: runs)
+                RunFilters(runs: runs, clock: fixedClock)
                 if let notice {
                     NoticeRow(notice)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,8 +107,23 @@ public struct RunsView: View {
 /// The pop-ups that narrow the list, and how many runs are left.
 struct RunFilters: View {
     @Bindable var runs: RunsModel
+    /// nil draws for the moment; previews give a fixed one.
+    var clock: ViewClock? = nil
 
     var body: some View {
+        // The bar whose end says most that fits: the count with how long
+        // the sink took, or "Waiting for the sink… 4s"; else the count, or
+        // the seconds alone beside the spinner. Judged on the whole bar, so
+        // the end never takes room the pop-ups need. The pop-ups are
+        // judged at their narrowest, and widen into what is left.
+        ViewThatFits(in: .horizontal) {
+            bar(.full)
+            bar(.plain)
+            bar(.short)
+        }
+    }
+
+    private func bar(_ form: RunCount.Form) -> some View {
         HStack(spacing: 10) {
             // Its choices say what it is, so it shows no label, leaving
             // the narrowest pane room for the other three.
@@ -125,14 +140,14 @@ struct RunFilters: View {
                 Divider()
                 ForEach(runs.repoChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(minWidth: 92, maxWidth: 220)
+            .frame(minWidth: 92, idealWidth: 92, maxWidth: 220)
             .accessibilityIdentifier("runsRepo")
             Picker("Runner", selection: $runs.runner) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.runnerChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(minWidth: 95, maxWidth: 200)
+            .frame(minWidth: 95, idealWidth: 95, maxWidth: 200)
             Picker("State", selection: $runs.outcome) {
                 Text("All").tag(RunOutcome?.none)
                 Divider()
@@ -142,17 +157,67 @@ struct RunFilters: View {
                     Text(o.title).tag(Optional(o))
                 }
             }
-            .frame(minWidth: 90, maxWidth: 180)
+            .frame(minWidth: 90, idealWidth: 90, maxWidth: 180)
             // The pop-ups take their full width before this takes any.
             Spacer(minLength: 0).layoutPriority(-1)
-            Text(runs.countText)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
+            RunCount(runs: runs, clock: clock, form: form)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+}
+
+/// The count at the end of the filter bar, or a spinner and how long the
+/// sink's figures have been awaited. While they are, it is drawn again
+/// from `waitShownAfter` into the wait, then each second.
+struct RunCount: View {
+    enum Form {
+        /// The count with the sink's time, or "Waiting for the sink… 4s".
+        case full
+        /// The count alone, or "Waiting for the sink… 4s".
+        case plain
+        /// The count alone, or the seconds alone.
+        case short
+    }
+
+    let runs: RunsModel
+    let clock: ViewClock?
+    let form: Form
+
+    var body: some View {
+        if let clock {
+            line(runs.countLine(clock.now))
+        } else if let since = runs.sinkAwaitedSince {
+            TimelineView(.periodic(from: since.addingTimeInterval(RunsModel.waitShownAfter), by: 1)) { context in
+                line(runs.countLine(context.date))
+            }
+        } else {
+            line(runs.countLine(Date()))
+        }
+    }
+
+    private func line(_ l: RunCountLine) -> some View {
+        HStack(spacing: 5) {
+            if l.waiting {
+                ProgressView().controlSize(.mini)
+            }
+            // The tooltip says the sink's time in any form.
+            Text(text(l)).fixedSize()
+        }
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .lineLimit(1)
+        .help(l.help ?? "")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(l.accessibilityLabel ?? l.text)
+    }
+
+    private func text(_ l: RunCountLine) -> String {
+        switch form {
+        case .full: l.withTime ?? l.text
+        case .plain: l.text
+        case .short: l.short ?? l.text
+        }
     }
 }
 

@@ -55,6 +55,10 @@ public final class HoardStore {
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
     /// The range of the list asked for at `beginRunList`.
     @ObservationIgnored private var askedSince: String?
+    /// Whether that list was asked of the sink too.
+    @ObservationIgnored private var askedSink = true
+    /// How many lists were begun; the last is the one awaited.
+    @ObservationIgnored private var asks = 0
     /// The range the runs held were last cut to.
     @ObservationIgnored private var prunedSince: String?
     /// False once a list of another range, not read whole, may have added
@@ -76,6 +80,13 @@ public final class HoardStore {
         case readings(RunnerHealth)
         /// The laptop was found to have no sink.
         case forgetSink
+    }
+
+    /// A run list asked for, from `beginRunList`.
+    public struct RunListAsk: Sendable, Hashable {
+        /// What to ask `GET /v1/runs` for.
+        public let query: RunsQuery
+        let number: Int
     }
 
     /// When a `GET /v1/hoard` was asked, for `applyHealth`.
@@ -176,16 +187,23 @@ public final class HoardStore {
     /// Call just before asking `GET /v1/runs`, and ask with the query it
     /// gives, so what the stream changes while it is asked for is done
     /// again over the list, and the list is taken as one of its range.
+    /// `sink` false asks for the ledger's list alone (`sink=0`), which
+    /// comes at once; see `applyRunList` for what it may change. A list
+    /// begun overtakes any begun before it.
     @discardableResult
-    public func beginRunList() -> RunsQuery {
+    public func beginRunList(sink: Bool = true) -> RunListAsk {
         sinceListAsked = []
         askedSince = runsSince
-        return RunsQuery(since: runsSince)
+        askedSink = sink
+        asks += 1
+        return RunListAsk(query: RunsQuery(since: runsSince, sink: sink), number: asks)
     }
 
     /// Call when `GET /v1/runs` failed, so the store stops keeping what
-    /// the stream changes for a list that will not come.
-    public func abandonRunList() {
+    /// the stream changes for a list that will not come. An ask overtaken
+    /// by a newer one changes nothing; nil abandons whichever is awaited.
+    public func abandonRunList(_ ask: RunListAsk? = nil) {
+        if let ask, ask.number != asks { return }
         sinceListAsked = nil
     }
 
@@ -210,12 +228,24 @@ public final class HoardStore {
     ///
     /// What the stream changed since `beginRunList` is done again on top.
     ///
+    /// The ledger's list alone, asked with `sink` false, is taken as a
+    /// list the sink did not answer, so it takes no reading, ending or run
+    /// from elsewhere the store holds; it leaves `runsSink` as it was, as
+    /// it asked the sink nothing. Its runs are those of the sink's list of
+    /// the same range less the runs from elsewhere, so it narrows the range
+    /// as that list would.
+    ///
+    /// A list asked with `asked` is dropped, and nothing told of, once a
+    /// newer list was begun: the newer one is of the range now chosen.
+    ///
     /// Returns what to tell the owner of: a run of this laptop's the store
     /// held unended that the list ends, as when the stream was down when
     /// it ended. A run the store did not hold is not told of.
     @discardableResult
-    public func applyRunList(_ list: RunList) -> [Notice] {
-        let withSink = list.sink.answered
+    public func applyRunList(_ list: RunList, asked: RunListAsk? = nil) -> [Notice] {
+        if let asked, asked.number != asks || sinceListAsked == nil { return [] }
+        let ofSink = sinceListAsked == nil || askedSink
+        let withSink = ofSink && list.sink.answered
         let ids = Set(list.runs.map(\.id))
         let since = sinceListAsked != nil ? askedSince : runsSince
         let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
@@ -271,7 +301,11 @@ public final class HoardStore {
         }
         sinceListAsked = nil
         ledger = list.ledger
-        runsSink = forgotSink ? nil : list.sink
+        if forgotSink {
+            runsSink = nil
+        } else if ofSink {
+            runsSink = list.sink
+        }
         sortRuns()
         // Told of as the store now holds it, so the notice and the row agree.
         return endedNow.compactMap { id in
