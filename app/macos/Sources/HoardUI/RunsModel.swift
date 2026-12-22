@@ -292,7 +292,7 @@ public final class RunsModel {
     public func warnings(runsError: String?, runsSinkError: String? = nil) -> [String] {
         var w: [String] = []
         if let e = runsSinkError {
-            w.append("The sink's figures could not be read: \(e). The runs shown are this laptop's own.")
+            w.append("The sink's figures could not be read: \(e). Only this laptop's ledger was read.")
         }
         if let e = runsError {
             w.append("The run list could not be read: \(e)")

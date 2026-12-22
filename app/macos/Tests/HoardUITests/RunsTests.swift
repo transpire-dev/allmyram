@@ -232,7 +232,7 @@ import Testing
         let sinkFailed = FixedLink.ready
         sinkFailed.runsSinkError = "serve answered 502: serve broke"
         app.link = sinkFailed
-        #expect(app.runsWarnings == ["The sink's figures could not be read: serve answered 502: serve broke. The runs shown are this laptop's own."])
+        #expect(app.runsWarnings == ["The sink's figures could not be read: serve answered 502: serve broke. Only this laptop's ledger was read."])
     }
 
     @Test func onlyTheBarSaysTheSinkIsAwaited() throws {

@@ -55,7 +55,7 @@ cat > "$out" <<EOF
 {
   "routes": {
     "GET /v1/hoard": {"status": 200, "body": ${health}},
-    "GET /v1/runs?sink=0": {"status": 200, "body": ${day_ledger_body}},
+    "GET /v1/runs?since=24h&sink=0": {"status": 200, "body": ${day_ledger_body}},
     "GET /v1/runs": {"status": 200, "body": ${runs_body}},
     "GET /v1/runs?since=7d&sink=0": {"status": 200, "body": ${week_ledger_body}},
     "GET /v1/runs?since=7d": {"status": 200, "body": ${week_body}},
