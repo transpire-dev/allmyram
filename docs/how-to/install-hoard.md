@@ -65,7 +65,9 @@ with a Set Up button in place of the runs. Adding runners is done with the
     window it shows the spinner and the seconds alone. Once the figures
     come, a wait of a second or more is said beside the count, as in
     **84 runs · sink took 2.1s**, or in the count's tooltip where there
-    is no room.
+    is no room. If `allmyram serve` cannot give the sink's figures, a
+    warning under the filters says **The sink's figures could not be
+    read**, with why, and the list stays as this laptop's ledger has it.
 
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you

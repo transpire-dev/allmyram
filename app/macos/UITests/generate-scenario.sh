@@ -40,6 +40,7 @@ week_ledger_body="{\"runs\":[${runs},${older}],\"sink\":${ledger_sink},\"ledger\
 # The month's list from the ledger alone, asked for with since=30d&sink=0;
 # the same list with the sink comes two seconds later, with a run sent from
 # elsewhere that only the sink knows, so the test sees the sink's answer.
+# All runs are the month's, with the sink at once.
 elsewhere='{"run_id":"r-00000000000000e9","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}'
 month_body="{\"runs\":[${elsewhere},${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":true,\"answered\":true,\"day_key_busy\":false},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
 month_ledger_body="{\"runs\":[${runs},${older}],\"sink\":${ledger_sink},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
@@ -61,6 +62,8 @@ cat > "$out" <<EOF
     "GET /v1/runs?since=7d": {"status": 200, "body": ${week_body}},
     "GET /v1/runs?since=30d&sink=0": {"status": 200, "body": ${month_ledger_body}},
     "GET /v1/runs?since=30d": {"status": 200, "body": ${month_body}, "delay_ms": 2000},
+    "GET /v1/runs?since=all&sink=0": {"status": 200, "body": ${month_ledger_body}},
+    "GET /v1/runs?since=all": {"status": 200, "body": ${month_body}},
     "GET /v1/runs/k-long/output": {"status": 200, "body": ${output_body}}
   },
   "events": [
