@@ -316,24 +316,28 @@ final class HoardE2ETests: HoardUITestCase {
                       "The older run stayed in the day's list: \(said(window))")
     }
 
-    func testASlowSinkSaysHowLongItTook() {
+    func testASlowSinkEndsWithTheWholeList() {
         let (app, window) = launchAndOpenWindow()
         defer { app.terminate() }
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
 
         // fakeserve answers the month's list from the ledger at once, and
         // with the sink two seconds later. XCUITest waits for the spinner
-        // to stop before it looks, so what it sees is the end: the older
-        // run, and how long the sink took. That the rows show while the
-        // sink is awaited is HoardSessionTests'. No failure here lists the
-        // window's texts: with 83 rows that takes minutes.
+        // to stop before it looks, so what it sees is the end: the whole
+        // list, the older run in it, and no wait left on show. At this
+        // window's width the time the sink took is in the count's tooltip,
+        // which XCUITest cannot read; that the rows show while the sink is
+        // awaited, and the words for it, are HoardSessionTests' and
+        // RunsTests'. No failure here lists the window's texts: with 83
+        // rows that takes minutes.
         let since = window.popUpButtons["runsSince"]
         XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
         since.click()
         since.menuItems["Last 30 days"].click()
-        XCTAssertTrue(window.staticTexts.matching(shows("83 runs · sink took")).firstMatch.waitForExistence(timeout: 20),
-                      "The bar does not say how long the sink took")
+        XCTAssertTrue(window.staticTexts["83 runs"].waitForExistence(timeout: 20), "The month's list did not come")
         XCTAssertTrue(runsTable(window).staticTexts["just release"].exists, "The month's older run is missing")
+        XCTAssertFalse(window.staticTexts.matching(shows("Waiting for the sink")).firstMatch.exists,
+                       "The bar still says the sink is awaited")
     }
 }
 
