@@ -20,6 +20,8 @@
 - JSON: `usual_seconds` (number) and `overdue_at` (the API's time form) on a run; both absent when there is no usual time. `overdue_at` is absent on an ended run; `usual_seconds` stays.
 - A run is overdue when its state is running or started (the ledger's own, before the sink is heard), now is after `overdue_at`, and it has not ended. Never for `unknown`, `no_reply`, or a run from elsewhere.
 - The numbers 10, 5, 30 days, 1.5 and 5 minutes are named constants in one file.
+- History also matches on the run's `Runner`: only earlier runs on the same runner count.
+- Advisory only: no verdict level, no exit status, no warning colour or word ("overdue" is the code's name for it; the words shown are "has run 36m; it usually takes 2m" and "36m (usually 2m)").
 - Nothing a runner or the sink sends or stores changes. allmyram never stops a run for being overdue.
 - A run's history is found without the sink, so the ledger-alone list (`sink=0`, `--no-sink`) carries the fields too.
 - Timestamps at full precision, UTC. No sleeping tests. Test output pristine.
@@ -61,7 +63,7 @@
 **Interfaces:**
 - Consumes: `Run.UsualSeconds`, `Run.OverdueAt`, `Run.Overdue(now)`.
 
-- [ ] **Step 1:** Tests: the TIME column of an overdue run reads `36m (usually 2m)`; a running run not yet overdue and an ended run are unchanged; `--json` has both fields. The verdict gains an `attention` problem `RUN on RUNNER has run 36m; it usually takes 2m` for each overdue run, and `hoard: ok` without one.
+- [ ] **Step 1:** Tests: the TIME column of an overdue run reads `36m (usually 2m)`; a running run not yet overdue and an ended run are unchanged; `--json` has both fields. `allmyram hoard` prints an advisory line `RUN on RUNNER has run 36m; it usually takes 2m` for each overdue run, apart from the problems: the verdict and the exit status are what they would be without it (`hoard: ok` when nothing else is wrong), and `--json` carries the lines in a field of their own (not in `problems`).
 - [ ] **Step 2:** Implement. If health has no access to the ledger's runs today, say what it costs to give it and keep it to one read.
 - [ ] **Step 3:** Docs: the column, the fields, the verdict line, and the rule in plain words (usual time, the fence, the floor, five runs).
 - [ ] **Step 4:** `go test`, `just docs-build`. Commit.

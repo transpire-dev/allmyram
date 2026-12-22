@@ -28,6 +28,14 @@ keeping quiet about something it knows.
 - No false alarms for commands with no history, or for quick jobs that take
   a little longer.
 
+## Advisory only
+
+Gavin, 2026-12-22: "this should all be advisory". The mark is information
+about a run, never a judgement that something is wrong. It raises no
+verdict, changes no exit status, uses no warning colour or word, and stops
+nothing. The notification says what is so ("has run 36m; it usually takes
+2m") and no more.
+
 ## Non-goals
 
 - Stopping the run. Gavin, asked whether allmyram should also stop it:
@@ -59,7 +67,10 @@ ignored, and then it is worse than nothing.
 
 **The usual time.** For a run, take earlier runs in the laptop's ledger with
 the same repository, the same command (every argument equal, neither one
-truncated) and the same target (macOS or not), that ended with exit status 0.
+truncated), the same target (macOS or not) and the same runner, that ended
+with exit status 0. The runner is part of the match because the same command
+on two machines can have two normal speeds for no reason but the hardware;
+the cost is that each runner needs its own five runs before a mark appears.
 Use the newest ten. With fewer than five there is no usual time, and the
 run is never marked. The usual time, the figure shown, is their median
 duration.
@@ -92,10 +103,13 @@ its usual length still shows it; `overdue_at` matters only while it runs.
 
 - `allmyram runs`: a running run past `overdue_at` shows its time as, for
   example, `36m (usually 2m)`. `--json` carries the two fields.
-- `allmyram hoard`: a run past `overdue_at` is an `attention` line, such as
-  `r-6510… on gavins-mac-mini has run 36m; it usually takes 2m`.
-- Hoard's Runs tab: the row's duration shows the same words, in the colour
-  the tab already uses for attention. The run's details say it in a line.
+- `allmyram hoard`: a run past `overdue_at` gets a line of its own, such
+  as `r-6510… on gavins-mac-mini has run 36m; it usually takes 2m`. It is
+  advisory: it is not a problem, the verdict stays as it would be without
+  it (`ok` when nothing else is wrong), and no exit status changes.
+- Hoard's Runs tab: the row's duration shows the same words, as plain
+  secondary text and not in a warning colour. The run's details say it in
+  a line.
   It turns over by itself as the clock passes `overdue_at`; no re-read is
   needed.
 - Hoard sends one notification when a run it is showing becomes overdue,
