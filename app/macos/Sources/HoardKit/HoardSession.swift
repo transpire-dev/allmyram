@@ -47,9 +47,8 @@ public final class HoardSession {
     @ObservationIgnored private var queuedRead: Task<Void, Never>?
     /// The sink's list awaited, and the range it is of.
     @ObservationIgnored private var sinkList: (task: Task<RunList, any Error>, since: String?)?
-    /// The range `runsSinkAwaitedSince` is of: another range's request
-    /// starts its own wait.
-    @ObservationIgnored private var sinkAwaitedRange: String?
+    /// The range the wait, error and time for the sink are of.
+    @ObservationIgnored private var sinkRange: String?
     /// A run list is being read, and a snapshot came while it was.
     @ObservationIgnored private var readingRuns = false
     @ObservationIgnored private var snapshotDuringRead = false
@@ -121,6 +120,9 @@ public final class HoardSession {
             // A new serve: its first snapshot or Health replaces what the
             // store holds, which is kept on show until then.
             store.serveLost("waiting for the new serve's first snapshot")
+            // A serve replaced by a second start gives no exit, so what was
+            // said of the last serve's sink is forgotten here too.
+            forgetSinkState()
             let c = APIClient(ready: r)
             client = c
             follow(c)
@@ -140,8 +142,15 @@ public final class HoardSession {
         streamTask?.cancel()
         streamTask = nil
         client = nil
-        runsSinkAwaitedSince = nil
+        forgetSinkState()
         store.serveLost(reason)
+    }
+
+    /// No sink awaited, failed or timed: as for a new serve or range.
+    private func forgetSinkState() {
+        runsSinkAwaitedSince = nil
+        runsSinkError = nil
+        runsSinkTook = nil
     }
 
     private func follow(_ c: APIClient) {
@@ -198,7 +207,12 @@ public final class HoardSession {
         // the ledger's list of the new one shows at once.
         if let awaited = sinkList, awaited.since != store.runsSince {
             awaited.task.cancel()
-            runsSinkAwaitedSince = nil
+        }
+        // What was said of the sink was of another range: the new range's
+        // list starts with nothing awaited, failed or timed.
+        if store.runsSince != sinkRange {
+            forgetSinkState()
+            sinkRange = store.runsSince
         }
         // Callers that come while a read waits for its turn share it.
         if let q = queuedRead {
@@ -282,10 +296,7 @@ public final class HoardSession {
         guard store.runsSince == ledgerAsk.query.since else { return }
 
         let sinkAsk = store.beginRunList()
-        if runsSinkAwaitedSince == nil || sinkAwaitedRange != sinkAsk.query.since {
-            runsSinkAwaitedSince = now()
-            sinkAwaitedRange = sinkAsk.query.since
-        }
+        if runsSinkAwaitedSince == nil { runsSinkAwaitedSince = now() }
         runsSinkTook = nil
         let task = Task { try await c.runs(sinkAsk.query) }
         sinkList = (task, sinkAsk.query.since)

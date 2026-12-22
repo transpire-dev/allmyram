@@ -307,6 +307,92 @@ import Testing
         #expect(session.runsSinkTook == 0)
     }
 
+    /// A session whose last sink list serve failed to give.
+    func sinkListFailed() async throws -> (HoardSession, FakeControl, Scenario) {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        try await control.route("GET /v1/runs", status: 502, body: #"{"error":"serve broke"}"#)
+        await session.refreshRuns()
+        #expect(session.runsSinkError != nil)
+        return (session, control, sc)
+    }
+
+    @Test func anotherRangeForgetsTheLastRangesSinkFailure() async throws {
+        let (session, control, sc) = try await sinkListFailed()
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("week")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: hold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
+        #expect(session.runsSinkError == nil, "the day's failure is not the week's")
+        try Data().write(to: hold)
+        await week.value
+    }
+
+    @Test func anotherRangeForgetsTheLastRangesWaitAndTime() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        // A slow day's list leaves a time; another day's list is awaited.
+        let slow = sc.holdFile("slow")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: slow)
+        let day = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited") { session.runsSinkAwaitedSince != nil }
+        now = Date(timeIntervalSince1970: 4)
+        try Data().write(to: slow)
+        await day.value
+        #expect(session.runsSinkTook == 4)
+        let never = sc.holdFile("never")
+        defer { try? Data().write(to: never) }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: never)
+        let again = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited again") { session.runsSinkAwaitedSince != nil }
+
+        let weekHold = sc.holdFile("week")
+        defer { try? Data().write(to: weekHold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: weekHold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
+        #expect(session.runsSinkAwaitedSince == nil, "the day's wait is not the week's")
+        #expect(session.runsSinkTook == nil)
+        try Data().write(to: weekHold)
+        await again.value
+        await week.value
+    }
+
+    @Test func aNewServeForgetsTheLastServesSink() async throws {
+        let (session, _, _) = try await sinkListFailed()
+        defer { Task { await session.stop() } }
+        let old = try #require(session.client).ready
+        // A second start, as when the owner sets another allmyram, gives no
+        // exit for the first serve.
+        session.start()
+        try await waitUntil("the new serve is ready") { session.client != nil && session.client?.ready != old }
+        #expect(session.runsSinkError == nil)
+    }
+
+    @Test func aNewServeStartsWithNothingAwaited() async throws {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("never")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
+        let read = Task { await session.refreshRuns() }
+        try await waitUntil("the sink is awaited") { session.runsSinkAwaitedSince != nil }
+        let old = try #require(session.client).ready
+        session.start()
+        try await waitUntil("the new serve is ready") { session.client != nil && session.client?.ready != old }
+        #expect(session.runsSinkAwaitedSince == nil)
+        await read.value
+    }
+
     @Test func stoppingWhileTheSinkIsAwaitedLeavesNothingWaiting() async throws {
         let sc = scenario()
         let (session, control) = try await readSession(sc)
