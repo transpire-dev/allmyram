@@ -248,10 +248,11 @@ twice:
 gh run rerun RUN_ID --repo transpire-dev/allmyram --failed
 ```
 
-You approve `notarize` again. It uploads a new `final` artifact, so check
-that one as in [Check the files before you
-publish](#check-the-files-before-you-publish) before you approve `publish`
-again. Don't use a plain re-run for this; it would sign and submit again.
+You approve `notarize` again. It uploads a new `final` artifact, and
+`publish` runs again too, waiting for approval whether or not you had
+approved it before. Check the new `final` as in [Check the files before
+you publish](#check-the-files-before-you-publish) before you approve it.
+Don't use a plain re-run for this; it would sign and submit again.
 
 ## Check that a failed notarization stops the run
 
@@ -322,16 +323,25 @@ pushed tag.
   time, on the same commit, deletes any draft and starts the release over.
   Once the tag is on GitHub, a new run for that version is refused.
 - If the tag is on GitHub but the release can't be finished from that run,
-  the version is used. First ask whether the release is a draft: `gh
-  release view v0.2.5 --repo transpire-dev/allmyram --json isDraft --jq
-  .isDraft`. If it prints `false`, the release is out after all, perhaps
-  from a job that failed after publishing; check it as in step 6 and stop
-  here. If it prints `true`, delete the draft, which keeps the tag (`gh
-  release delete v0.2.5 --repo transpire-dev/allmyram --yes`, without
-  `--cleanup-tag`). Then fix main and cut the next patch version: after a
-  failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`
-  section to `v0.2.6` in the same fix. Copy the `v0.2.5` tag to `origin`
-  with `just release-tag v0.2.5` too, so both remotes agree.
+  the version is used. First ask what GitHub has: `gh release view v0.2.5
+  --repo transpire-dev/allmyram --json isDraft --jq .isDraft`.
+    - `false`: the release is out after all, perhaps from a job that
+      failed after publishing. Carry on from step 6 of
+      [Steps](#steps) to the end, so `just release-tag` and `just
+      release-notes` still run.
+    - `true`: delete the draft, which keeps the tag (`gh release delete
+      v0.2.5 --repo transpire-dev/allmyram --yes`, without
+      `--cleanup-tag`), then cut the next version as below.
+    - `release not found`: `publish` pushed the tag and stopped before
+      making the release. There is nothing to delete; cut the next
+      version as below.
+    - Anything else: GitHub did not answer the question. Find out why
+      before changing anything.
+
+    To cut the next version, fix main and release the next patch: after a
+    failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`
+    section to `v0.2.6` in the same fix. Run `just release-tag v0.2.5` too,
+    so `origin` has the tag that `github` already has.
 - If `just release-tag` refuses because a tag of that name differs locally
   or on `origin`, look at both with `git show` before changing anything;
   the one on `github` is the release.
