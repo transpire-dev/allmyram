@@ -15,10 +15,10 @@ OTHER = "89abcdef0123456789abcdef0123456789abcdef"
 UNSET = object()
 
 
-def check(version, commit, github_sha=SHA):
+def check(version, commit, github_sha=SHA, github_ref="refs/heads/main"):
     """Run the script as the workflow does: the file itself, with the inputs in env."""
     env = {"PATH": os.environ["PATH"]}
-    for name, value in (("VERSION", version), ("COMMIT", commit), ("GITHUB_SHA", github_sha)):
+    for name, value in (("VERSION", version), ("COMMIT", commit), ("GITHUB_SHA", github_sha), ("GITHUB_REF", github_ref)):
         if value is not UNSET:
             env[name] = value
     return subprocess.run([str(SCRIPT)], env=env, capture_output=True, text=True)
@@ -52,8 +52,14 @@ class TestReleaseCheckInputs(unittest.TestCase):
 
     def test_refuses_a_commit_other_than_the_runs(self):
         result = check("v0.1.5", OTHER)
-        self.assert_refused(result, f"this run checked out {SHA}, the tip of main when GitHub took the dispatch, but its commit input is {OTHER}")
+        self.assert_refused(result, f"this run checked out {SHA}, the tip of refs/heads/main when GitHub took the dispatch, but its commit input is {OTHER}")
         self.assertIn("git rev-parse github/main", result.stdout)
+
+    def test_names_the_ref_a_mismatched_run_was_started_on(self):
+        # A run started on another branch builds that branch's tip, so the message must not call it main's.
+        result = check("v0.1.5", OTHER, github_ref="refs/heads/feature")
+        self.assert_refused(result, f"this run checked out {SHA}, the tip of refs/heads/feature when GitHub took the dispatch")
+        self.assertIn("started on main", result.stdout)
 
     def test_refuses_a_commit_that_is_not_a_full_lowercase_sha(self):
         for commit in ("", SHA[:12], SHA.upper(), SHA + "0", "g" * 40, SHA + "; echo pwned"):
