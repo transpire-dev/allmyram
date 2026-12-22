@@ -645,11 +645,17 @@ func TestHealthNotesNothingWithoutTheSink(t *testing.T) {
 // change, when not nil, then spoils.
 func overdueHealth(t *testing.T, change func(h *Hoard)) Health {
 	t.Helper()
+	return overdueHealthOver(t, fiveAt2mLines(), change)
+}
+
+// overdueHealthOver is overdueHealth with the history in history.
+func overdueHealthOver(t *testing.T, history []ledger.Line, change func(h *Hoard)) Health {
+	t.Helper()
 	runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}}
 	active := []sinkquery.ActiveRun{activeRow("alpha", rid(100), 10, 1), activeRow("alpha", rid(102), 10, 1)}
 	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
 	h := newTestHoard(t, f, testNow)
-	appendLines(t, h, fiveAt2mLines()...)
+	appendLines(t, h, history...)
 	appendLines(t, h, currentRun(102, testNow.Add(-3*time.Hour))...)
 	appendLines(t, h, currentRun(100, testNow.Add(-36*time.Minute))...)
 	if change != nil {
@@ -676,9 +682,18 @@ func TestHealthNotesNewestFirst(t *testing.T) {
 
 func TestHealthNotesDespiteASkippedLineInAHistoryWeek(t *testing.T) {
 	// A line that is not a ledger line in a week read only for history
-	// costs at most one run of history; the notes are still given.
-	hl := overdueHealth(t, func(h *Hoard) {
-		if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), []byte("not json\n"), 0o600); err != nil {
+	// costs at most one run of history; the notes are still given, and the
+	// fifth run, in that week beside the line, is still history.
+	history := append(fiveAt2mLines()[:12], pastRun(5, testNow.Add(-24*24*time.Hour), 2*time.Minute)...)
+	hl := overdueHealthOver(t, history, func(h *Hoard) {
+		f, err := os.OpenFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("not json\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
 			t.Fatal(err)
 		}
 	})
