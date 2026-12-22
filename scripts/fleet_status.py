@@ -37,7 +37,7 @@ class HostStatus:
     detail: str = ""
 
 
-def load_inventory(verbose: bool = False) -> dict[str, dict]:
+def load_inventory(quiet: bool = False) -> dict[str, dict]:
     proc = subprocess.run(
         [sys.executable, str(INVENTORY_SCRIPT), "--list"],
         stdout=subprocess.PIPE,
@@ -47,7 +47,7 @@ def load_inventory(verbose: bool = False) -> dict[str, dict]:
     if proc.returncode != 0:
         msg = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
         raise RuntimeError(f"hoard_inventory failed: {msg}")
-    if verbose and proc.stderr.strip():
+    if not quiet and proc.stderr.strip():
         print(proc.stderr.strip(), file=sys.stderr)
     data = json.loads(proc.stdout)
     return data.get("_meta", {}).get("hostvars", {})
@@ -185,11 +185,11 @@ def run_cli(
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     parser.add_argument("--strict", action="store_true", help="exit 1 if any runner is unreachable")
     parser.add_argument("--timeout", type=int, default=5, help="SSH connect timeout in seconds (default: 5)")
-    parser.add_argument("--verbose", action="store_true", help="show inventory warnings on stderr")
+    parser.add_argument("--quiet", action="store_true", help="suppress hoard_inventory warnings on stderr")
     args = parser.parse_args(argv)
 
     try:
-        hostvars = inventory_loader() if inventory_loader is not None else load_inventory(verbose=args.verbose)
+        hostvars = inventory_loader() if inventory_loader is not None else load_inventory(quiet=args.quiet)
     except RuntimeError as exc:
         print(f"fleet-status: {exc}", file=sys.stderr)
         return 1
@@ -200,6 +200,11 @@ def run_cli(
             print(f"fleet-status: unknown runner {args.host!r}; configured development runners: {known}", file=sys.stderr)
             return 2
         hostvars = {args.host: hostvars[args.host]}
+    elif not hostvars and not args.quiet:
+        print(
+            "fleet-status: no runners matched (check ALLMYRAM_CONFIG, ALLMYRAM_DEVELOPMENT_HOSTS, and TAILSCALE)",
+            file=sys.stderr,
+        )
 
     statuses = probe_all(hostvars, timeout=args.timeout, runner=runner)
     head = head_loader()

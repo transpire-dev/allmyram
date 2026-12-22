@@ -159,6 +159,18 @@ class TestFleetStatus(unittest.TestCase):
         self.assertEqual(rc_bad, 2)
         self.assertIn("nope", err.getvalue())
 
+    def test_empty_inventory_prints_actionable_hint(self):
+        out = io.StringIO()
+        err = io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = fleet_status.run_cli(
+                [],
+                inventory_loader=lambda: {},
+                head_loader=lambda: "12345678",
+            )
+        self.assertEqual(rc, 0)
+        self.assertIn("TAILSCALE", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
