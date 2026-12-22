@@ -243,6 +243,14 @@ number means anything else.
   The Repository filter is now called Repo, as its column is. `allmyram
   runs --since all` and `GET /v1/runs?since=all` list every run the
   ledger holds.
+- **Hoard's Runs tab shows the list at once and the sink's figures as
+  they come.** The list is this laptop's ledger first, read in
+  milliseconds; endings, live readings and runs from elsewhere fill in
+  when the sink answers. While it is awaited, the filter bar says
+  "Waiting for the sink…" with the seconds counting up, and an answer
+  that took a second or more says how long beside the count. Since
+  nothing waits on the sink now, `GET /v1/runs` gives it 30 seconds, up
+  from 10; `allmyram runs` keeps 10.
 - **A native macOS run shows its target, not a blank image and zero
   limits.** The laptop's ledger records a job's `target`, `allmyram
   serve` sends it in the run's `submit`, and Hoard's details of a

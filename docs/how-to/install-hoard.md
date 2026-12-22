@@ -57,6 +57,12 @@ with a Set Up button in place of the runs. Adding runners is done with the
     shows only while it runs, unless an `allmyram attach` on this laptop
     saw it end.
 
+    The list shows this laptop's own record of its runs at once; the
+    sink's figures, such as how each run ended, what runs now and runs
+    from elsewhere, follow when it answers. While Hoard waits for them,
+    the end of the filter bar says **Waiting for the sink…** and counts
+    the seconds.
+
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you
     want a fresh day key now, as before leaving agents running overnight:
