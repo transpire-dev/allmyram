@@ -1007,13 +1007,21 @@ func TestExpiryOfRunWhoseEndIsUnwritten(t *testing.T) {
 	t.Parallel()
 	g := newTestRig(t)
 	pub, _ := testClientKey(t)
-	e := g.pendingEnding(pub, Running, time.Now().UTC().Add(-time.Hour))
+	before := time.Now().UTC()
+	created := before.Add(-time.Hour)
+	e := g.pendingEnding(pub, Running, created)
 	g.backend.setArtifacts(e.runID, map[string]string{"out.txt": "x"})
 	if err := g.r.keepArtifacts(e); err != nil {
 		t.Fatal(err)
 	}
-	if d := e.artifacts.Expires.Sub(time.Now().Add(24 * time.Hour)); d > time.Second || d < -time.Second {
-		t.Errorf("Expires %v, want a day from now", e.artifacts.Expires)
+	after := time.Now().UTC()
+	// keepFor scales run duration by 24, so wall-clock time between
+	// pendingEnding and keepArtifacts shifts Expires by 25x that elapsed
+	// time; bracket against [before, after] rather than a fixed +/-1s window.
+	lo := before.Add(24 * time.Hour)
+	hi := after.Add(24*time.Hour + 24*after.Sub(before))
+	if e.artifacts.Expires.Before(lo) || e.artifacts.Expires.After(hi) {
+		t.Errorf("Expires %v, want within [%v, %v]", e.artifacts.Expires, lo, hi)
 	}
 }
 
