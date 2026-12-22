@@ -215,6 +215,16 @@ struct Previews {
         scenes.append(Scene(name: "runs-none-in-range", size: windowSize,
                             view: AnyView(HoardWindow(model: noneInRange, clock: clock))))
 
+        // The week's runs on show after the day's list failed to come.
+        let failedRange = Fixtures.store(health: Fixtures.healthAllWell, runs: [])
+        let failedModel = appModel(failedRange)
+        failedModel.runs.since = .week
+        failedRange.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList(Fixtures.runsAllWell)))
+        failedModel.runs.since = .day
+        failedModel.link = FixedLink(serve: FixedLink.ready.serve, runsError: "serve did not answer within 10s")
+        scenes.append(Scene(name: "runs-other-range-shown", size: windowSize,
+                            view: AnyView(HoardWindow(model: failedModel, clock: clock))))
+
         // Runs, before the first list was read.
         let unread = HoardStore()
         unread.apply(Fixtures.event("snapshot", #""health":\#(Fixtures.healthAllWell)"#))

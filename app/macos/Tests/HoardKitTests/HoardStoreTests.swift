@@ -284,9 +284,10 @@ import Testing
         let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")
         let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
         let running = Fixture.ownRun(key: "k-running", runId: "r-running", state: "running")
+        let unknown = Fixture.ownRun(key: "k-unknown", runId: "r-unknown", state: "unknown")
         store.runsSince = "7d"
-        _ = try applyList(Fixture.list(older, recent, running, Fixture.runningElsewhere))
-        #expect(Set(store.runs.map(\.id)) == ["k-older", "k-recent", "k-running", "r-0000000000000001"])
+        _ = try applyList(Fixture.list(older, recent, running, unknown, Fixture.runningElsewhere))
+        #expect(Set(store.runs.map(\.id)) == ["k-older", "k-recent", "k-running", "k-unknown", "r-0000000000000001"])
 
         // The day's list lacks the older run, and the running ones, as a
         // list the sink did not answer would.
@@ -298,7 +299,7 @@ import Testing
         store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(recent).replacingOccurrences(
             of: #""answered":true"#, with: #""answered":false"#)))
         // What runs now stays: running here, or elsewhere.
-        #expect(Set(store.runs.map(\.id)) == ["k-recent", "k-running", "r-0000000000000001", "k-streamed"])
+        #expect(Set(store.runs.map(\.id)) == ["k-recent", "k-running", "k-unknown", "r-0000000000000001", "k-streamed"])
     }
 
     @Test func aWiderRangeAddsTheRunsItsListHas() throws {
