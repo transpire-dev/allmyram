@@ -29,8 +29,8 @@ and `just --list` (`[app]` group) for general build and check commands.
 - Run `just app-screenshots [SHOTS...] [--light|--dark]` **once at the end of a
   branch**, only for the views pictured in `docs/images/hoard/` that actually
   changed, and **after** code review settles.
-- Run `just app-e2e-fast` for the 4 fast `fakeserve` layout/filter XCUITests,
-  or `just app-e2e` for all 6 E2E tests (including `HoardSetupE2ETests`) on a
+- Run `just app-e2e-fast` for the 5 fast `fakeserve` layout/filter XCUITests,
+  or `just app-e2e` for all 7 E2E tests (including `HoardSetupE2ETests`) on a
   macOS runner. Remote runs pre-build locally with warm DerivedData and run
   `test-without-building` in the VM (`ALLMYRAM_UI_BUILD_IN_VM=1` forces a VM
   build). Never run `just app-e2e-local` on a developer Mac (it takes over the
