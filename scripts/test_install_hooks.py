@@ -127,6 +127,25 @@ class TestInstallHooks(unittest.TestCase):
             self.assertTrue((hooks / "pre-commit").exists())
             self.assertTrue((hooks / "post-checkout").exists())
 
+    def test_dangling_symlink_triggers_conflict_and_force_replaces_without_writing_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = _setup_repo_with_scripts(root)
+            hooks = repo / ".git" / "hooks"
+            outside = root / "outside-target"
+            dangling = hooks / "pre-commit"
+            dangling.symlink_to(outside)
+
+            with self.assertRaises(install_hooks.HookConflictError):
+                install_hooks.install_hooks(repo, force=False)
+            self.assertFalse(outside.exists())
+            self.assertTrue(dangling.is_symlink())
+
+            install_hooks.install_hooks(repo, force=True)
+            self.assertFalse(outside.exists())
+            self.assertFalse(dangling.is_symlink())
+            self.assertIn(install_hooks.MARKER, dangling.read_text(encoding="utf-8"))
+
     def test_install_from_worktree_targets_common_hooks_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

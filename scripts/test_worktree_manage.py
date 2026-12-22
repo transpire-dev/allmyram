@@ -173,6 +173,32 @@ class TestWorktreeManage(unittest.TestCase):
             self.assertIn("wip/external", branches)
             self.assertIn("wip/dirty", branches)
 
+    def test_locked_worktree_is_kept_and_not_pruned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            main = _make_repo(root)
+
+            wt_locked = main / ".worktrees" / "locked"
+            wt_ok = main / ".worktrees" / "ok-merged"
+            _git(main, "worktree", "add", str(wt_locked), "-b", "wip/locked")
+            _git(main, "worktree", "lock", str(wt_locked))
+            _git(main, "worktree", "add", str(wt_ok), "-b", "wip/ok-merged")
+
+            infos = {
+                info.path: info
+                for info in worktree_manage.classify_worktrees(main, main, base_ref="main")
+            }
+            self.assertEqual(infos[wt_locked].category, "kept")
+            self.assertIn("locked", infos[wt_locked].reason)
+            self.assertEqual(infos[wt_ok].category, "prunable")
+
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = worktree_manage.main(["--cwd", str(main), "prune", "--yes"])
+            self.assertEqual(rc, 0)
+            self.assertTrue(wt_locked.exists())
+            self.assertFalse(wt_ok.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

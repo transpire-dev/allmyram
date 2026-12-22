@@ -64,22 +64,46 @@ def local_head_sha() -> str:
     return proc.stdout.strip() if proc.returncode == 0 else "unknown"
 
 
+def remote_version_script(os_name: str, bin_dir: str | None = None) -> str:
+    """Build the remote bash script that reads installed runner binary versions.
+
+    Matches development-ansible/install-staged.yml: uses `/usr/local/bin` on
+    Linux and `$HOME/Library/Application Support/allmyram/bin` on macOS, trying
+    `--version` first (v0.1.3+) and falling back to `version` (v0.1.2). Exits
+    non-zero when a binary is missing or fails instead of reporting stderr text
+    as a version.
+    """
+    ask = (
+        'ask() { '
+        'local b="$1" v; '
+        'if ! v=$("$b" --version 2>/dev/null || "$b" version 2>/dev/null); then '
+        'echo "cannot read version of $b" >&2; return 1; '
+        'fi; '
+        'printf "%s" "${v%%$\'\\n\'*}"; '
+        '}; '
+    )
+    if os_name == "linux":
+        cli = f"{shlex.quote(bin_dir)}/allmyram" if bin_dir is not None else "/usr/local/bin/allmyram"
+        warden = f"{shlex.quote(bin_dir)}/allmyram-warden" if bin_dir is not None else "/usr/local/bin/allmyram-warden"
+        return (
+            f"set -euo pipefail; {ask}"
+            f'cli=$(ask {cli}); '
+            f'warden=$(ask {warden}); '
+            'printf "CLI=%s\\nWARDEN=%s\\n" "$cli" "$warden"'
+        )
+    cli = (
+        f"{shlex.quote(bin_dir)}/allmyram"
+        if bin_dir is not None
+        else '"$HOME/Library/Application Support/allmyram/bin/allmyram"'
+    )
+    return f'set -euo pipefail; {ask}cli=$(ask {cli}); printf "CLI=%s\\n" "$cli"'
+
+
 def build_ssh_command(name: str, hostvars: dict, timeout: int = 5) -> list[str]:
     host = hostvars.get("ansible_host") or name
     os_name = hostvars.get("allmyram_os") or "unknown"
     extra = shlex.split(hostvars.get("ansible_ssh_common_args") or "")
-    path_setup = 'export PATH="$HOME/.local/bin:/usr/local/bin:/opt/homebrew/bin:$PATH"'
-    if os_name == "linux":
-        remote = (
-            f"bash -c '{path_setup}; "
-            'printf "CLI=%s\\n" "$(allmyram version 2>&1 | head -n 1)"; '
-            'printf "WARDEN=%s\\n" "$(allmyram-warden version 2>&1 | head -n 1)"\''
-        )
-    else:
-        remote = (
-            f"bash -c '{path_setup}; "
-            'printf "CLI=%s\\n" "$(allmyram version 2>&1 | head -n 1)"\''
-        )
+    remote = f"bash -c {shlex.quote(remote_version_script(os_name))}"
     return [
         "ssh",
         "-o",

@@ -21,7 +21,7 @@ SPDX_MARKER = "// SPDX-License-Identifier: Apache-2.0"
 
 def _staged_files(repo_root: Path) -> list[str]:
     proc = subprocess.run(
-        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACM"],
+        ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
         cwd=repo_root,
         check=True,
         stdout=subprocess.PIPE,

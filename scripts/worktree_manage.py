@@ -35,6 +35,7 @@ class RawWorktree:
     branch: str | None
     detached: bool
     bare: bool
+    locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ def parse_porcelain(text: str) -> list[RawWorktree]:
                 branch=block.get("branch") if isinstance(block.get("branch"), str) else None,
                 detached=bool(block.get("detached", False)),
                 bare=bool(block.get("bare", False)),
+                locked=bool(block.get("locked", False)),
             )
         )
         block.clear()
@@ -120,6 +122,8 @@ def parse_porcelain(text: str) -> list[RawWorktree]:
             block["detached"] = True
         elif line == "bare":
             block["bare"] = True
+        elif line == "locked" or line.startswith("locked "):
+            block["locked"] = True
     flush()
     return entries
 
@@ -229,6 +233,8 @@ def classify_worktrees(
             continue
 
         reasons: list[str] = []
+        if wt.locked:
+            reasons.append("locked")
         if not wt.path.exists():
             reasons.append("missing directory")
         else:
@@ -338,11 +344,13 @@ def _cmd_prune(main_root: Path, curr_root: Path, args: argparse.Namespace) -> in
         return 0
 
     removed = 0
+    failed = 0
     for i in prunable:
         proc = _git(main_root, "worktree", "remove", str(i.path), check=False)
         if proc.returncode != 0:
             print(f"worktree-prune: failed to remove {i.path}: {proc.stderr.strip()}", file=sys.stderr)
-            return 1
+            failed += 1
+            continue
         removed += 1
         print(f"removed {_rel_display(main_root, i.path)}")
         if args.delete_branches and i.branch:
@@ -355,7 +363,7 @@ def _cmd_prune(main_root: Path, curr_root: Path, args: argparse.Namespace) -> in
                     file=sys.stderr,
                 )
     print(f"worktree-prune: removed {removed} worktree(s)")
-    return 0
+    return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:

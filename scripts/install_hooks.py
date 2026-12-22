@@ -88,7 +88,10 @@ def install_hooks(repo_root: Path, force: bool = False) -> list[tuple[str, str]]
     conflicts: list[Path] = []
     for name in HOOK_TEMPLATES:
         dst = hooks / name
-        if dst.exists() and not force:
+        if (dst.exists() or dst.is_symlink()) and not force:
+            if dst.is_symlink() and not dst.exists():
+                conflicts.append(dst)
+                continue
             text = dst.read_text(encoding="utf-8", errors="replace")
             if MARKER not in text:
                 conflicts.append(dst)
@@ -102,7 +105,10 @@ def install_hooks(repo_root: Path, force: bool = False) -> list[tuple[str, str]]
     results: list[tuple[str, str]] = []
     for name, body in HOOK_TEMPLATES.items():
         dst = hooks / name
-        action = "updated" if dst.exists() else "installed"
+        existed = dst.exists() or dst.is_symlink()
+        if dst.is_symlink():
+            dst.unlink()
+        action = "updated" if existed else "installed"
         dst.write_text(body, encoding="utf-8")
         dst.chmod(0o755)
         results.append((name, action))

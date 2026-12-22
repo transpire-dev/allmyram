@@ -132,6 +132,21 @@ class TestPreCommitCheck(unittest.TestCase):
             _git(repo, "rm", "old.go")
             self.assertEqual(pre_commit_check.check_staged(repo), [])
 
+    def test_checks_renamed_and_edited_go_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_repo(repo)
+            (repo / "orig.go").write_text(GOOD_GO, encoding="utf-8")
+            _git(repo, "add", "orig.go")
+            _git(repo, "commit", "-m", "app: initial")
+            _git(repo, "mv", "orig.go", "renamed.go")
+            # Edit slightly so git still detects rename (R), breaking gofmt.
+            (repo / "renamed.go").write_text(BAD_FMT_GO, encoding="utf-8")
+            _git(repo, "add", "renamed.go")
+            errors = pre_commit_check.check_staged(repo)
+            self.assertEqual(len(errors), 1)
+            self.assertIn("renamed.go", errors[0])
+
     def test_cli_returns_nonzero_and_prints_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)

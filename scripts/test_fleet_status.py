@@ -3,8 +3,10 @@
 
 import io
 import json
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -13,8 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fleet_status
 
 
+def _write_exec(path: Path, body: str) -> None:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+
+
 class TestFleetStatus(unittest.TestCase):
-    def test_build_ssh_command_honors_hostvars(self):
+    def test_build_ssh_command_honors_hostvars_and_runner_binary_paths(self):
         cmd = fleet_status.build_ssh_command(
             "alpha",
             {
@@ -29,7 +36,9 @@ class TestFleetStatus(unittest.TestCase):
         self.assertIn("ConnectTimeout=5", cmd)
         self.assertIn("HostKeyAlias=alpha", cmd)
         self.assertIn("alpha.tailnet.ts.net", cmd)
-        self.assertIn("allmyram-warden", cmd[-1])
+        self.assertIn("/usr/local/bin/allmyram", cmd[-1])
+        self.assertIn("/usr/local/bin/allmyram-warden", cmd[-1])
+        self.assertIn("--version", cmd[-1])
 
         mac_cmd = fleet_status.build_ssh_command(
             "mini",
@@ -38,7 +47,48 @@ class TestFleetStatus(unittest.TestCase):
                 "allmyram_os": "darwin",
             },
         )
+        self.assertIn("Library/Application Support/allmyram/bin/allmyram", mac_cmd[-1])
         self.assertNotIn("allmyram-warden", mac_cmd[-1])
+
+    def test_remote_script_executes_version_fallback_and_propagates_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+
+            # Modern v0.1.3+ binaries: accept --version, reject `version` with exit 2.
+            _write_exec(
+                bindir / "allmyram",
+                '#!/bin/sh\n[ "${1:-}" = "--version" ] && { echo "allmyram v0.1.5"; exit 0; }\necho "unknown command" >&2; exit 2\n',
+            )
+            _write_exec(
+                bindir / "allmyram-warden",
+                '#!/bin/sh\n[ "${1:-}" = "--version" ] && { echo "allmyram-warden v0.1.5"; exit 0; }\necho "unknown command" >&2; exit 2\n',
+            )
+            script = fleet_status.remote_version_script("linux", bin_dir=str(bindir))
+            proc = subprocess.run(["bash", "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertIn("CLI=allmyram v0.1.5", proc.stdout)
+            self.assertIn("WARDEN=allmyram-warden v0.1.5", proc.stdout)
+
+            # Legacy v0.1.2 binary: rejects --version, accepts `version`.
+            _write_exec(
+                bindir / "allmyram",
+                '#!/bin/sh\n[ "${1:-}" = "version" ] && { echo "allmyram v0.1.2"; exit 0; }\nexit 2\n',
+            )
+            script_mac = fleet_status.remote_version_script("darwin", bin_dir=str(bindir))
+            proc_leg = subprocess.run(["bash", "-c", script_mac], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(proc_leg.returncode, 0, msg=proc_leg.stderr)
+            self.assertIn("CLI=allmyram v0.1.2", proc_leg.stdout)
+
+            # Missing binary must exit non-zero (never report ok with stderr text).
+            (bindir / "allmyram").unlink()
+            proc_miss = subprocess.run(["bash", "-c", script_mac], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertNotEqual(proc_miss.returncode, 0)
+
+            # Broken binary exiting non-zero on both --version and version must exit non-zero.
+            _write_exec(bindir / "allmyram", '#!/bin/sh\necho "broken" >&2\nexit 2\n')
+            proc_fail = subprocess.run(["bash", "-c", script_mac], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertNotEqual(proc_fail.returncode, 0)
 
     def test_probe_host_parses_linux_and_darwin_outputs(self):
         def fake_linux(cmd, timeout):
