@@ -155,6 +155,8 @@ type fakeBackend struct {
 	onStatus func(runID string)
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
+	// stopRelease, if set, holds each Stop until closed or ctx is cancelled.
+	stopRelease chan struct{}
 	// createdAt is when the last Create returned.
 	createdAt time.Time
 	// ops lists the Start and Healthcheck calls in order, as "start NAME"
@@ -484,9 +486,18 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 	f.stops = append(f.stops, runID)
 	f.events = append(f.events, "stop")
 	if f.stopDelay > 0 {
+		delay := f.stopDelay
 		f.mu.Unlock()
 		select {
-		case <-time.After(f.stopDelay):
+		case <-time.After(delay):
+		case <-ctx.Done():
+		}
+		f.mu.Lock()
+	}
+	if release := f.stopRelease; release != nil {
+		f.mu.Unlock()
+		select {
+		case <-release:
 		case <-ctx.Done():
 		}
 		f.mu.Lock()
@@ -513,6 +524,21 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 		return resp, f.moveBack(runID)
 	}
 	return resp, nil
+}
+
+// holdStop blocks Stop calls until the returned release function is called
+// (or the Stop context ends). release is also registered with t.Cleanup so a
+// failing test never hangs Runner.Close.
+func (f *fakeBackend) holdStop(t *testing.T) func() {
+	t.Helper()
+	ch := make(chan struct{})
+	f.mu.Lock()
+	f.stopRelease = ch
+	f.mu.Unlock()
+	var once sync.Once
+	release := func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(release)
+	return release
 }
 
 // moveBack moves the run's workspace, artifacts directory and pads back

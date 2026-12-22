@@ -303,7 +303,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.start(runner.New(g.runnerCfg, g.backend))
+	g.start(g.newRunner(g.backend))
 	go func() {
 		for {
 			c, err := g.ln.Accept()
@@ -359,10 +359,17 @@ func (g *rig) dial(ctx context.Context, addr, keyFile string, tailcatLog io.Writ
 	return tc, nil
 }
 
-// start serves r's commands; connections made from now on reach it.
-func (g *rig) start(r *runner.Runner) {
+// newRunner builds a Runner configured for this rig's fast poll interval and
+// isolated log buffer, before Reconcile or Serve runs.
+func (g *rig) newRunner(b runner.Backend) *runner.Runner {
+	r := runner.New(g.runnerCfg, b)
 	r.SetPollInterval(20 * time.Millisecond)
 	r.SetLogger(slog.New(slog.NewTextHandler(g.logs, nil)))
+	return r
+}
+
+// start serves r's commands; connections made from now on reach it.
+func (g *rig) start(r *runner.Runner) {
 	r.SetEgressReady(true)
 	ctx, cancel := context.WithCancel(context.Background())
 	commands := r.Commands()
@@ -511,7 +518,7 @@ func (g *rig) restart() {
 	old := g.r
 	g.mu.Unlock()
 	old.Close()
-	r := runner.New(g.runnerCfg, g.backend)
+	r := g.newRunner(g.backend)
 	if err := r.Reconcile(context.Background()); err != nil {
 		g.t.Errorf("reconcile: %v", err)
 	}

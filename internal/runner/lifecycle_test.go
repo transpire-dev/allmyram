@@ -738,23 +738,19 @@ func TestReconcileStopHasADeadline(t *testing.T) {
 func TestExitIsRecordedBeforeTheStop(t *testing.T) {
 	t.Parallel()
 	g := newTestRig(t)
-	g.r.stopTimeout = 300 * time.Millisecond
+	g.r.stopTimeout = 3 * time.Second
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.mu.Lock()
-	g.backend.hangStop = true
-	g.backend.mu.Unlock()
+	release := g.backend.holdStop(t)
 	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 4, Reason: "Error"})
-	rec := g.waitFor(id, finished) // within 2s, while Stop hangs for a minute
+	rec := g.waitFor(id, finished) // within 2s, while Stop is held open
 	if rec.ExitCode != 4 || !rec.TeardownPending {
 		t.Errorf("record %+v, want exit 4 with the teardown pending", rec)
 	}
-	g.backend.mu.Lock()
-	g.backend.hangStop = false
-	g.backend.mu.Unlock()
+	release()
 }
 
 // Cancelling a run that has ended but whose sandbox can't be stopped must
@@ -2368,9 +2364,7 @@ func TestAttachSaysPadsPending(t *testing.T) {
 	s.r.poll = 10 * time.Millisecond
 	s.r.padResultWait = 100 * time.Millisecond
 	s.usePads()
-	s.backend.mu.Lock()
-	s.backend.stopDelay = 350 * time.Millisecond
-	s.backend.mu.Unlock()
+	release := s.backend.holdStop(t)
 	id := s.padRunWithLog(targetPad)
 	select {
 	case got := <-s.attachInBackground(id):
@@ -2380,6 +2374,7 @@ func TestAttachSaysPadsPending(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach waited past padResultWait")
 	}
+	release()
 }
 
 // A run with nothing to publish has nothing to wait for.
@@ -2388,9 +2383,7 @@ func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
 	s := newSSHRig(t)
 	s.r.poll = 10 * time.Millisecond
 	s.usePads()
-	s.backend.mu.Lock()
-	s.backend.stopDelay = 400 * time.Millisecond
-	s.backend.mu.Unlock()
+	release := s.backend.holdStop(t)
 	deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
 	id := s.padRunWithLog(deps)
 	select {
@@ -2401,6 +2394,7 @@ func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach waited for the Stop of a run with no writable pads")
 	}
+	release()
 }
 
 // A final write that only adds the pads of a run whose end was already
@@ -2589,9 +2583,7 @@ func TestAttachDoesNotWaitForTheStopOfACancelledRun(t *testing.T) {
 	s.r.stopWait = 0 // Cancel answers while the Stop runs
 	s.r.outputWait = 100 * time.Millisecond
 	s.usePads()
-	s.backend.mu.Lock()
-	s.backend.stopDelay = 400 * time.Millisecond
-	s.backend.mu.Unlock()
+	release := s.backend.holdStop(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
 	if err != nil {
@@ -2614,4 +2606,5 @@ func TestAttachDoesNotWaitForTheStopOfACancelledRun(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach waited for the Stop of a cancelled run")
 	}
+	release()
 }

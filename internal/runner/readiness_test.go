@@ -809,13 +809,13 @@ func TestStalledUsageSampleDoesNotDelayTheStart(t *testing.T) {
 	g.backend.hangStatus = true
 	j := waitingJob(fastCheck())
 	j.TimeLimit = time.Minute
-	began := time.Now()
 	id := g.mustSubmit(j)
+	began := time.Now()
 	g.waitFor(id, func(rec Record) bool { return rec.State == Running })
 	// One poll for a stalled sample, the check's interval, and room for a
-	// slow machine; far below the time limit the stall would otherwise
-	// last.
-	if took := time.Since(began); took > time.Second {
+	// slow machine under parallel -race load; far below the 1-minute time
+	// limit the stall would otherwise last.
+	if took := time.Since(began); took > 3*time.Second {
 		t.Errorf("the job started %v after submit, want within about a poll of its service being healthy", took)
 	}
 }

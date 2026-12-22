@@ -61,7 +61,8 @@ printf '%d' "$status" > "$dir/status"
 `
 
 // stopJobScript ends the job's process group: TERM, then, after $2 tenths
-// of a second, KILL. A job whose group is gone needs nothing. One not yet
+// of a second, KILL. Optional $3 bounds the 0.1s wait iterations for
+// job.pgid (default 50). A job whose group is gone needs nothing. One not yet
 // started never will be: making the run's directory keeps the workspace
 // from being unpacked (unpackScript's mkdir fails), and making started
 // keeps runScript from starting the job (a group already recorded is

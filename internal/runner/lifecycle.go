@@ -279,7 +279,8 @@ func New(cfg Config, b Backend) *Runner {
 }
 
 // SetPollInterval overrides how often running jobs' status is polled. Non-positive
-// values are ignored, preserving the default. Intended for tests.
+// values are ignored, preserving the default. Set it before Reconcile. Intended
+// for tests.
 func (r *Runner) SetPollInterval(d time.Duration) {
 	if d <= 0 {
 		return
@@ -288,7 +289,8 @@ func (r *Runner) SetPollInterval(d time.Duration) {
 }
 
 // SetLogger overrides the runner's loggers (including the run store's logger).
-// A nil logger is ignored. Intended for tests that isolate runner logs per rig.
+// A nil logger is ignored. Set it before Reconcile. Intended for tests that
+// isolate runner logs per rig.
 func (r *Runner) SetLogger(l *slog.Logger) {
 	if l == nil {
 		return
