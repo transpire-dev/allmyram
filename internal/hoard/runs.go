@@ -97,6 +97,9 @@ type runsQuery struct {
 	from time.Time
 	// historyReads counts the reads of weeks before from for history.
 	historyReads int
+	// historyPartial is set when such a read could not be done whole: a
+	// run may lack some of its history. Runs ignores it; Health does not.
+	historyPartial bool
 }
 
 // Runs lists the laptop's runs with the sink's figures and live state. It
@@ -450,8 +453,11 @@ func (q *runsQuery) history(runs []Run) *history {
 		from := first.Add(-HistoryWindow - 7*24*time.Hour)
 		if from.Before(q.from) {
 			q.historyReads++
-			// Only lines matter here; what could not be read is left out.
-			if earlier, _, _, err := q.ledger.ReadBefore(from, q.from); err == nil {
+			// Only lines matter to the list; what could not be read is
+			// left out of its Ledger.
+			earlier, skipped, unread, err := q.ledger.ReadBefore(from, q.from)
+			q.historyPartial = err != nil || skipped > 0 || len(unread) > 0
+			if err == nil {
 				lines = append(earlier, q.lines...)
 			}
 		}

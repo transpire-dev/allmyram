@@ -693,6 +693,12 @@ func TestHealthNotesAbsentWhenTheLedgerCannotBeRead(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		// A week before them that their history reaches cannot be read.
+		"unread history week": func(h *Hoard) {
+			if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), nil, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
 		// The ledger's directory cannot be listed.
 		"unlistable": func(h *Hoard) {
 			dir := h.dir.File("ledger")

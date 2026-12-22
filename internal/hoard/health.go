@@ -141,8 +141,9 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 // ledger: the weeks of the runs a watch shows, the last pictureSpan, and
 // once the weeks before them that their history reaches. It is nil when
 // they could not be checked: the sink was asked and did not answer, so
-// which runs are running is not known, or those weeks of the ledger could
-// not be read whole. [] would say no run is past its usual time.
+// which runs are running is not known, or those weeks of the ledger, or
+// the earlier ones their history needs, could not be read whole. [] would
+// say no run is past its usual time.
 func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []Note {
 	if hl.Sink.Asked && !hl.Sink.Answered {
 		return nil
@@ -176,6 +177,9 @@ func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []
 		}
 	}
 	hs := q.history(runs)
+	if q.historyPartial {
+		return nil
+	}
 	for _, r := range runs {
 		fillFigures(&r, now)
 		hs.fill(&r)
