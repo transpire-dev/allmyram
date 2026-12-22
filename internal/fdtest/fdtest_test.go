@@ -37,6 +37,9 @@ func TestBaselineWaitsForAClosedWatcher(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Closed even if the test stops early, so no later test waits on it;
+	// closing twice is harmless.
+	t.Cleanup(func() { w.Close() })
 	if n := FsnotifyReaders(); n != 1 {
 		t.Fatalf("%d fsnotify readers with one watcher, want 1", n)
 	}
