@@ -587,7 +587,7 @@ running throughout.
    - `Not live: the day key has ended`, saying when it ended, when the
      stream to the sink was lost to it;
    - `Without the sink's figures: the day key has ended.`, when the
-     stream outlived the day key and only the run list was stopped.
+     run list was stopped by it, whatever the stream did.
 
    A `Without the sink's figures` line with another reason can be left
    from a run list read before the day key ended; record it if so.
@@ -599,12 +599,13 @@ running throughout.
    has ended` at the head, the day key's row ended with **Renew Day Key**,
    and the sink's row `could not be asked`; open the menu and expect the
    same head line with when it ended, and **Renew Day Key** under it. With
-   the second form the picture is still live: expect **Renew Day Key** on
-   the day key's row and in the menu, and record what the head says.
-6. Choose **Renew Day Key** in the menu and answer the dialog. Expect the
-   Runs tab's day key line and the Hoard tab's head line to go within a few
-   seconds, the runs live again, and the day key's row about 24 hours
-   ahead.
+   the second form, expect **Renew Day Key** on the day key's row and in
+   the menu, and record whether the head says the picture is live; it can
+   change between the tabs.
+6. Choose **Renew Day Key** in the menu and answer the dialog. Expect,
+   within a few seconds, the Runs tab's day key line and any head line
+   about the day key to go, the day key's row about 24 hours ahead, and the
+   runs with the sink's figures again, live.
 
 Result:
 

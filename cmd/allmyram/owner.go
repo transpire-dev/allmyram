@@ -413,7 +413,11 @@ func runRenewDayKey(args []string, stdout, stderr io.Writer) int {
 	// The day key alone, read from its files: nothing else the laptop
 	// holds can stop its end being said.
 	day, err := laptop.CurrentDayKey()
-	return sayRenewed(stdout, stderr, time.Unix(int64(day.Cert.ValidBefore), 0), err)
+	var end time.Time
+	if err == nil {
+		end = time.Unix(int64(day.Cert.ValidBefore), 0)
+	}
+	return sayRenewed(stdout, stderr, end, err)
 }
 
 // sayRenewed says a renewal that worked, with the new day key's end, read

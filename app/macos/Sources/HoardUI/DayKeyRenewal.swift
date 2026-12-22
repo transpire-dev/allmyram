@@ -111,8 +111,8 @@ public final class DayKeyRenewal {
         let text = "The day key was not renewed"
         guard !failure.setupNamesAgent else { return NoticeLine(Mark(Symbols.wrong, .wrong), text, detail: failure.reason) }
         return NoticeLine(Mark(Symbols.wrong, .wrong), text, commands: CodeText([
-            .words("This laptop's setup names no ssh-agent for the owner key, so Hoard asked the one macOS gave it, "
-                + "which did not renew the day key. Run "),
+            .words("This laptop's setup names no ssh-agent for the owner key, so Hoard's renewal uses the one macOS "
+                + "gave it, which may not hold the key. If the reason below is about the agent or the key, run "),
             .command("allmyram renew-day-key"),
             .words(" in a terminal whose "), .command("SSH_AUTH_SOCK"),
             .words(" is the agent that holds the owner key.\n"),
