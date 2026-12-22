@@ -519,6 +519,9 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Closed even if the baseline below fails before Run starts, so the
+	// next tests do not wait on this watcher's reader.
+	t.Cleanup(func() { w.Close() })
 	// Events and Errors are fsnotify's exported channels; Run reads whatever
 	// they hold. No file event reaches Run, so only errors can bring about a
 	// read, and the line appended mid-storm, a second after the first read,
