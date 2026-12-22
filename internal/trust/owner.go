@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -101,10 +102,10 @@ func ConnectOwnerWithin(socket string, pub ssh.PublicKey, listWait time.Duration
 		conn.SetDeadline(time.Now().Add(listWait))
 	}
 	signers, err := client.Signers()
-	watched.stop()
+	firstErr := watched.stop()
 	if listWait > 0 {
 		conn.SetDeadline(time.Time{})
-		if err != nil && errors.Is(watched.err, os.ErrDeadlineExceeded) {
+		if err != nil && errors.Is(firstErr, os.ErrDeadlineExceeded) {
 			err = fmt.Errorf("no answer in %v: %w", listWait, os.ErrDeadlineExceeded)
 		}
 	}
@@ -125,20 +126,33 @@ func ConnectOwnerWithin(socket string, pub ssh.PublicKey, listWait time.Duration
 }
 
 // errConn is a net.Conn that keeps the first error of a Read or Write until
-// stop is called.
+// stop is called. ssh/agent's pipeline reads in a background goroutine, so
+// access is guarded by mu.
 type errConn struct {
 	net.Conn
+	mu      sync.Mutex
 	err     error
 	stopped bool
 }
 
 func (c *errConn) note(err error) {
-	if err != nil && !c.stopped && c.err == nil {
+	if err == nil {
+		return
+	}
+	c.mu.Lock()
+	if !c.stopped && c.err == nil {
 		c.err = err
 	}
+	c.mu.Unlock()
 }
 
-func (c *errConn) stop() { c.stopped = true }
+func (c *errConn) stop() error {
+	c.mu.Lock()
+	c.stopped = true
+	err := c.err
+	c.mu.Unlock()
+	return err
+}
 
 func (c *errConn) Read(b []byte) (int, error) {
 	n, err := c.Conn.Read(b)
