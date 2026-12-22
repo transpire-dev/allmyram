@@ -581,7 +581,8 @@ and Hoard has nothing to lose. Wait until the day key has ended (`allmyram
 info` shows it ended), or run this a day after the last renewal, with Hoard
 running throughout.
 
-4. Open Hoard's Runs tab. Expect exactly one line above the runs naming
+4. A minute after `allmyram info` shows it ended, open Hoard's Runs tab.
+   Expect exactly one line above the runs naming
    the ended day key, with **Renew Day Key** beside it, in one of two
    forms; record which appeared:
    - `Not live: the day key has ended`, saying when it ended, when the
@@ -600,8 +601,8 @@ running throughout.
    and the sink's row `could not be asked`; open the menu and expect the
    same head line with when it ended, and **Renew Day Key** under it. With
    the second form, expect **Renew Day Key** on the day key's row and in
-   the menu, and record whether the head says the picture is live; it can
-   change between the tabs.
+   the menu, and record whether the line beside **Runners** says `Live` or
+   `Not live`; it can change between the tabs.
 6. Choose **Renew Day Key** in the menu and answer the dialog. Expect,
    within a few seconds, the Runs tab's day key line and any head line
    about the day key to go, the day key's row about 24 hours ahead, and the
