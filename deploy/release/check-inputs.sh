@@ -23,13 +23,27 @@ fail() {
   exit 1
 }
 
+# An input is never printed raw: a newline in it would start a line that
+# the runner reads as a workflow command of its own. One with a control
+# character is refused without being shown; any other is shown quoted by
+# printf %q, which keeps it on one line.
+shown() {
+  printf '%q' "$1"
+}
+
 version=${VERSION-}
 commit=${COMMIT-}
 sha=${GITHUB_SHA-}
 
+for name in version commit; do
+  [[ ${!name} != *[[:cntrl:]]* ]] || fail "$name holds a control character, so it is not shown"
+done
 num='(0|[1-9][0-9]*)'
-[[ $version =~ ^v$num\.$num\.$num$ ]] || fail "version '$version' is not vX.Y.Z (numbers without leading zeros)"
-[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "commit '$commit' is not a full 40-digit lowercase hex SHA"
+[[ $version =~ ^v$num\.$num\.$num$ ]] || fail "version $(shown "$version") is not vX.Y.Z (numbers without leading zeros)"
+[[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "commit $(shown "$commit") is not a full 40-digit lowercase hex SHA"
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "GITHUB_SHA is unset or not a full SHA; this check runs inside a GitHub Actions job"
+# A run always builds the tip of the branch it was dispatched on, whatever
+# its commit input says, so the input can only ever match main's tip.
 [[ $commit == "$sha" ]] ||
-  fail "this run checked out ${sha:-nothing}, but its commit input is $commit. If just release started it, main moved after its checks: run just release again. If you started it by hand, start it again with commit set to the full SHA you mean to build and your other inputs as before"
+  fail "this run checked out $sha, the tip of main when GitHub took the dispatch, but its commit input is $commit. The commit must be main's tip at the moment of dispatch: run just release again, which checks it and passes it, or by hand, git fetch github and pass git rev-parse github/main"
 echo "inputs: version $version, commit $commit"
