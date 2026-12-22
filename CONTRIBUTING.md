@@ -13,15 +13,29 @@ person read it before you post it.
 
 ## Code
 
-Before opening a pull request, run the local checks:
+Run `just --list` for the authoritative list of build, test, and development
+recipes. Before opening a pull request, run the full local check (matching CI):
 
 ```sh
-just vet
-just test
-just license-check
+just check
 ```
 
-Every `.go` file carries an SPDX header (`just license-add` prepends it to new files):
+Scoped checks are available when iterating on one area:
+
+- `just check-go` — SPDX headers, `gofmt`, host and cross-OS `go vet`, and Go unit tests.
+- `just check-app` — SPDX headers and Mac app tests (`HoardKit`, `HoardUI`, `fakeserve`; macOS only).
+- `just check-docs` — strict Zensical build (`just docs-build`).
+- `just check-fix` — formats tracked `.go` files with `gofmt` and prepends missing SPDX headers.
+
+Install the repo's managed git hooks once per clone (`pre-commit`, `commit-msg`,
+and `post-checkout`, leaving any existing `post-commit` / `post-rewrite` /
+`pre-push` hooks untouched):
+
+```sh
+just install-hooks
+```
+
+Every `.go` and `.swift` file carries an SPDX header (`just license-add` prepends it to new files):
 
 ```go
 // Copyright 2026 Gavin Carothers
@@ -32,8 +46,10 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
 
 ## Where the tests run
 
-- `just test` runs the unit tests on your machine.
-- If you want them run on Linux, or off your laptop, run `just test-hoard RUNNER`.
+- `just test` runs the Go unit tests on your machine; `just test-ansible` and
+  `just test-scripts` run the Python stdlib unit tests for `development-ansible/`
+  and `scripts/`.
+- If you want the Go unit tests run on Linux, or off your laptop, run `just test-hoard RUNNER`.
   It runs them as an allmyram job on a runner in your client config, with the
   Go caches in scratch pads, so only the first run downloads and compiles
   everything. If you want other `go test` arguments, give them as one string:
@@ -43,12 +59,32 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   with no `/proc/pressure`, no `adjtimex`, and block counts in /tmp that cannot show a hole, so a test that
   needs one of those checks for it and skips itself, with a reason that names
   it. Pass `-v` to see which. A Mac runner can't run it, because it refuses pads.
+- `just test-race RUNNER` runs the Go unit tests under the race detector on a
+  runner with DuckDB on PATH.
 - If the tests need real containerd, cgroups or root (the `integration` tag),
   run `just test-linux HOST PKG USER` on an installed Linux host. A job can't
   run them.
 - If you changed a package whose tests build only on Linux, such as
   `internal/warden`, `just test-linux-unit HOST PKG` runs them on a Linux host
   with no sandbox.
+- For the Mac app (`app/macos`): `just app-test` tests `HoardKit`, `HoardUI`,
+  and `fakeserve` locally; `just app-previews` renders views off-screen to
+  `build/app-previews/` for visual checks; `just app` builds `build/Hoard.app`;
+  `just app-e2e` and `just app-screenshots` run XCUITest and docs screenshots
+  in an allmyram macOS VM (never run `just app-e2e-local` on a developer Mac).
+
+## Development ops recipes
+
+- `just fleet-status` — checks SSH reachability and installed `allmyram` /
+  `allmyram-warden` versions across configured development runners (uses
+  `development-ansible/hoard_inventory.py`).
+- `just worktree-init` — symlinks local-only files (`.kata.toml`,
+  `CLAUDE.local.md`, if present in the main checkout) into a worktree (run
+  automatically on `git worktree add` when hooks are installed).
+- `just worktree-status` / `just worktree-prune` — inspect and safely prune
+  clean, merged repo-local worktrees under `.worktrees/` and `.claude/worktrees/`.
+- `just transcript-census` — inspect repeated shell command patterns across
+  local Claude Code sessions for this repo.
 
 ## Documentation
 

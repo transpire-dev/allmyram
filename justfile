@@ -6,6 +6,122 @@ test:
 test-ansible:
     python3 -m unittest discover -s development-ansible
 
+# Run the unit tests of the repo helper scripts under scripts/. Needs python3.
+test-scripts:
+    python3 -m unittest discover -s scripts
+
+# Check that every tracked Go file is formatted with gofmt. Use before committing.
+[group('check')]
+fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bad=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+    if [[ -n $bad ]]; then
+        printf 'fmt-check: unformatted Go file(s) (run just check-fix):\n%s\n' "$bad" >&2
+        exit 1
+    fi
+
+# Run all Go checks: SPDX headers, gofmt, host and cross-OS go vet, and unit tests.
+[group('check')]
+check-go:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "==> license-check"
+    just license-check
+    echo "==> fmt-check"
+    just fmt-check
+    echo "==> go vet (host)"
+    go vet ./...
+    if [[ $(uname -s) == Darwin ]]; then
+        echo "==> go vet (linux/amd64)"
+        GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+    else
+        echo "==> go vet (darwin/arm64)"
+        GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+    fi
+    echo "==> go test"
+    go test ./...
+
+# Run Mac app checks: SPDX headers and HoardKit/HoardUI + fakeserve tests (macOS only).
+[group('check')]
+check-app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ $(uname -s) == Darwin ]] || { echo "check-app: requires macOS" >&2; exit 1; }
+    just license-check
+    just app-test
+
+# Check the documentation site build (strict links and no merged plans).
+[group('check')]
+check-docs: docs-build
+
+# Run local CI parity checks: Go, Python scripts, Mac app (on macOS), and docs.
+[group('check')]
+check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just check-go
+    echo "==> test-ansible"
+    just test-ansible
+    echo "==> test-scripts"
+    just test-scripts
+    if [[ $(uname -s) == Darwin ]]; then
+        echo "==> app-test"
+        just app-test
+    fi
+    echo "==> docs-build"
+    just docs-build
+
+# Apply safe local fixes: format tracked Go files with gofmt and add missing SPDX headers.
+[group('check')]
+check-fix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git ls-files -z '*.go' | xargs -0 gofmt -w
+    just license-add
+
+[group('dev')]
+[positional-arguments]
+[doc("Install managed pre-commit, commit-msg, and post-checkout git hooks into the common hooks dir without touching post-commit/post-rewrite/pre-push.")]
+install-hooks *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/install_hooks.py "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Check SSH reachability and installed allmyram/warden versions across configured development runners (development-ansible/hoard_inventory.py).")]
+fleet-status *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/fleet_status.py "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Symlink local-only files (.kata.toml, CLAUDE.local.md) from the main checkout into this worktree (or all repo-local worktrees with --all).")]
+worktree-init *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/worktree_manage.py init "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("List repo-local worktrees grouped by prune safety (clean and merged vs kept), with external worktrees listed separately.")]
+worktree-status *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/worktree_manage.py status "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Prune clean, merged repo-local worktrees under .worktrees/ and .claude/worktrees/ (dry-run by default; pass --yes to remove).")]
+worktree-prune *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/worktree_manage.py prune "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Count repeated shell command patterns in local Claude Code transcripts for this repository.")]
+transcript-census *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/transcript_command_census.py "$@"
+
 # Vet all packages. Use before committing.
 vet:
     go vet ./...
