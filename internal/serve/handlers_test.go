@@ -76,7 +76,13 @@ func TestRunsParameters(t *testing.T) {
 		} else if got.Since.Before(before.Add(-c.since)) || got.Since.After(after.Add(-c.since)) {
 			t.Errorf("GET /v1/runs%s: since %v; want %v before now", c.query, got.Since, c.since)
 		}
+		// The run list gives the sink longer than `allmyram runs` does:
+		// Hoard shows the ledger's list while it waits.
+		if got.SinkBudget != hoard.SinkQueryBudget {
+			t.Errorf("GET /v1/runs%s: sink budget %v; want %v", c.query, got.SinkBudget, hoard.SinkQueryBudget)
+		}
 		got.Since = time.Time{}
+		got.SinkBudget = 0
 		if got != c.want {
 			t.Errorf("GET /v1/runs%s: filter %+v; want %+v", c.query, got, c.want)
 		}

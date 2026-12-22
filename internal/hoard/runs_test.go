@@ -729,6 +729,27 @@ func TestRunsStopsAskingWhenTheBudgetEnds(t *testing.T) {
 	}
 }
 
+// A filter's SinkBudget, when set, is the sink's time in place of the
+// Hoard's own, and its words say so.
+func TestRunsGivesTheSinkTheFiltersBudget(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	h := newTestHoard(t, f, testNow)
+	h.budget = time.Hour
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+
+	start := time.Now()
+	list := h.Runs(context.Background(), RunsFilter{SinkBudget: 100 * time.Millisecond})
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("Runs took %v; want under 2s, the filter's budget", took)
+	}
+	if s := list.Sink; !s.Asked || s.Answered || !strings.Contains(s.Error, "did not answer within 100ms") {
+		t.Errorf("Sink = %+v; want not answered within 100ms", s)
+	}
+}
+
 // skipAsRoot skips a test that needs file modes to be obeyed.
 func skipAsRoot(t *testing.T) {
 	if os.Geteuid() == 0 {

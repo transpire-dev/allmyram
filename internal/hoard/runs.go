@@ -73,6 +73,9 @@ type RunsFilter struct {
 	Runner  string
 	State   string // one of the five states
 	NoSink  bool   // read the ledger alone
+	// SinkBudget is all the time the sink is given, connecting included;
+	// zero for the Hoard's own, SinkBudget.
+	SinkBudget time.Duration
 }
 
 // runsQuery is the state of one call to Runs.
@@ -145,14 +148,19 @@ func (h *Hoard) newRunsQuery(f RunsFilter) *runsQuery {
 	}
 }
 
-// askSink asks the sink, within h.budget, how each of runs ended and which
+// budget is the time the sink is given: the filter's, else the Hoard's.
+func (q *runsQuery) budget() time.Duration {
+	return cmp.Or(q.f.SinkBudget, q.h.budget)
+}
+
+// askSink asks the sink, within q.budget(), how each of runs ended and which
 // runs are active, and returns the runs selected again with what it
 // answered: q.lines folded, with the live runs marked and those from
 // elsewhere added. q.list.Sink says how the asking went.
 func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 	name, err := q.h.currentSink()
 	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, q.h.budget)
+		ctx, cancel := context.WithTimeout(ctx, q.budget())
 		defer cancel()
 		err = q.askEndings(ctx, runs)
 		runs = q.selectRuns()
@@ -166,7 +174,7 @@ func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 			err = aerr
 		}
 	}
-	q.list.Sink = q.h.sinkStatus(name, err)
+	q.list.Sink = q.h.sinkStatusWithin(name, err, q.budget())
 	return runs
 }
 
