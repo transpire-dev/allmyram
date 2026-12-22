@@ -206,6 +206,7 @@ struct RunCount: View {
             // one that does not change each second.
             Text(text(l)).fixedSize()
                 .accessibilityLabel(Text(l.accessibilityLabel ?? text(l)))
+                .accessibilityValue(Text(l.accessibilityValue ?? text(l)))
         }
         .foregroundStyle(.secondary)
         .monospacedDigit()

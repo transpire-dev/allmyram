@@ -54,15 +54,18 @@ public struct RunCountLine: Sendable, Hashable {
     public var help: String?
     /// What VoiceOver says in place of `text`, which changes each second.
     public var accessibilityLabel: String?
+    /// How long the sink is awaited, or took, for VoiceOver in any width.
+    public var accessibilityValue: String?
 
     public init(text: String, waiting: Bool = false, withTime: String? = nil, short: String? = nil,
-                help: String? = nil, accessibilityLabel: String? = nil) {
+                help: String? = nil, accessibilityLabel: String? = nil, accessibilityValue: String? = nil) {
         self.text = text
         self.waiting = waiting
         self.withTime = withTime
         self.short = short
         self.help = help
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityValue = accessibilityValue
     }
 }
 
@@ -283,11 +286,14 @@ public final class RunsModel {
     }
 
     /// Said under the filters when the list may be missing something: the
-    /// ledger or the sink could not be read whole, or the list could not be
-    /// read at all. A sink not asked because of the day key is the app
+    /// ledger or the sink could not be read whole, serve could not give the
+    /// sink's list, or the list could not be read at all. A sink not asked because of the day key is the app
     /// model's `runsDayKeyLine`, beside Renew Day Key.
-    public func warnings(runsError: String?) -> [String] {
+    public func warnings(runsError: String?, runsSinkError: String? = nil) -> [String] {
         var w: [String] = []
+        if let e = runsSinkError {
+            w.append("The sink's figures could not be read: \(e). The runs shown are this laptop's own.")
+        }
         if let e = runsError {
             w.append("The run list could not be read: \(e)")
             // The list on show is still the last one taken, of the range
@@ -331,13 +337,14 @@ public final class RunsModel {
                 let text = time.isEmpty ? "Waiting for the sink…" : "Waiting for the sink… \(time)"
                 return RunCountLine(text: text, waiting: true, short: time,
                                     help: "The list is this laptop's own; the sink's figures follow.",
-                                    accessibilityLabel: "Waiting for the sink's figures")
+                                    accessibilityLabel: "Waiting for the sink's figures",
+                                    accessibilityValue: Self.seconds(elapsed))
             }
         }
         if let took = state.took, took >= 1 {
             let time = took < 60 ? String(format: "%.1fs", took) : Self.seconds(took)
             return RunCountLine(text: countText, withTime: "\(countText) · sink took \(time)",
-                                help: "The sink took \(time) to answer")
+                                help: "The sink took \(time) to answer", accessibilityValue: "sink took \(time)")
         }
         return RunCountLine(text: countText)
     }

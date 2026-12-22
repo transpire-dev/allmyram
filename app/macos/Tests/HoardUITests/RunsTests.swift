@@ -172,7 +172,8 @@ import Testing
         #expect(awaitedFor(0.3) == RunCountLine(text: "8 runs"))
         #expect(awaitedFor(0.41) == RunCountLine(text: "Waiting for the sink…", waiting: true, short: "",
                                                   help: "The list is this laptop's own; the sink's figures follow.",
-                                                  accessibilityLabel: "Waiting for the sink's figures"))
+                                                  accessibilityLabel: "Waiting for the sink's figures",
+                                                  accessibilityValue: "0s"))
     }
 
     @Test func theWaitCountsItsSecondsUp() {
@@ -187,14 +188,19 @@ import Testing
         // Its label stays the same each second, so VoiceOver is not told
         // of every tick.
         #expect(awaitedFor(9.8).accessibilityLabel == awaitedFor(75).accessibilityLabel)
+        // and its value says how long, whatever the bar's width shows.
+        #expect(awaitedFor(9.8).accessibilityValue == "9s")
+        #expect(awaitedFor(75).accessibilityValue == "1m15s")
     }
 
     @Test func aSlowSinkSaysHowLongItTookUntilTheNextWait() {
         func after(_ seconds: TimeInterval) -> RunCountLine { waiting(SinkWait(took: seconds)).countLine(clock.now) }
         #expect(after(0.4) == RunCountLine(text: "8 runs"))
         #expect(after(0.99) == RunCountLine(text: "8 runs"))
-        #expect(after(1) == RunCountLine(text: "8 runs", withTime: "8 runs · sink took 1.0s", help: "The sink took 1.0s to answer"))
-        #expect(after(9.8) == RunCountLine(text: "8 runs", withTime: "8 runs · sink took 9.8s", help: "The sink took 9.8s to answer"))
+        #expect(after(1) == RunCountLine(text: "8 runs", withTime: "8 runs · sink took 1.0s", help: "The sink took 1.0s to answer",
+                                         accessibilityValue: "sink took 1.0s"))
+        #expect(after(9.8) == RunCountLine(text: "8 runs", withTime: "8 runs · sink took 9.8s", help: "The sink took 9.8s to answer",
+                                           accessibilityValue: "sink took 9.8s"))
         #expect(after(59.9).help == "The sink took 59.9s to answer")
         #expect(after(75).help == "The sink took 1m15s to answer")
         // A new wait puts the time away.
@@ -221,6 +227,12 @@ import Testing
         app.link = failed
         #expect(app.runs.countLine(clock.now) == RunCountLine(text: "8 runs"))
         #expect(app.runsWarnings == ["The run list could not be read: serve did not answer"])
+        // The sink's list failing at serve leaves the ledger's on show,
+        // and says so.
+        let sinkFailed = FixedLink.ready
+        sinkFailed.runsSinkError = "serve answered 502: serve broke"
+        app.link = sinkFailed
+        #expect(app.runsWarnings == ["The sink's figures could not be read: serve answered 502: serve broke. The runs shown are this laptop's own."])
     }
 
     @Test func onlyTheBarSaysTheSinkIsAwaited() throws {

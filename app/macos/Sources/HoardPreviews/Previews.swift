@@ -338,6 +338,14 @@ struct Previews {
             }
         }
 
+        // The ledger's list shown after serve could not give the sink's.
+        let sinkFailed = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        let failedSinkLink = FixedLink.ready
+        failedSinkLink.runsSinkError = "serve answered 502: the sink's list could not be made"
+        sinkFailed.link = failedSinkLink
+        scenes.append(Scene(name: "runs-sink-list-failed", size: windowSize,
+                            view: AnyView(HoardWindow(model: sinkFailed, clock: clock))))
+
         // Runs, before the first list was read.
         let unread = HoardStore()
         unread.apply(Fixtures.event("snapshot", #""health":\#(Fixtures.healthAllWell)"#))

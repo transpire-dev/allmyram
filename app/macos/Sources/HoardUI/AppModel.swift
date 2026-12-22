@@ -12,6 +12,8 @@ public protocol ServeLink: AnyObject {
     var serve: ServeUpdate? { get }
     var client: APIClient? { get }
     var runsError: String? { get }
+    /// Why serve could not give the sink's list, the ledger's on show.
+    var runsSinkError: String? { get }
     /// When the run list's sink figures began to be awaited; nil while
     /// they are not.
     var runsSinkAwaitedSince: Date? { get }
@@ -130,7 +132,7 @@ public final class AppModel {
         HoardOverview(picture, clock, renewal: dayKeyRenewal.status)
     }
 
-    public var runsWarnings: [String] { runs.warnings(runsError: link?.runsError) }
+    public var runsWarnings: [String] { runs.warnings(runsError: link?.runsError, runsSinkError: link?.runsSinkError) }
 
     /// Said above the runs while the picture is not live, as the menu says
     /// it, or that the laptop has no sink; nil while it is live, and when
