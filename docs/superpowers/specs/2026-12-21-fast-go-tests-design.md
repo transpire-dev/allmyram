@@ -27,11 +27,13 @@ packages showed that almost none of that time is genuinely slow work:
   timeouts (`const linkCLITimeout = 5 * time.Second` in `linkcli.go` and a
   non-`exec` `/bin/sleep 5` child in `preflight_test.go`), plus `0`
   `t.Parallel()` across 296 tests.
-- **11–15s ceiling packages:** `job/compose` (14.7s, `0` parallel),
-  `internal/tunnel` (14.5s, `0` parallel), `internal/tartvm` (13.3s, two
-  hardcoded `5s` constants `jobStopGrace` and `guestWaitDelay`),
-  `internal/ledger` (12.6s, four serial watch-sleep tests), and
-  `internal/snapshot` (11.0s, `0` parallel).
+- **11–15s ceiling packages:** `job/compose` (14.7s, `0` parallel, plus
+  `compose.Load` holding `logMu` across `git check-ignore`), `internal/tunnel`
+  (14.5s, `0` parallel, package-global relay timeouts and `t.Setenv`),
+  `internal/tartvm` (13.3s, hardcoded `5s` `guestWaitDelay` and a 50×0.1s loop
+  in `stopJobScript`), `internal/ledger` (12.6s, sequential `/dev/fd` leak
+  checks and a 50-iteration settle loop), and `internal/snapshot` (11.0s, `0`
+  parallel).
 
 This is **Project 2** of the three-part simplification sequence (following
 Project 1's agent guidelines and repo automation; Project 3 is Hoard UI tests
@@ -203,24 +205,47 @@ until we measure what remains after fixing the real bottlenecks.
 
 ### 5. 11–15s ceiling packages
 
-- **`internal/tartvm` (13.3s → target <2s):** Change `const jobStopGrace = 5 * time.Second`
-  and `const guestWaitDelay = 5 * time.Second` in `guest_darwin.go` to `var`s
-  (production defaults unchanged). Override to `200 * time.Millisecond` (with
-  `t.Cleanup` restore) in `TestGuestStopJobWithNoGroup` and
-  `TestGuestArchiveFails`, and add `t.Parallel()` to isolated tests that don't
-  mutate those vars or `t.Setenv`.
-- **`job/compose` (14.7s → target <3s):** Add `t.Parallel()` to top-level
-  tests and table-driven subtests (`TestRefusedFields`, `TestWarnedFields`,
-  `TestLoadRefusesWhatValidateWould`, `TestPads`, etc.) that do not call
-  `t.Setenv`.
-- **`internal/ledger` (12.6s → target <4s):** Add `t.Parallel()` to the watch
-  tests (zero `t.Setenv` / `Chdir` in this package) and check whether
-  `TestWatchAddsOneWatchAndLeaksNothing`'s 50-iteration settle wait can use a
-  tighter test `Settle` duration while preserving the 50-read FD-leak check.
-- **`internal/tunnel` (14.5s → target <5s):** Check `relay_test.go` for
-  `testing/synctest` + `net.Pipe()` applicability on pure relay-stall/timeout
-  tests (where real sockets aren't required to test kernel TCP buffers), and
-  add `t.Parallel()` to non-`t.Setenv` tests in `internal/tunnel`.
+- **`internal/tartvm` (13.3s → target <2s):**
+  - Change `const guestWaitDelay = 5 * time.Second` in `guest_darwin.go` to a
+    `var` (production default unchanged) and override to `200 * time.Millisecond`
+    (with `t.Cleanup` restore) in `TestGuestArchiveFails`.
+  - *Our call:* add an optional third positional arg (`${3:-50}`) to
+    `stopJobScript` in `guest_darwin.go` for the `job.pgid` wait-loop
+    iterations (defaulting to `50` in production so runtime behavior is
+    unchanged), allowing `stopGuestJob` in `TestGuestStopJobWithNoGroup` to
+    pass a small iteration count (e.g., `3`, ~0.3s instead of 5s).
+  - Add `t.Parallel()` to isolated `tartvm` tests that do not mutate
+    `guestWaitDelay` or call `t.Setenv`.
+- **`job/compose` (14.7s → target <4s):**
+  - Move `isolateEnv` / default git-config isolation into a `TestMain` where
+    safe so tests do not block `t.Parallel()` with per-test `t.Setenv`.
+  - *Our call:* narrow `captureLogs` in `job/compose/load.go` so the global
+    `logMu` mutex wraps only the `compose-go` calls (which use `logrus`) rather
+    than holding `logMu` across `snapshot.Ignored` (`git check-ignore`)
+    subprocesses. Add `t.Parallel()` to top-level tests and table-driven
+    subtests (`TestRefusedFields`, `TestWarnedFields`,
+    `TestLoadRefusesWhatValidateWould`, `TestPads`, etc.) that do not call
+    `t.Setenv`.
+- **`internal/ledger` (12.6s → target ~5.5–6s):**
+  - *Our call:* keep the 7 `openFDs(t)` watch tests sequential (they scan
+    process-wide `/dev/fd`, so parallelizing them would cause false FD-leak
+    failures; subprocess isolation is overkill for a ~5.5–6s package that sits
+    well under the ~10–15s whole-suite target). Keep the 4 non-FD watch tests
+    parallel as they already are, and add an unexported `settle time.Duration`
+    field on `Watcher` (defaulting to exported `const Settle`) so
+    `TestWatchAddsOneWatchAndLeaksNothing`'s 50-iteration FD-leak loop can run
+    with a tighter test settle window (cutting ~5.2s → ~1s) while keeping the
+    existing `2s` error-storm and `3s` idle observation sleeps honest.
+- **`internal/tunnel` (14.5s → target ~5–7s):**
+  - `localConn.CloseWrite()` requires `*net.UnixConn`, so `relay_test.go` stays
+    on `socketPair` rather than `net.Pipe()` / `synctest`.
+  - *Our call:* move `localEndDrain` and `writeStall` from package globals onto
+    the `holder` struct (defaulting to the current production durations) so
+    `relay_test.go` tests can run with `t.Parallel()` instead of mutating
+    globals serially. In `dial_test.go`, shorten `TestWedgedHolderFailsTheStarterNamingPidAndLog`'s
+    `TUNNEL_TEST_START_DEADLINE` from `2s` to `400ms` and leave `dial_test.go`'s
+    remaining `t.Setenv` tests sequential (accepting a ~5–7s package ceiling
+    rather than rewriting `dial_test.go` around a complex env harness).
 - **`internal/snapshot` (11.0s → target <3s):** Keep tests that set custom
   `GIT_CONFIG_*` via `t.Setenv` sequential and add `t.Parallel()` to isolated
   snapshot/workspace tests (using `TestMain` or `cmd.Env` where default git
