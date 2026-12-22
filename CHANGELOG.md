@@ -307,6 +307,18 @@ number means anything else.
   upgrade whose skill differs, Settings offers to replace a copy you have
   not changed.
 
+### For people working on allmyram
+
+- **A release is tagged only after you accept its files.** `just release`
+  starts the release workflow with the version instead of pushing a tag,
+  and the run stops a third time, at `publish`, with the notarized files
+  that will ship as its `final` artifact. Approving `publish` pushes the
+  tag and publishes; a run that fails or is cancelled before then leaves
+  no tag, so the version can be tried again. `just release-tag` copies the
+  tag to `origin` afterwards. The rehearsal run is gone. [How to cut a
+  release](docs/how-to/cut-a-release.md) has the steps, and the one-time
+  setup of the `publish` environment.
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.

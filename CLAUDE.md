@@ -66,9 +66,9 @@ for local vs runner execution:
   managed `pre-commit`, `commit-msg`, and `post-checkout` wrappers in the
   common git hooks directory without touching `post-commit`, `post-rewrite`, or
   `pre-push`. `post-checkout` runs `just worktree-init` automatically on
-  `git worktree add` so local-only files (`.kata.toml`, `CLAUDE.local.md`) stay
-  linked into worktrees. Clean up merged repo-local worktrees with
-  `just worktree-status` and `just worktree-prune`.
+  `git worktree add` so local-only files (`.kata.toml`, `.roborev.toml`,
+  `CLAUDE.local.md`) stay linked into worktrees. Clean up merged repo-local
+  worktrees with `just worktree-status` and `just worktree-prune`.
 - **Code review (`roborev`, if installed):** wait for background reviews with
   `roborev job wait --job <id>` (never write `for`/`sleep` polling loops). List
   open reviews with `roborev job list --open` and inspect with

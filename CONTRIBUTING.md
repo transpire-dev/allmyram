@@ -82,8 +82,8 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   `allmyram-warden` versions across configured development runners (uses
   `development-ansible/hoard_inventory.py`).
 - `just worktree-init` — symlinks local-only files (`.kata.toml`,
-  `CLAUDE.local.md`, if present in the main checkout) into a worktree (run
-  automatically on `git worktree add` when hooks are installed).
+  `.roborev.toml`, `CLAUDE.local.md`, if present in the main checkout) into a
+  worktree (run automatically on `git worktree add` when hooks are installed).
 - `just worktree-status` / `just worktree-prune` — inspect and safely prune
   clean, merged repo-local worktrees under `.worktrees/` and `.claude/worktrees/`.
 - `just transcript-census` — inspect repeated shell command patterns across
