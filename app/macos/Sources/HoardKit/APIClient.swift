@@ -29,8 +29,8 @@ public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
 
 /// The filters of `GET /v1/runs`, as `runs`'s flags.
 public struct RunsQuery: Sendable, Hashable {
-    /// A Go duration such as `90m`, or whole days such as `7d`; nil for
-    /// serve's default, 24h.
+    /// A Go duration such as `90m`, whole days such as `7d`, or `all`; nil
+    /// for serve's default, 24h.
     public var since: String?
     public var repo: String?
     public var runner: String?

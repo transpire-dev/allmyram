@@ -34,6 +34,10 @@ public final class HoardStore {
     /// The last run list's sink status; nil before the first list.
     public private(set) var runsSink: SinkStatus?
     public private(set) var freshness: Freshness = .waiting
+    /// How far back each run list is asked for, as `GET /v1/runs` takes
+    /// `since`; nil for serve's default, the last 24 hours. The next list
+    /// taken of another range drops the runs it lacks.
+    public var runsSince: String?
 
     public var verdict: Verdict? { health?.verdict }
     public var problems: [Problem] { health?.problems ?? [] }
@@ -47,6 +51,10 @@ public final class HoardStore {
     /// What the stream changed since `beginRunList`, in order, done again
     /// over the list when it comes, since the list was asked for before.
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
+    /// The range of the list asked for at `beginRunList`.
+    @ObservationIgnored private var askedSince: String?
+    /// The range of the last list taken.
+    @ObservationIgnored private var listedSince: String?
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
@@ -159,10 +167,14 @@ public final class HoardStore {
         return Notifier.notice(forHealth: h, state: &notifier).map { [$0] } ?? []
     }
 
-    /// Call just before asking `GET /v1/runs`, so what the stream changes
-    /// while it is asked for is done again over the list.
-    public func beginRunList() {
+    /// Call just before asking `GET /v1/runs`, and ask with the query it
+    /// gives, so what the stream changes while it is asked for is done
+    /// again over the list, and the list is taken as one of its range.
+    @discardableResult
+    public func beginRunList() -> RunsQuery {
         sinceListAsked = []
+        askedSince = runsSince
+        return RunsQuery(since: runsSince)
     }
 
     /// Call when `GET /v1/runs` failed, so the store stops keeping what
@@ -176,6 +188,12 @@ public final class HoardStore {
     /// kept, as it may have passed out of the list's window; a run from
     /// elsewhere the list lacks is dropped, since `runs` lists those only
     /// while they run.
+    ///
+    /// A list of another range than the last list taken, as when the owner
+    /// chose a narrower one, also drops each run it lacks that is not
+    /// running or unknown: what the stream says runs now stays, whatever
+    /// its age. The first list drops nothing, so the runs the stream
+    /// brought before it stay.
     ///
     /// A list the sink did not answer for may lack what the sink knows: a
     /// run's heartbeat, or its ending. Then a run the stream holds as
@@ -192,6 +210,13 @@ public final class HoardStore {
     public func applyRunList(_ list: RunList) -> [Notice] {
         let withSink = list.sink.answered
         let ids = Set(list.runs.map(\.id))
+        let since = sinceListAsked != nil ? askedSince : runsSince
+        if ledger != nil, since != listedSince {
+            for (id, r) in runsByID where !ids.contains(id) && r.state != .running && r.state != .unknown {
+                runsByID[id] = nil
+            }
+        }
+        listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat
         // before the ledger gave the key, as put merges them.
         let endedNow = list.runs.filter { r in

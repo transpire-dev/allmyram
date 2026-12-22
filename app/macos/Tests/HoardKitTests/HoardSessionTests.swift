@@ -333,6 +333,47 @@ import Testing
         #expect(notices.count == 1, "after a restart: \(notices)")
     }
 
+    /// The `since` of each run list asked of this serve, in order.
+    func sincesAsked(_ ready: Ready) async throws -> [String] {
+        try await FakeControl(ready: ready).log().requests.filter { $0.path == "/v1/runs" }.map(\.query)
+    }
+
+    @Test func everyRunListIsAskedForTheStoresRange() async throws {
+        var sc = scenario()
+        let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")
+        sc.routes["GET /v1/runs"] = (200, Fixture.list(Fixture.endedRun))
+        sc.routes["GET /v1/runs?since=7d"] = (200, Fixture.list(Fixture.endedRun, older))
+        let store = HoardStore(notifyEndingsAfter: .distantPast)
+        store.runsSince = "7d"
+        let session = HoardSession(configuration: try sc.configuration(), store: store, streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+
+        // The first list, once the stream has given its first event.
+        try await waitUntil("the week's list") { store.runs.count == 2 && session.runListWaiters == 0 }
+        let first = try #require(session.client).ready
+        #expect(try await sincesAsked(first) == ["since=7d"])
+
+        // Each new stream reads the list again.
+        try await FakeControl(ready: first).close(code: 1001)
+        try await eventually("the list read on the new stream") { try await sincesAsked(first).count == 2 }
+        try await waitUntil("the list taken") { session.runListWaiters == 0 }
+        #expect(try await sincesAsked(first) == ["since=7d", "since=7d"])
+
+        // The owner narrows the range: the older run goes.
+        store.runsSince = "24h"
+        await session.refreshRuns()
+        #expect(store.runs.map(\.id) == ["k-ended"])
+        #expect(try await sincesAsked(first).last == "since=24h")
+
+        // A new serve asks for the range the store holds.
+        try await FakeControl(ready: first).exit(status: 1)
+        try await waitUntil("a new serve") { session.client != nil && session.client?.ready != first }
+        let second = try #require(session.client).ready
+        try await eventually("the new serve's list") { try await sincesAsked(second).count == 1 }
+        #expect(try await sincesAsked(second) == ["since=24h"])
+    }
+
     @Test func stopEndsServeAndTheStream() async throws {
         let session = HoardSession(configuration: try scenario().configuration(), streamOptions: options)
         session.start()

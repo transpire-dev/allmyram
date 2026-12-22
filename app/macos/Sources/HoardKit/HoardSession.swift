@@ -43,9 +43,9 @@ public final class HoardSession {
 
     static let keptWarnings = 50
 
-    /// The store holds every run of the default list (`GET /v1/runs`, the
-    /// last 24 hours) and what the stream adds; views filter what they
-    /// show, or ask the client for other lists.
+    /// The store holds every run of its list (`GET /v1/runs` over the
+    /// store's `runsSince`) and what the stream adds; views filter what
+    /// they show, or ask the client for other lists.
     public init(configuration: ServeConfiguration, store: HoardStore = HoardStore(),
                 streamOptions: StreamOptions = StreamOptions()) {
         self.store = store
@@ -83,7 +83,7 @@ public final class HoardSession {
         await process.stop()
     }
 
-    /// Reads the run list again.
+    /// Reads the run list again, as when the store's range changed.
     public func refreshRuns() async {
         await readRuns()
     }
@@ -199,9 +199,9 @@ public final class HoardSession {
                 }
             }
         }
-        store.beginRunList()
+        let query = store.beginRunList()
         do {
-            let list = try await c.runs()
+            let list = try await c.runs(query)
             guard client?.ready == c.ready else {
                 store.abandonRunList()
                 return
