@@ -96,6 +96,7 @@
 - Test: the notifier's tests
 
 - [ ] **Step 1:** Tests (no view mounted): one notice when a held run passes `overdue_at`; none again for the same run; none for a run already overdue when first seen in a session; none after it ends; the notice names the command, the runner and both figures.
+- [ ] **Step 1a:** Test: the stream drops before a held run's `overdue_at` and the clock passes it: no notice while disconnected (the held `running` row may be stale: the run can have ended during the outage); after reconnect, a notice only if the reconciled run is still `running` and past `overdue_at`.
 - [ ] **Step 2:** Implement in the session (HoardKit), with an injectable clock: the session keeps the pending `overdue_at` of the runs it holds and checks them itself, so a notice is sent with no window or menu open. The row's `TimelineView` only draws.
 - [ ] **Step 3:** Guide and CHANGELOG (Unreleased). UI test only if the fast UI-test setup can stage an overdue run cheaply from fakeserve; else say why not.
 - [ ] **Step 4:** `just app-test`, `just docs-build`, the UI tests by the current recipe if touched (bounded; cancel and report past 5 minutes). Commit.
