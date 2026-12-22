@@ -590,6 +590,10 @@ running throughout.
    - `Without the sink's figures: the day key has ended.`, when the
      run list was stopped by it, whatever the stream did.
 
+   If neither appears after that minute, wait up to five minutes more
+   before recording a failure: the sink judges the day key by its own
+   clock, which may be behind the laptop's by that much.
+
    A `Without the sink's figures` line with another reason can be left
    from a run list read before the day key ended; record it if so.
    Nothing in the window or the menu may mention a terminal, `allmyram
