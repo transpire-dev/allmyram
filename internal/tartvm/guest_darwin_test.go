@@ -292,9 +292,9 @@ func TestGuestArchiveFails(t *testing.T) {
 			}
 			// The directory and the whole file, then the guest goes: a tar
 			// reader sees a clean end, but the marker never came.
-			_, end := tarLayout(t, filepath.Join(dest, "artifacts"))
+			archive, _, end := guestTar(t, filepath.Join(dest, "artifacts"))
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c "$2"; exit 1`, "archive", dest, strconv.FormatInt(end, 10))
+				`head -c "$2" "$1"; exit 1`, "archive", archive, strconv.FormatInt(end, 10))
 		}, k.recipient, "end-of-archive marker", nil},
 		"cut short after a warning": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
@@ -303,9 +303,9 @@ func TestGuestArchiveFails(t *testing.T) {
 			}
 			// The script's own exit for a tar that warned, but the stream
 			// has no end-of-archive marker: never a whole archive.
-			_, end := tarLayout(t, filepath.Join(dest, "artifacts"))
+			archive, _, end := guestTar(t, filepath.Join(dest, "artifacts"))
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c "$2"; exit 70`, "archive", dest, strconv.FormatInt(end, 10))
+				`head -c "$2" "$1"; exit 70`, "archive", archive, strconv.FormatInt(end, 10))
 		}, k.recipient, "end-of-archive marker", nil},
 		"whole stream, exit 1": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
@@ -366,9 +366,9 @@ func TestGuestArchiveFails(t *testing.T) {
 			}
 			// A file's header and half its content, then the guest goes
 			// and says so.
-			content, _ := tarLayout(t, filepath.Join(dest, "artifacts"))
+			archive, content, _ := guestTar(t, filepath.Join(dest, "artifacts"))
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c "$2"; echo guest gone >&2; exit 1`, "archive", dest, strconv.FormatInt(content+1024, 10))
+				`head -c "$2" "$1"; echo guest gone >&2; exit 1`, "archive", archive, strconv.FormatInt(content+1024, 10))
 		}, k.recipient, "guest gone", io.ErrUnexpectedEOF},
 		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA", "recipient", nil},
 	} {
@@ -532,14 +532,15 @@ func unpackEmpty(t *testing.T) string {
 	return dest
 }
 
-// tarLayout archives dir as the guest's tar does and says where in the
-// stream the last entry's content starts and where the entries end, which
-// is where the end-of-archive marker starts. Neither is fixed: bsdtar gives
+// guestTar archives dir as the guest's tar does into a file and says where
+// in that stream the last entry's content starts and where the entries
+// end, which is where the end-of-archive marker starts, so a test can cut
+// the stream at either. Neither is fixed: bsdtar gives
 // an entry with extended attributes a pax header of its own, a block for
 // it and one for its data, and whether a file has any depends on the
 // machine (a Mac's processes can mark every file they make with
 // com.apple.provenance; a CI runner's files have none).
-func tarLayout(t *testing.T, dir string) (lastContent, end int64) {
+func guestTar(t *testing.T, dir string) (archive string, lastContent, end int64) {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "/usr/bin/tar", "--no-mac-metadata", "-cf", "-", ".")
 	cmd.Dir = dir
@@ -552,7 +553,7 @@ func tarLayout(t *testing.T, dir string) (lastContent, end int64) {
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
-			return lastContent, end
+			break
 		}
 		if err != nil {
 			t.Fatalf("read tar of %s: %v", dir, err)
@@ -562,6 +563,11 @@ func tarLayout(t *testing.T, dir string) (lastContent, end int64) {
 		lastContent = r.n
 		end = lastContent + (h.Size+511)/512*512
 	}
+	archive = filepath.Join(t.TempDir(), "guest.tar")
+	if err := os.WriteFile(archive, stream, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return archive, lastContent, end
 }
 
 type countingReader struct {
