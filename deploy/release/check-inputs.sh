@@ -15,6 +15,7 @@
 # (on main, CI passed), and a run that checked out another commit, because
 # main moved before GitHub took the dispatch, stops here before anything
 # is built or signed. Each failure prints one ::error:: line and exits 1.
+# scripts/test_release_check_inputs.py tests it (just test-scripts).
 set -euo pipefail
 
 fail() {
@@ -30,5 +31,5 @@ num='(0|[1-9][0-9]*)'
 [[ $version =~ ^v$num\.$num\.$num$ ]] || fail "version '$version' is not vX.Y.Z (numbers without leading zeros)"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "commit '$commit' is not a full 40-digit lowercase hex SHA"
 [[ $commit == "$sha" ]] ||
-  fail "this run checked out ${sha:-nothing}, not $commit, the commit just release checked; main moved before GitHub took the dispatch, so run just release again"
+  fail "this run checked out ${sha:-nothing}, but its commit input is $commit. If just release started it, main moved after its checks: run just release again. If you started it by hand, start it again with commit set to the full SHA you mean to build and your other inputs as before"
 echo "inputs: version $version, commit $commit"

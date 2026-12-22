@@ -115,9 +115,11 @@ allmyram, with anything they must do before upgrading first.
 
     `RUN_ID` is the number in the list's ID column. The run's title,
     `Release vX.Y.Z at <commit>`, names its version and the full commit
-    `just release` printed; check both before you approve anything. Every
-    job first checks the version's form and that the run checked out that
-    commit, so if main moved before GitHub took the dispatch, the run stops
+    `just release` printed; check both before you approve anything. Each
+    job that reads the version or commit (`build`, `build-app`, `notarize`
+    and `publish`) first checks the version's form and that the run checked
+    out that commit, and `sign` runs only after `build` and `build-app`
+    pass, so if main moved before GitHub took the dispatch, the run stops
     before anything is built or signed, and you run `just release` again.
     The run checks that the tag is not on GitHub, then vets and tests
     the code, builds the linux/amd64 and darwin/arm64 binaries and Hoard,
@@ -320,10 +322,14 @@ pushed tag.
   time, on the same commit, deletes any draft and starts the release over.
   Once the tag is on GitHub, a new run for that version is refused.
 - If the tag is on GitHub but the release can't be finished from that run,
-  the version is used. Delete any draft the failed `publish` left, which
-  keeps the tag (`gh release delete v0.2.5 --repo transpire-dev/allmyram
-  --yes`, without `--cleanup-tag`), fix main and cut the next patch
-  version: after a failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`
+  the version is used. First ask whether the release is a draft: `gh
+  release view v0.2.5 --repo transpire-dev/allmyram --json isDraft --jq
+  .isDraft`. If it prints `false`, the release is out after all, perhaps
+  from a job that failed after publishing; check it as in step 6 and stop
+  here. If it prints `true`, delete the draft, which keeps the tag (`gh
+  release delete v0.2.5 --repo transpire-dev/allmyram --yes`, without
+  `--cleanup-tag`). Then fix main and cut the next patch version: after a
+  failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`
   section to `v0.2.6` in the same fix. Copy the `v0.2.5` tag to `origin`
   with `just release-tag v0.2.5` too, so both remotes agree.
 - If `just release-tag` refuses because a tag of that name differs locally
