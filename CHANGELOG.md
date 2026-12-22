@@ -247,11 +247,12 @@ number means anything else.
   they come.** The list is this laptop's ledger first, read in
   milliseconds; endings, live readings and runs from elsewhere fill in
   when the sink answers. If the sink takes longer than a moment, the
-  filter bar says "Waiting for the sink…" with the seconds counting up
-  (the seconds alone where the window is narrow), and an answer that
-  took a second or more says how long beside the count, or in its
-  tooltip where there is no room. Since nothing waits on the sink now,
-  `GET /v1/runs` gives it 30 seconds, up from 10; `allmyram runs` keeps
+  filter bar shows a spinner and "Waiting for the sink…", with the
+  seconds counting up once one has passed (where the window is narrow,
+  the spinner and the seconds alone), and a run-list request that took
+  a second or more says how long beside the count, or in its tooltip
+  where there is no room. Since Hoard shows the ledger's list without
+  waiting, `GET /v1/runs` gives the sink 30 seconds, up from 10; `allmyram runs` keeps
   10. `GET /v1/runs?sink=0` on a laptop with no sink says `the laptop
   has no sink`, so a viewer knows there is nothing more to ask.
 - **A native macOS run shows its target, not a blank image and zero

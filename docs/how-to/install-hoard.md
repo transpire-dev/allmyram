@@ -60,8 +60,9 @@ with a Set Up button in place of the runs. Adding runners is done with the
     The list shows this laptop's own record of its runs at once; the
     sink's figures, such as how each run ended, what runs now and runs
     from elsewhere, follow when it answers. If they take more than a
-    moment, the end of the filter bar says **Waiting for the sink…** and
-    counts the seconds; in a narrow window it shows the seconds alone.
+    moment, the end of the filter bar shows a spinner and **Waiting for
+    the sink…**, counting the seconds once one has passed; in a narrow
+    window it shows the spinner and the seconds alone.
 
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you
