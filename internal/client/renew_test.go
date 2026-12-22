@@ -108,6 +108,7 @@ func (c *testClock) setTo(at time.Time) { c.offset.Store(int64(time.Until(at))) 
 // certificate and reconnects, as the runner closes the connection at the old
 // one's expiry.
 func TestAttachSpansDayKeyRenewal(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// refresh renews the certificate when the client asks; otherwise
@@ -190,6 +191,7 @@ func TestAttachSpansDayKeyRenewal(t *testing.T) {
 // A certificate that can't be renewed ends the attach with why, not with the
 // runner's refusal.
 func TestAttachReportsFailedRenewal(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	runID, _ := g.startRun()
 	expires := g.shortLivedClientCert(time.Hour)

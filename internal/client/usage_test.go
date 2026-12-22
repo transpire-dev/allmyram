@@ -14,6 +14,7 @@ import (
 )
 
 func TestUsageReport(t *testing.T) {
+	t.Parallel()
 	const run = "r-0123456789abcdef"
 	const mib, gib = 1 << 20, 1 << 30
 	exited := runner.Exited
@@ -93,6 +94,7 @@ func TestUsageReport(t *testing.T) {
 // A run stopped at its time limit still reports what was sampled, ahead of
 // the reason it stopped.
 func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
+	t.Parallel()
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
 	code := f.conclude(context.Background(), finalLine{State: runner.Stopped, Reason: "TimedOut", ExitCode: -1,
@@ -110,6 +112,7 @@ func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
 // A run the runner stopped because its disk was nearly full says so, in the
 // words the owner can act on, and has an exit status of its own.
 func TestDiskFullStopExits123(t *testing.T) {
+	t.Parallel()
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
 	code := f.conclude(context.Background(), finalLine{State: runner.Stopped, Reason: "DiskFull", ExitCode: -1})

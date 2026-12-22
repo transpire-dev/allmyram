@@ -75,6 +75,7 @@ func (g *rig) serveSink(name string, commands map[string]sshsrv.Handler) (string
 // certificate as a sink's, renewing it in that role; the same sink listed as
 // a runner fails the host check.
 func TestClientLoadsSinkWithSinkRole(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	addr, hostKey, store := g.serveSink("collector", nil)
 	hostLine := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(hostKey)))
@@ -125,6 +126,7 @@ func TestClientLoadsSinkWithSinkRole(t *testing.T) {
 // A name listed as both a runner and a sink, which AddRunner and AddSink
 // never write, is refused rather than guessed at.
 func TestClientLoadRefusesNameInBothKinds(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
 		c.Sinks = map[string]laptopdir.SinkEntry{runnerName: {Address: "127.0.0.1:1", HostKey: "x", ClientNodeKey: "y"}}
@@ -141,6 +143,7 @@ func TestClientLoadRefusesNameInBothKinds(t *testing.T) {
 // SendRunnerList is for a sink only, and refuses a list over what the sink
 // takes; neither dials.
 func TestSendRunnerListRefusals(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	addr, hostKey, _ := g.serveSink("collector", nil)
 	err := g.laptop().UpdateConfig(func(c *laptopdir.Config) error {
@@ -168,6 +171,7 @@ func TestSendRunnerListRefusals(t *testing.T) {
 
 // Errors about a sink call it a sink.
 func TestSinkErrorsNameASink(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	addr, _, _ := g.serveSink("collector", nil)
 	otherKey := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(newSigner(t).PublicKey())))
@@ -256,6 +260,7 @@ const (
 // Query sends the request's words as the query command's arguments and its
 // run IDs on standard input, and returns what the sink printed.
 func TestQuerySendsTheRequest(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.querySink(echoQuery)
 	out, err := c.Query(context.Background(), sinkquery.Request{Name: sinkquery.Runs, Hours: 48, RunIDs: []string{queryID1, queryID2}})
@@ -275,6 +280,7 @@ func TestQuerySendsTheRequest(t *testing.T) {
 // A sink older than its query command answers "unknown command"; Query says
 // the sink is too old, once naming it.
 func TestQueryOlderSink(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.querySink(nil)
 	_, err := c.Query(context.Background(), sinkquery.Request{Name: sinkquery.Runners})
@@ -289,6 +295,7 @@ func TestQueryOlderSink(t *testing.T) {
 // A query the sink refuses is not taken for an older sink, and its error
 // carries what the sink said.
 func TestQueryRefusalIsNotOldAge(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	const refusal = "query: DuckDB is not installed where the sink can run it"
 	c := g.querySink(func(context.Context, sshsrv.Session) error { return errors.New(refusal) })
@@ -300,6 +307,7 @@ func TestQueryRefusalIsNotOldAge(t *testing.T) {
 
 // Query is for a sink only, and refuses without dialling.
 func TestQueryOnARunner(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	_, err := g.clientWith(runnerName, Options{}).Query(context.Background(), sinkquery.Request{Name: sinkquery.Runners})
 	if err == nil || !strings.Contains(err.Error(), "is not a sink") {
@@ -312,6 +320,7 @@ func TestQueryOnARunner(t *testing.T) {
 
 // A request that does not validate is refused before dialling.
 func TestQueryInvalidRequest(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.addSinkEntry(closedAddr(t), newSigner(t).PublicKey())
 	_, err := g.clientWith("collector", Options{}).Query(context.Background(), sinkquery.Request{Name: sinkquery.Runs, RunIDs: []string{"r-123"}})
@@ -326,6 +335,7 @@ func TestQueryInvalidRequest(t *testing.T) {
 // A sink that accepts the connection and never speaks holds Query no longer
 // than its context.
 func TestQueryDeadSink(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -371,6 +381,7 @@ func TestQueryDeadSink(t *testing.T) {
 // the context's, naming the sink once, so the caller can tell a slow sink
 // from a broken connection.
 func TestQuerySlowSink(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	release := make(chan struct{})
 	c := g.querySink(func(ctx context.Context, _ sshsrv.Session) error {
@@ -452,6 +463,7 @@ func (f *followed) result(t *testing.T, within time.Duration) error {
 // newline, until ctx ends; it then returns promptly, saying so, and leaves
 // no connection or goroutine behind.
 func TestFollowDeliversEachLine(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	handlerDone := make(chan struct{})
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
@@ -507,6 +519,7 @@ func TestFollowDeliversEachLine(t *testing.T) {
 // A sink older than its follow command answers "unknown command"; Follow
 // says the sink is too old, once naming it.
 func TestFollowOlderSink(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.followSink(nil)
 	err := c.Follow(context.Background(), func([]byte) error { return nil })
@@ -521,6 +534,7 @@ func TestFollowOlderSink(t *testing.T) {
 // A follow the sink refuses is not taken for an older sink, and its error
 // carries what the sink said.
 func TestFollowRefusalCarriesTheSinksWords(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.followSink(func(context.Context, sshsrv.Session) error { return sinkquery.ErrTooManyFollowers })
 	err := c.Follow(context.Background(), func([]byte) error { return nil })
@@ -532,6 +546,7 @@ func TestFollowRefusalCarriesTheSinksWords(t *testing.T) {
 // A line the caller fails ends Follow at once with the caller's error, and
 // the sink's follow sees the connection go.
 func TestFollowStopsWhenLineFails(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	handlerDone := make(chan struct{})
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
@@ -563,6 +578,7 @@ func TestFollowStopsWhenLineFails(t *testing.T) {
 // Once ctx ends, Follow hands over no more lines, even ones it has already
 // read, and says ctx ended.
 func TestFollowHandsNoLineAfterCtxEnds(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
 		if _, err := io.WriteString(s.Stdout(), "{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n"); err != nil {
@@ -594,6 +610,7 @@ func TestFollowHandsNoLineAfterCtxEnds(t *testing.T) {
 // does to a follower that fell behind, gives ErrFollowClosed naming the
 // sink: neither a lost connection nor a refusal.
 func TestFollowSinkClosedTheStream(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
 		if _, err := io.WriteString(s.Stdout(), "{}\n"); err != nil {
@@ -612,6 +629,7 @@ func TestFollowSinkClosedTheStream(t *testing.T) {
 
 // Follow is for a sink only, and refuses without dialling.
 func TestFollowOnARunner(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	err := g.clientWith(runnerName, Options{}).Follow(context.Background(), func([]byte) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "is not a sink") {
@@ -626,6 +644,7 @@ func TestFollowOnARunner(t *testing.T) {
 // the cap in bytes; it is neither skipped nor handed over in pieces. A line exactly
 // at the cap is handed over whole.
 func TestFollowLineTooLong(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	atCap := strings.Repeat("a", sinkquery.MaxFollowLineBytes)
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
@@ -654,6 +673,7 @@ func TestFollowLineTooLong(t *testing.T) {
 // A sink that stops answering, keepalives included, ends Follow within
 // twice the keepalive timeout, as a lost connection.
 func TestFollowEndsWhenKeepalivesGoUnanswered(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
 		if _, err := io.WriteString(s.Stdout(), "{}\n"); err != nil {

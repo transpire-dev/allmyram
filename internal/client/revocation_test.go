@@ -58,6 +58,7 @@ func (a archivingBackend) Artifacts(ctx context.Context, r warden.ArtifactsReque
 // laptop's trust exchange delivers the revocation, through the same
 // OnRevoked wiring cmd/allmyram's runner has.
 func TestRevocationDeletesArtifacts(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	// The rig's runner, replaced by one whose runs keep archives.
 	g.mu.Lock()
