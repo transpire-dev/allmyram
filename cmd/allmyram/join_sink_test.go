@@ -28,6 +28,7 @@ import (
 // the verified trust settings to DIR/trust.json (0600) itself, with the host
 // certificate and revocations beside it. A second run keeps the keys.
 func TestJoinSinkWritesTrustFile(t *testing.T) {
+	t.Parallel()
 	stateDir := filepath.Join(t.TempDir(), "sink")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -105,6 +106,7 @@ func TestJoinSinkWritesTrustFile(t *testing.T) {
 }
 
 func TestJoinSinkUsage(t *testing.T) {
+	t.Parallel()
 	code, _, errs := runCmd(t, "join", "-h")
 	if code != 0 || !strings.Contains(errs, "-sink") {
 		t.Errorf("join -h: code=%d, stderr lacks -sink: %q", code, errs)
@@ -131,6 +133,7 @@ func TestJoinSinkUsage(t *testing.T) {
 }
 
 func TestPrepareSinkStateDir(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "state", "deeper")
 	if err := prepareSinkStateDir(dir); err != nil {
 		t.Fatalf("missing directory: %v", err)

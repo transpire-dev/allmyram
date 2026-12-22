@@ -20,6 +20,7 @@ import (
 )
 
 func TestPodRunID(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret")
 	if err := os.WriteFile(outside, []byte("r-ffffffffffffffff\n"), 0o600); err != nil {
@@ -51,6 +52,7 @@ func TestPodRunID(t *testing.T) {
 }
 
 func TestProxyRefusesWildcard(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"proxy", "--listen", "0.0.0.0:3128", "--pods", t.TempDir(), "--host-networks", filepath.Join(t.TempDir(), limavm.HostNetworksFile)}, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 {
@@ -62,6 +64,7 @@ func TestProxyRefusesWildcard(t *testing.T) {
 }
 
 func TestProxyRequiresPodsDir(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	if code := run([]string{"proxy", "--listen", "10.78.0.1:3128"}, strings.NewReader(""), &stdout, &stderr); code != 2 {
 		t.Fatalf("exit %d, want 2; stderr: %s", code, stderr.String())
@@ -72,6 +75,7 @@ func TestProxyRequiresPodsDir(t *testing.T) {
 }
 
 func TestProxyRequiresHostNetworks(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	code := run([]string{"proxy", "--listen", "10.78.0.1:3128", "--pods", t.TempDir()}, strings.NewReader(""), &stdout, &stderr)
 	if code != 2 {
@@ -85,6 +89,7 @@ func TestProxyRequiresHostNetworks(t *testing.T) {
 // The VM's proxy refuses the networks the runner lists in the share as well
 // as the VM's own, and refuses everything while that file can't be read.
 func TestVMProxyRefusesHostNetworksFile(t *testing.T) {
+	t.Parallel()
 	file := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	p := newVMProxy(netip.MustParseAddrPort("10.78.0.1:3128"), t.TempDir(), file, io.Discard)
 	if _, err := p.LocalNetworks(); err == nil {
@@ -108,6 +113,7 @@ func TestVMProxyRefusesHostNetworksFile(t *testing.T) {
 
 // The runner writes the file where the image's proxy unit reads it.
 func TestHostNetworksFileIsWhereTheVMProxyReadsIt(t *testing.T) {
+	t.Parallel()
 	files, err := hostrender.MacImage(hostrender.Images["mac"])
 	if err != nil {
 		t.Fatal(err)

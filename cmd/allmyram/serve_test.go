@@ -24,6 +24,7 @@ import (
 )
 
 func TestServeUsage(t *testing.T) {
+	t.Parallel()
 	code, out, errs := runCmd(t, "serve", "extra")
 	if code != 2 || out != "" || !strings.Contains(errs, "unexpected arguments") {
 		t.Errorf("serve extra: code %d, stdout %q, stderr %q; want 2", code, out, errs)
@@ -35,6 +36,7 @@ func TestServeUsage(t *testing.T) {
 }
 
 func TestUsageListsServe(t *testing.T) {
+	t.Parallel()
 	var errOut bytes.Buffer
 	run(nil, nil, &bytes.Buffer{}, &errOut)
 	if want := "serve              answer the hoard's questions over HTTP on loopback, for the Mac app"; !strings.Contains(errOut.String(), want) {
@@ -45,6 +47,7 @@ func TestUsageListsServe(t *testing.T) {
 // An address another machine could reach is a usage error, refused before
 // the laptop's files are read.
 func TestServeRefusesAnAddressThatIsNotLoopback(t *testing.T) {
+	t.Parallel()
 	for _, addr := range []string{"0.0.0.0:0", "192.0.2.1:8080", "[::]:0"} {
 		code, out, errs := runCmd(t, "serve", "--config", ledgerConfig(t), "--listen", addr)
 		if code != 2 || out != "" || !strings.HasPrefix(errs, "allmyram serve: ") || !strings.Contains(errs, "is not loopback") {
@@ -54,6 +57,7 @@ func TestServeRefusesAnAddressThatIsNotLoopback(t *testing.T) {
 }
 
 func TestServeOnAMissingConfigDirectory(t *testing.T) {
+	t.Parallel()
 	config := filepath.Join(t.TempDir(), "absent", "client.json")
 	code, out, errs := runCmd(t, "serve", "--config", config)
 	if code != 1 || out != "" || !strings.HasPrefix(errs, "allmyram serve: ") {
@@ -182,6 +186,7 @@ func (s *startedServe) get(t *testing.T, path string) (int, string) {
 // closes the pipe: serve is gone within 2 seconds, with a viewer of its
 // events still connected, and exits 0.
 func TestServeExitsWhenItsStdinCloses(t *testing.T) {
+	t.Parallel()
 	s := startServe(t, serveConfig(t))
 	if s.ready.Token == "" || !strings.HasPrefix(s.ready.Listen, "127.0.0.1:") || s.ready.Version == "" {
 		t.Errorf("ready line %+v; want a token, a 127.0.0.1 address and a version", s.ready)
@@ -220,6 +225,7 @@ func TestServeExitsWhenItsStdinCloses(t *testing.T) {
 }
 
 func TestServeExitsOnSIGTERM(t *testing.T) {
+	t.Parallel()
 	s := startServe(t, serveConfig(t))
 	if code, body := s.get(t, "/v1/hoard"); code != http.StatusOK || !strings.Contains(body, `"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink",`) {
 		t.Errorf("GET /v1/hoard: %d %s; want 200 with no sink, not asked", code, body)

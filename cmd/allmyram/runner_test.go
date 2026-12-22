@@ -35,6 +35,7 @@ import (
 )
 
 func TestLoadHostKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	hostKey := filepath.Join(dir, "host")
 	if err := hosttrust.GenerateHostKey(hostKey); err != nil {
@@ -88,6 +89,7 @@ func TestServeRunnerNotJoined(t *testing.T) {
 }
 
 func TestParseNodeKeys(t *testing.T) {
+	t.Parallel()
 	k := key.NewNode().Public()
 	text, err := k.MarshalText()
 	if err != nil {
@@ -105,6 +107,7 @@ func TestParseNodeKeys(t *testing.T) {
 // A state_dir too long for Lima's sockets is refused before anything is
 // made or started, naming the config file.
 func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
+	t.Parallel()
 	stateDir := filepath.Join(t.TempDir(), strings.Repeat("d", 100))
 	cfg := runner.Config{
 		Backend: runner.BackendLima, StateDir: stateDir,
@@ -123,6 +126,7 @@ func TestServeLimaRunnerRefusesALongStateDir(t *testing.T) {
 // runner fetches the image or assembles anything, so it stops even when the
 // download fails.
 func TestServeLimaRunnerStopsTheOldVMBeforeTheImage(t *testing.T) {
+	t.Parallel()
 	stateDir, err := os.MkdirTemp("/tmp", "amr-")
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +183,7 @@ esac
 // it. A running workspace is on the VM's own disk, so the share has no
 // workspaces/.
 func TestPrepareShareDirs(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	cfg, err := runner.LoadConfig(writeLimaConfig(t, stateDir))
 	if err != nil {
@@ -229,6 +234,7 @@ func (f warmFunc) Warm(ctx context.Context) error { return f(ctx) }
 // The start-up warm-up runs without holding up the caller, its failure is
 // logged, and the wait it returns lasts until it has finished.
 func TestWarmInBackground(t *testing.T) {
+	t.Parallel()
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	release := make(chan struct{})
@@ -268,6 +274,7 @@ func TestWarmInBackground(t *testing.T) {
 
 // httpFetch hands back a 200's body and refuses any other status.
 func TestHTTPFetch(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/allmyram-vm.raw.zst" {
 			http.NotFound(w, r)
@@ -298,6 +305,7 @@ func TestHTTPFetch(t *testing.T) {
 // A 200 with a web page, as Forgejo serves for an unpublished release's
 // attachment, is vmimage.ErrWebPage.
 func TestHTTPFetchRefusesWebPage(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		io.WriteString(w, "<!DOCTYPE html><html><title>Sign in</title></html>")
@@ -317,6 +325,7 @@ func TestHTTPFetchRefusesWebPage(t *testing.T) {
 // file means the warden's defaults; a file with no registry in it allows
 // none.
 func TestOwnerRegistries(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	if got, err := ownerRegistries(stateDir); got != nil || err != nil {
 		t.Errorf("no file: %#v, %v; want nil, nil", got, err)

@@ -113,7 +113,7 @@ func TestRunnerStartRefusalWaitsTheHold(t *testing.T) {
 // logged as a refusal.
 func TestRunnerStartStoppedMidCheckIsNoRefusal(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n/bin/sleep 5\necho 'git version 2.54.0'\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nexec /bin/sleep 5\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)

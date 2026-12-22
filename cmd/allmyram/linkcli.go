@@ -22,7 +22,7 @@ import (
 
 // linkCLITimeout limits each command link-cli runs: the login shell and
 // every allmyram it asks for a version.
-const linkCLITimeout = 5 * time.Second
+var linkCLITimeout = 5 * time.Second
 
 // selfPath and versionOf are variables so tests need not run the test binary.
 var (

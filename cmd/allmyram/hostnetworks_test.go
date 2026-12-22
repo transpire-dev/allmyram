@@ -64,6 +64,7 @@ func fileHolds(path string, want []netip.Prefix) bool {
 // them, so that the VM's proxy refuses every request rather than miss a new
 // neighbour.
 func TestKeepHostNetworks(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	home := []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24"), netip.MustParsePrefix("2601:645:500:a660::/64")}
 	src := &networksSource{nets: home}
@@ -116,6 +117,7 @@ func TestKeepHostNetworks(t *testing.T) {
 // A runner that can't list the Mac's networks at start-up doesn't start the
 // VM: the proxy in it would refuse every request.
 func TestKeepHostNetworksFailsWhenFirstReadFails(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	read := func() ([]netip.Prefix, error) { return nil, errors.New("getifaddrs failed") }
 	if _, err := keepHostNetworks(context.Background(), path, time.Hour, read, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), "getifaddrs failed") {
@@ -138,6 +140,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 // proxy may still use it, once, not at every interval, and says so again
 // when it lists the networks once more.
 func TestKeepHostNetworksLogsAStaleListOnce(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), limavm.HostNetworksFile)
 	src := &networksSource{nets: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}
 	var logBuf bytes.Buffer
