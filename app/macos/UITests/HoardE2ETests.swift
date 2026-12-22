@@ -316,20 +316,21 @@ final class HoardE2ETests: HoardUITestCase {
                       "The older run stayed in the day's list: \(said(window))")
     }
 
-    func testASlowSinksRunsFillInTheLedgersList() {
+    func testASlowSinksAnswerJoinsTheList() {
         let (app, window) = launchAndOpenWindow()
         defer { app.terminate() }
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
 
-        // fakeserve answers the month's list from the ledger at once (83
-        // runs), and with the sink two seconds later, adding a run sent
-        // from elsewhere (84). XCUITest waits for the spinner to stop
-        // before it looks, so what it sees is the end. That the rows show
-        // while the sink is awaited, and the words for it, are
-        // HoardSessionTests' and RunsTests'. The count is matched by its
-        // start: where the bar has room it also says how long the sink
-        // took. No failure here lists the window's texts: with 84 rows that
-        // takes minutes.
+        // The month's list with the sink comes two seconds late, adding a
+        // run sent from elsewhere (84 runs, where the ledger has 83); this
+        // checks that the late answer joins the list in the window and
+        // leaves no wait on show. XCUITest waits for the app to be idle
+        // before it looks, so it cannot see the list during the wait: that
+        // the ledger's rows show at once, and the words for the wait, are
+        // HoardSessionTests.showsTheLedgersListThenWaitsForTheSinks and
+        // RunsTests. The count is matched by its start: where the bar has
+        // room it also says how long the sink took. No failure here lists
+        // the window's texts: with 84 rows that takes minutes.
         let since = window.popUpButtons["runsSince"]
         XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
         since.click()

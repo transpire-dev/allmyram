@@ -26,17 +26,23 @@ done
 
 runs_body="{\"runs\":[${runs}],\"sink\":{\"name\":\"collector\",\"asked\":true,\"answered\":true,\"day_key_busy\":false},\"ledger\":{\"files\":1,\"skipped_lines\":0,\"unread_files\":[]}}"
 
+# What serve says of the sink in a list asked with sink=0, as Hoard asks
+# each range's list first.
+ledger_sink='{"name":"collector","asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}'
+day_ledger_body="{\"runs\":[${runs}],\"sink\":${ledger_sink},\"ledger\":{\"files\":1,\"skipped_lines\":0,\"unread_files\":[]}}"
+
 # The week's list, asked for with since=7d: the day's runs and one from days
 # before.
 older='{"key":"k-last-week","run_id":"r-00000000000000f1","runner":"alpha","state":"ended","submitted":"2026-12-10T09:00:00.000000000Z","started":"2026-12-10T09:00:02.000000000Z","ended":"2026-12-10T09:04:02.000000000Z","duration_seconds":240,"peak_memory_bytes":18874368,"submit":{"command":["just","release"],"command_truncated":false,"repo_path":"/src/repo","repo_key":"0123abcd","origin":"https://example.org/team/repo.git","branch":"main","snapshot":"abcdef00","image":"alpine:3","limits":{"memory_bytes":4294967296,"cpu_millis":2000,"pids":1024},"gpu":false,"client_version":"0.1.3"},"end":{"reason":"Completed","exit_code":0,"state":"Exited","from":"sink","detail_truncated":false}}'
 week_body="{\"runs\":[${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":true,\"answered\":true,\"day_key_busy\":false},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
+week_ledger_body="{\"runs\":[${runs},${older}],\"sink\":${ledger_sink},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
 
 # The month's list from the ledger alone, asked for with since=30d&sink=0;
 # the same list with the sink comes two seconds later, with a run sent from
 # elsewhere that only the sink knows, so the test sees the sink's answer.
 elsewhere='{"run_id":"r-00000000000000e9","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}'
 month_body="{\"runs\":[${elsewhere},${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":true,\"answered\":true,\"day_key_busy\":false},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
-month_ledger_body="{\"runs\":[${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":false,\"answered\":false,\"day_key_busy\":false,\"skipped\":\"not asked (--no-sink)\"},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
+month_ledger_body="{\"runs\":[${runs},${older}],\"sink\":${ledger_sink},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
 
 output_b64=$(for i in $(seq 1 100); do printf '   Compiling crate-%d v0.1.%d\n' "$i" "$i"; done | base64 | tr -d '\n')
 output_body="{\"frames\":[{\"stream\":\"stdout\",\"data\":\"${output_b64}\"}],\"more\":false,\"cursor\":\"\"}"
@@ -49,7 +55,9 @@ cat > "$out" <<EOF
 {
   "routes": {
     "GET /v1/hoard": {"status": 200, "body": ${health}},
+    "GET /v1/runs?sink=0": {"status": 200, "body": ${day_ledger_body}},
     "GET /v1/runs": {"status": 200, "body": ${runs_body}},
+    "GET /v1/runs?since=7d&sink=0": {"status": 200, "body": ${week_ledger_body}},
     "GET /v1/runs?since=7d": {"status": 200, "body": ${week_body}},
     "GET /v1/runs?since=30d&sink=0": {"status": 200, "body": ${month_ledger_body}},
     "GET /v1/runs?since=30d": {"status": 200, "body": ${month_body}, "delay_ms": 2000},
