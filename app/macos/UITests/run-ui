@@ -38,6 +38,10 @@ test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowan
     -maximum-test-execution-time-allowance 300)
 job_time_limit=30m
 
+# Whether a failure's build/xcode.log goes back as an artifact: only the
+# guest modes arrange that.
+log_is_handed_back=0
+
 # What of xcodebuild's output is shown as it comes: each test's start and
 # end, the counts, and errors. The rest is xcodebuild's and macOS's chatter,
 # kept whole in build/xcode.log and handed back when the tests fail.
@@ -241,10 +245,10 @@ EOF
     fi
 
     if [[ $status != 0 ]]; then
-        # A job on a runner hands the whole log back with the result bundle
-        # (hand_back_failure); anywhere else, such as CI, this is the only
+        # The guest modes hand the whole log back with the result bundle
+        # (hand_back_failure); in local mode, as on CI, this is the only
         # place it can be read.
-        if [[ -n ${ALLMYRAM_ARTIFACTS-} ]]; then
+        if [[ $log_is_handed_back == 1 ]]; then
             echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
             tail -n 40 build/xcode.log >&2
         else
@@ -358,6 +362,7 @@ case $mode in
         [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
         shift
         trap 'hand_back_failure $?' EXIT
+        log_is_handed_back=1
         if [[ $mode == guest-screenshots ]]; then
             take_screenshots "$@"
         elif can_use_prebuilt; then

@@ -29,9 +29,9 @@ stops the job, which `run-ui` then says. While the tests run, each test's
 start and end stream to the terminal (and so to Hoard and the sink);
 `xcodebuild`'s whole output is in the guest's `build/xcode.log`, handed
 back with the result bundle when the tests fail. A job stopped at its
-30 minutes may hand nothing back: what it printed is the record. Away
-from a runner (`just app-e2e-local`, CI) there is no job limit, only the
-per-test ones, and a failure prints the whole log.
+30 minutes may hand nothing back: what it printed is the record. `just app-e2e-local` sets no job limit of its own, only the per-test
+ones (CI's job has its own timeout), and a failure there prints the whole
+log, since nothing hands it back.
 
 ## Suites and recipes
 
