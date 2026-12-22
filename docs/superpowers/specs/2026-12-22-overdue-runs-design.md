@@ -107,6 +107,21 @@ its usual length still shows it; `overdue_at` matters only while it runs.
 **Runs from elsewhere.** A run the laptop only knows from the sink has no
 command in the ledger and so no usual time. It is never marked.
 
+## Known limit: jobs with more than one normal speed
+
+The fence assumes one cluster of durations. A job with two (a cold cache
+and a warm one, say 20 minutes and 2) is judged badly in both directions:
+
+- Evenly mixed history: the interquartile range spans both clusters, the
+  fence lands far above the slow one, and a hung fast run is marked late.
+- Mostly fast history: the fence sits near the fast cluster, and an
+  ordinary slow run is marked overdue though nothing is wrong.
+
+Gavin, 2026-12-22: "it fails fairly badly for multimodal... I guess we can
+live with that for now". A density estimate would handle it and was judged
+too much for ten samples. If it bites, the thing to try first is judging a
+run against the cluster it is nearest to.
+
 ## What changes
 
 - `internal/hoard` (the usual time, the two fields, the verdict line),
