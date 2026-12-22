@@ -211,6 +211,7 @@ struct Previews {
         // No run in the range chosen: the empty list names it.
         let noneInRange = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: []))
         noneInRange.runs.since = .month
+        noneInRange.store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
         scenes.append(Scene(name: "runs-none-in-range", size: windowSize,
                             view: AnyView(HoardWindow(model: noneInRange, clock: clock))))
 

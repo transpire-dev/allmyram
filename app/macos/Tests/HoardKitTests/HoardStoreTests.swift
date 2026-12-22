@@ -323,6 +323,22 @@ import Testing
         #expect(store.runs.isEmpty)
     }
 
+    @Test func aListWhoseLedgerWasNotReadWholeDropsNothing() throws {
+        let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")
+        let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
+        store.runsSince = "7d"
+        _ = try applyList(Fixture.list(older, recent))
+        store.runsSince = "24h"
+        // This week's file could not be read: the list lacks a run it has.
+        _ = try applyList(Fixture.list().replacingOccurrences(
+            of: #""unread_files":[]"#, with: #""unread_files":["2026-W51.jsonl"]"#))
+        #expect(Set(store.runs.map(\.id)) == ["k-older", "k-recent"])
+        #expect(store.listedSince == "24h")
+        // The next whole list of the day cuts to it.
+        _ = try applyList(Fixture.list(recent))
+        #expect(store.runs.map(\.id) == ["k-recent"])
+    }
+
     @Test func theFirstListDropsNothingTheStreamBrought() throws {
         store.runsSince = "24h"
         try apply(Fixture.runEvent(Fixture.ownRun(key: "k-streamed", runId: "r-streamed", state: "ended", reason: "Completed")))

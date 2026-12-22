@@ -38,6 +38,8 @@ public final class HoardStore {
     /// `since`; nil for serve's default, the last 24 hours. The next list
     /// taken of another range drops the runs it lacks.
     public var runsSince: String?
+    /// The range of the last run list taken.
+    public private(set) var listedSince: String?
 
     public var verdict: Verdict? { health?.verdict }
     public var problems: [Problem] { health?.problems ?? [] }
@@ -53,8 +55,8 @@ public final class HoardStore {
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
     /// The range of the list asked for at `beginRunList`.
     @ObservationIgnored private var askedSince: String?
-    /// The range of the last list taken.
-    @ObservationIgnored private var listedSince: String?
+    /// The range the runs held were last cut to.
+    @ObservationIgnored private var prunedSince: String?
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
@@ -193,7 +195,8 @@ public final class HoardStore {
     /// chose a narrower one, also drops each run it lacks that is not
     /// running or unknown: what the stream says runs now stays, whatever
     /// its age. The first list drops nothing, so the runs the stream
-    /// brought before it stay.
+    /// brought before it stay; nor does a list whose ledger was not read
+    /// whole, which may lack runs of its range: the next whole one does.
     ///
     /// A list the sink did not answer for may lack what the sink knows: a
     /// run's heartbeat, or its ending. Then a run the stream holds as
@@ -211,10 +214,14 @@ public final class HoardStore {
         let withSink = list.sink.answered
         let ids = Set(list.runs.map(\.id))
         let since = sinceListAsked != nil ? askedSince : runsSince
-        if ledger != nil, since != listedSince {
+        let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
+        if ledger == nil {
+            prunedSince = since
+        } else if since != prunedSince, wholeLedger {
             for (id, r) in runsByID where !ids.contains(id) && r.state != .running && r.state != .unknown {
                 runsByID[id] = nil
             }
+            prunedSince = since
         }
         listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat

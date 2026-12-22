@@ -263,12 +263,36 @@ import Testing
         #expect(store.runsSince == "all")
     }
 
+    @Test func aFilterChosenStaysAChoiceWhenTheRangeHasNoneOfItsRuns() {
+        let store = HoardStore()
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runPassed])))
+        let m = RunsModel(store: store, actions: { nil })
+        m.repo = "example"
+        m.runner = "delta"
+        #expect(m.repoChoices.map(\.value).contains("example"))
+        #expect(m.runnerChoices.map(\.value).contains("delta"))
+        m.repo = RunsModel.elsewhere
+        #expect(m.repoChoices.last?.title == "sent from elsewhere")
+    }
+
+    @Test func anEmptyListSaysNothingOfARangeNotYetRead() async {
+        let none = HoardStore()
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
+        let m = RunsModel(store: none, actions: { nil })
+        #expect(m.emptyText == "No runs in the last 24 hours.")
+        m.since = .all
+        #expect(m.emptyText == "Run list not read yet")
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
+        #expect(m.emptyText == "No runs yet.")
+    }
+
     @Test func anEmptyListNamesItsRange() {
         let none = HoardStore()
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
         let m = RunsModel(store: none, actions: { nil })
         let said = RunsSince.allCases.map { since in
             m.since = since
+            none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
             return m.emptyText
         }
         #expect(said == ["No runs in the last 24 hours.", "No runs in the last 7 days.",

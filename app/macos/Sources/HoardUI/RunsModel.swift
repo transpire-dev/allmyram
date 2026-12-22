@@ -164,9 +164,12 @@ public final class RunsModel {
     /// Every repository the runs name, in order, and "sent from elsewhere"
     /// last when any run was.
     public var repoChoices: [FilterChoice] {
-        let names = Set(store.runs.compactMap(RunPresentation.repo)).sorted()
+        // The repo chosen stays a choice when a narrower range has none of
+        // its runs, so the pop-up still shows what filters the list.
+        let chosen = repo.flatMap { $0 == Self.elsewhere ? nil : $0 }
+        let names = Set(store.runs.compactMap(RunPresentation.repo) + (chosen.map { [$0] } ?? [])).sorted()
         var c = names.map { FilterChoice(value: $0, title: $0) }
-        if store.runs.contains(where: \.elsewhere) {
+        if store.runs.contains(where: \.elsewhere) || repo == Self.elsewhere {
             c.append(FilterChoice(value: Self.elsewhere, title: "sent from elsewhere"))
         }
         return c
@@ -174,7 +177,9 @@ public final class RunsModel {
 
     /// Every runner the hoard knows, and any other a run names.
     public var runnerChoices: [FilterChoice] {
-        let names = Set((store.health?.runners.map(\.name) ?? []) + store.runs.compactMap(\.runner)).sorted()
+        // The runner chosen stays a choice, as the repo does.
+        let names = Set((store.health?.runners.map(\.name) ?? []) + store.runs.compactMap(\.runner)
+                        + (runner.map { [$0] } ?? [])).sorted()
         return names.map { FilterChoice(value: $0, title: $0) }
     }
 
@@ -196,7 +201,13 @@ public final class RunsModel {
         // Before a list was read, the stream's runs alone say nothing of
         // the runs a filter would match.
         if store.ledger == nil { return "Run list not read yet" }
-        if store.runs.isEmpty { return since.noRuns }
+        if store.runs.isEmpty {
+            // Until a list of the range chosen comes, the last list says
+            // nothing of it. A list asked with no range is serve's
+            // default, the day's.
+            let listed = store.listedSince ?? RunsSince.day.query
+            return listed == since.query ? since.noRuns : "Run list not read yet"
+        }
         return "No run matches these filters."
     }
 
