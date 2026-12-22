@@ -208,14 +208,22 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not record the run") {
 		t.Fatalf("err %v", err)
 	}
-	if got := g.backend.stopped(); len(got) == 0 || got[0] != id {
-		t.Errorf("Stop calls %v: the unrecorded sandbox must be stopped", got)
+	// runs/ is still read-only so endStep cannot finish recording and ctl.done
+	// stays open; stopAndWait returns after stopWait, so poll briefly for the
+	// first endStep to finish stopping the sandbox and unmapping its pod IP.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stopped := g.backend.stopped()
+		if len(stopped) > 0 && stopped[0] == id && g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after stopWait with runs/ read-only: Stop calls %v, RunIDFor(10.78.0.10)=%q; want %s stopped and unmapped", stopped, g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")), id)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if rec := g.record(id); rec.State != Starting {
 		t.Fatalf("record %+v", rec)
-	}
-	if g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) != "" {
-		t.Error("pod IP still mapped after its sandbox was stopped")
 	}
 	if err := os.Chmod(runs, 0o755); err != nil {
 		t.Fatal(err)
