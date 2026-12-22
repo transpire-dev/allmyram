@@ -434,7 +434,7 @@ just app-e2e-fast
 just app-e2e -only-testing:HoardE2ETests/HoardE2ETests/testTabSwitcherStaysPutAcrossTabs
 ```
 
-`just app-e2e` runs both `HoardE2ETests` (5 fast `fakeserve` UI/layout tests)
+`just app-e2e` runs both `HoardE2ETests` (4 fast `fakeserve` UI/layout tests)
 and `HoardSetupE2ETests` (2 owner-key setup and key-replacement tests). If you
 only changed views or layout, run `just app-e2e-fast` to run `HoardE2ETests`
 alone.

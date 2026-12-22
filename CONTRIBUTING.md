@@ -71,7 +71,7 @@ Contributions are licensed under the [Apache License, Version 2.0](LICENSE).
   and `fakeserve` locally; `just app-previews [--only SUBSTR] [--light|--dark]`
   renders views off-screen to `build/app-previews/` for visual checks (`--list`
   lists scene names); `just app` builds `build/Hoard.app`; `just app-e2e-fast`
-  runs the 5 fast `fakeserve` UI tests, `just app-e2e` runs all 7 E2E tests,
+  runs the 4 fast `fakeserve` UI tests, `just app-e2e` runs all 6 E2E tests,
   and `just app-screenshots [SHOTS...] [--light|--dark]` captures docs
   screenshots in an allmyram macOS VM (never run `just app-e2e-local` on a
   developer Mac).
