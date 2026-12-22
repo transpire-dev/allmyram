@@ -96,7 +96,7 @@ fleet-status *ARGS:
 
 [group('dev')]
 [positional-arguments]
-[doc("Symlink local-only files (.kata.toml, CLAUDE.local.md) from the main checkout into this worktree (or all repo-local worktrees with --all).")]
+[doc("Symlink local-only files (.kata.toml, .roborev.toml, CLAUDE.local.md) from the main checkout into this worktree (or all repo-local worktrees with --all).")]
 worktree-init *ARGS:
     #!/usr/bin/env bash
     exec python3 scripts/worktree_manage.py init "$@"
