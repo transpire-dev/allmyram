@@ -316,21 +316,24 @@ final class HoardE2ETests: HoardUITestCase {
                       "The older run stayed in the day's list: \(said(window))")
     }
 
-    func testTheLedgersListShowsWhileTheSinkIsAwaited() {
+    func testASlowSinkSaysHowLongItTook() {
         let (app, window) = launchAndOpenWindow()
         defer { app.terminate() }
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
 
         // fakeserve answers the month's list from the ledger at once, and
-        // never answers it with the sink.
+        // with the sink two seconds later. XCUITest waits for the spinner
+        // to stop before it looks, so what it sees is the end: the older
+        // run, and how long the sink took. That the rows show while the
+        // sink is awaited is HoardSessionTests'. No failure here lists the
+        // window's texts: with 83 rows that takes minutes.
         let since = window.popUpButtons["runsSince"]
         XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
         since.click()
         since.menuItems["Last 30 days"].click()
-        XCTAssertTrue(runsTable(window).staticTexts["just release"].waitForExistence(timeout: 10),
-                      "The ledger's list did not show while the sink was awaited: \(said(window))")
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Waiting for the sink")).firstMatch.waitForExistence(timeout: 10),
-                      "The bar does not say the sink is awaited: \(said(window))")
+        XCTAssertTrue(window.staticTexts.matching(shows("83 runs · sink took")).firstMatch.waitForExistence(timeout: 20),
+                      "The bar does not say how long the sink took")
+        XCTAssertTrue(runsTable(window).staticTexts["just release"].exists, "The month's older run is missing")
     }
 }
 
