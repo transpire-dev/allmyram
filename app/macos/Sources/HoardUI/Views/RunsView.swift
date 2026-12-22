@@ -199,17 +199,18 @@ struct RunCount: View {
     private func line(_ l: RunCountLine) -> some View {
         HStack(spacing: 5) {
             if l.waiting {
-                ProgressView().controlSize(.mini)
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
             }
-            // The tooltip says the sink's time in any form.
+            // The tooltip says the sink's time in any form. The text stays
+            // a static text, whose label is what it shows, or while waiting
+            // one that does not change each second.
             Text(text(l)).fixedSize()
+                .accessibilityLabel(Text(l.accessibilityLabel ?? text(l)))
         }
         .foregroundStyle(.secondary)
         .monospacedDigit()
         .lineLimit(1)
         .help(l.help ?? "")
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(l.accessibilityLabel ?? l.text)
     }
 
     private func text(_ l: RunCountLine) -> String {
