@@ -16,7 +16,7 @@ usage() {
     echo "       just app-e2e-local [XCODEBUILD_ARGS...]           (run-ui local)"
     echo "       just app-screenshots [SHOTS...] [--light|--dark]  (run-ui screenshots)"
     echo "app-e2e runs HoardE2ETests and HoardSetupE2ETests in an allmyram macOS guest."
-    echo "app-e2e-fast runs only the 4 fast fakeserve UI tests (HoardE2ETests)."
+    echo "app-e2e-fast runs only the fast fakeserve UI tests (HoardE2ETests)."
     echo "When tests fail, the result bundle is fetched to build/app-e2e/."
     echo "app-screenshots takes the docs' pictures in a guest, into build/app-screenshots/RUN/."
     echo "  Default shots: ${DEFAULT_SHOTS[*]} (plus optional: run-window)."
@@ -39,16 +39,20 @@ job_time_limit=30m
 
 # What of xcodebuild's output is shown as it comes: each test's start and
 # end, the counts, and errors. The rest is xcodebuild's and macOS's chatter,
-# kept whole in build/xcode.log and handed back when the tests fail.
+# kept whole in xcode_log. In a guest that is in the job's artifacts from
+# the start, so a job stopped at its time limit still hands it back; it is
+# removed when the tests pass.
 progress_lines="^Test (Case|Suite) '|Executed [0-9]+ tests?|^\*\* |error:"
+xcode_log=${ALLMYRAM_ARTIFACTS:-build}/xcode.log
 
-# Runs xcodebuild with these arguments, keeping all it says in
-# build/xcode.log and showing progress_lines as they come, so a run that
-# hangs says where. Returns xcodebuild's status.
+# Runs xcodebuild with these arguments, keeping all it says in xcode_log
+# and showing progress_lines as they come, so a run that hangs says where.
+# Returns xcodebuild's status.
 xcodebuild_streamed() {
     local status
+    mkdir -p "$(dirname "$xcode_log")"
     set +e
-    xcodebuild "$@" 2>&1 | tee build/xcode.log | grep --line-buffered -E "$progress_lines"
+    xcodebuild "$@" 2>&1 | tee "$xcode_log" | grep --line-buffered -E "$progress_lines"
     status=${PIPESTATUS[0]}
     set -e
     return "$status"
@@ -240,8 +244,14 @@ EOF
     fi
 
     if [[ $status != 0 ]]; then
-        echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
-        tail -n 40 build/xcode.log >&2
+        if [[ -n ${ALLMYRAM_ARTIFACTS:-} ]]; then
+            echo "run-ui: xcodebuild exited with status $status; the end of xcode.log, which comes back whole with the job's artifacts:" >&2
+            tail -n 40 "$xcode_log" >&2
+        else
+            # Nothing hands the log back from a local run, as on CI's VM.
+            echo "run-ui: xcodebuild exited with status $status; its whole output:" >&2
+            cat "$xcode_log" >&2
+        fi
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         rm -rf "$root"
         exit "$status"
@@ -257,9 +267,8 @@ EOF
 # Hands the result bundle back as the job's artifact when the guest's tests
 # did not pass, whatever stopped them.
 hand_back_failure() {
-    [[ $1 != 0 ]] || return 0
+    [[ $1 != 0 ]] || { rm -f "$xcode_log"; return 0; }
     cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
-    cp build/xcode.log "$ALLMYRAM_ARTIFACTS/" 2>/dev/null || true
 }
 
 # Takes the pictures and hands them back under the names the tests gave them.

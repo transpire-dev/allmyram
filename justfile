@@ -505,7 +505,7 @@ app-e2e *ARGS:
 
 [group('app')]
 [positional-arguments]
-[doc("Run only the 4 fast fakeserve UI/layout XCUITests (HoardE2ETests) in an allmyram macOS VM. Picks the runner as app-e2e does.")]
+[doc("Run only the fast fakeserve UI/layout XCUITests (HoardE2ETests) in an allmyram macOS VM. Picks the runner as app-e2e does.")]
 app-e2e-fast *ARGS:
     #!/bin/bash
     exec bash app/macos/UITests/run-ui submit -only-testing:HoardE2ETests/HoardE2ETests "$@"

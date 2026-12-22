@@ -316,26 +316,27 @@ final class HoardE2ETests: HoardUITestCase {
                       "The older run stayed in the day's list: \(said(window))")
     }
 
-    func testASlowSinkEndsWithTheWholeList() {
+    func testASlowSinksRunsFillInTheLedgersList() {
         let (app, window) = launchAndOpenWindow()
         defer { app.terminate() }
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
 
-        // fakeserve answers the month's list from the ledger at once, and
-        // with the sink two seconds later. XCUITest waits for the spinner
-        // to stop before it looks, so what it sees is the end: the whole
-        // list, the older run in it, and no wait left on show. At this
-        // window's width the time the sink took is in the count's tooltip,
-        // which XCUITest cannot read; that the rows show while the sink is
-        // awaited, and the words for it, are HoardSessionTests' and
-        // RunsTests'. No failure here lists the window's texts: with 83
-        // rows that takes minutes.
+        // fakeserve answers the month's list from the ledger at once (83
+        // runs), and with the sink two seconds later, adding a run sent
+        // from elsewhere (84). XCUITest waits for the spinner to stop
+        // before it looks, so what it sees is the end. That the rows show
+        // while the sink is awaited, and the words for it, are
+        // HoardSessionTests' and RunsTests'. The count is matched by its
+        // start: where the bar has room it also says how long the sink
+        // took. No failure here lists the window's texts: with 84 rows that
+        // takes minutes.
         let since = window.popUpButtons["runsSince"]
         XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
         since.click()
         since.menuItems["Last 30 days"].click()
-        XCTAssertTrue(window.staticTexts["83 runs"].waitForExistence(timeout: 20), "The month's list did not come")
-        XCTAssertTrue(runsTable(window).staticTexts["just release"].exists, "The month's older run is missing")
+        let count = window.staticTexts.matching(NSPredicate(format: "value BEGINSWITH %@ OR label BEGINSWITH %@", "84 runs", "84 runs"))
+        XCTAssertTrue(count.firstMatch.waitForExistence(timeout: 20), "The sink's list did not come")
+        XCTAssertTrue(runsTable(window).staticTexts["just release"].exists, "The ledger's older run is missing")
         XCTAssertFalse(window.staticTexts.matching(shows("Waiting for the sink")).firstMatch.exists,
                        "The bar still says the sink is awaited")
     }

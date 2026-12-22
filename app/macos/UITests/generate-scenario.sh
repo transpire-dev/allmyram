@@ -32,8 +32,10 @@ older='{"key":"k-last-week","run_id":"r-00000000000000f1","runner":"alpha","stat
 week_body="{\"runs\":[${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":true,\"answered\":true,\"day_key_busy\":false},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
 
 # The month's list from the ledger alone, asked for with since=30d&sink=0;
-# the same list with the sink comes two seconds later, so the sink is
-# awaited long enough to say how long it took.
+# the same list with the sink comes two seconds later, with a run sent from
+# elsewhere that only the sink knows, so the test sees the sink's answer.
+elsewhere='{"run_id":"r-00000000000000e9","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}'
+month_body="{\"runs\":[${elsewhere},${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":true,\"answered\":true,\"day_key_busy\":false},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
 month_ledger_body="{\"runs\":[${runs},${older}],\"sink\":{\"name\":\"collector\",\"asked\":false,\"answered\":false,\"day_key_busy\":false,\"skipped\":\"not asked (--no-sink)\"},\"ledger\":{\"files\":2,\"skipped_lines\":0,\"unread_files\":[]}}"
 
 output_b64=$(for i in $(seq 1 100); do printf '   Compiling crate-%d v0.1.%d\n' "$i" "$i"; done | base64 | tr -d '\n')
@@ -50,7 +52,7 @@ cat > "$out" <<EOF
     "GET /v1/runs": {"status": 200, "body": ${runs_body}},
     "GET /v1/runs?since=7d": {"status": 200, "body": ${week_body}},
     "GET /v1/runs?since=30d&sink=0": {"status": 200, "body": ${month_ledger_body}},
-    "GET /v1/runs?since=30d": {"status": 200, "body": ${week_body}, "delay_ms": 2000},
+    "GET /v1/runs?since=30d": {"status": 200, "body": ${month_body}, "delay_ms": 2000},
     "GET /v1/runs/k-long/output": {"status": 200, "body": ${output_body}}
   },
   "events": [
