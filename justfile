@@ -619,11 +619,12 @@ vm-image-publish REPO="transpire-dev/allmyram":
       --latest=false \
       "${assets[@]}"
 
-# Every check runs before anything changes, and each refusal is one line. CI must have passed on the commit on GitHub
-# first, so the release workflow is unlikely to fail and spend the tag: a pushed tag is never moved or deleted, and a
-# failed release gets the next patch version. git ls-remote takes one remote at a time, so each is asked in turn.
+# Every check runs before anything starts, and each refusal is one line. CI must have passed on the commit on GitHub
+# first, so the release run is unlikely to fail; a run that fails costs nothing but time, as the tag reaches GitHub only
+# when its publish job is approved. git ls-remote takes one remote at a time, so each is asked in turn. The run builds
+# github/main's HEAD, which the checks say is this checkout's HEAD.
 [group('release')]
-[doc("Tag main's HEAD as VERSION (vX.Y.Z) and push the tag to github and origin, which starts the release workflow. Use on main, clean and pushed to github, once CI has passed on it.")]
+[doc("Start the release workflow on main for VERSION (vX.Y.Z); it tags and publishes once you approve. Use on main, clean and pushed to github, once CI has passed on it.")]
 release VERSION:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -660,11 +661,42 @@ release VERSION:
     url=$(sed -n 's/^[[:space:]]*URL[[:space:]]*=[[:space:]]*"\(https:[^"]*\)"[[:space:]]*+[[:space:]]*File$/\1/p' internal/vmimage/vmimage.go)
     want="https://github.com/$repo/releases/download/vmimage-$image_ver/"
     [[ $url == "$want" ]] || refuse "URL in internal/vmimage/vmimage.go is \"$url\" + File, not the asset checked above; want \"$want\" + File"
-    git tag -a "$version" -m "allmyram $version"
-    git push github "$version" || refuse "the push to github failed; check whether github took $version with: git ls-remote --tags github $version. If it lists the tag, run: git push origin $version, and watch the release run. If not, delete the local tag with: git tag -d $version, then run just release $version again"
-    git push origin "$version" || refuse "$version is on github but the push to origin failed; run: git push origin $version"
-    echo "release: pushed $version; the release workflow's run is the newest of:"
+    gh workflow run release.yml --repo "$repo" --ref main -f version="$version" ||
+      refuse "gh workflow run failed; check with gh run list --repo $repo --workflow release.yml --limit 1 whether a run started before trying again"
+    echo "release: started the release workflow for $version; its run is the newest of:"
     echo "  gh run list --repo $repo --workflow release.yml --limit 1"
+    echo "It stops for your approval at sign, at notarize, and at publish, which tags and publishes."
+    echo "Once it has published, copy the tag to origin with: just release-tag $version"
+
+# The release run pushes the tag to github only; GitHub's runners can't reach origin. Fetching it keeps the tag object
+# GitHub made, so both remotes hold the same tag. A tag is never moved, so a different tag of that name, here or on
+# origin, is refused rather than replaced.
+[group('release')]
+[doc("Copy the tag VERSION from github to origin. Use after the release workflow has published VERSION; running it again changes nothing.")]
+release-tag VERSION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{quote(VERSION)}}
+    repo=transpire-dev/allmyram
+    refuse() { echo "release-tag: $*" >&2; exit 1; }
+    num='(0|[1-9][0-9]*)'
+    [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
+    on_github=$(git ls-remote --tags github "refs/tags/$version") || refuse "git ls-remote github failed"
+    [[ -n $on_github ]] || refuse "tag $version is not on github; the release run pushes it when you approve publish. Find the run with: gh run list --repo $repo --workflow release.yml --limit 1"
+    want=${on_github%%[[:space:]]*}
+    if here=$(git rev-parse -q --verify "refs/tags/$version"); then
+      [[ $here == "$want" ]] || refuse "the local tag $version is $here, not github's $want; see it with git show $version, and if it is not wanted delete it with git tag -d $version and run this again"
+    else
+      git fetch -q --no-tags github "refs/tags/$version:refs/tags/$version" || refuse "git fetch of $version from github failed"
+    fi
+    on_origin=$(git ls-remote --tags origin "refs/tags/$version") || refuse "git ls-remote origin failed"
+    if [[ -n $on_origin ]]; then
+      [[ ${on_origin%%[[:space:]]*} == "$want" ]] || refuse "origin has a different tag $version (${on_origin%%[[:space:]]*}, github has $want); a tag is never moved, so look at both before changing either"
+      echo "release-tag: origin already has $version"
+      exit 0
+    fi
+    git push -q origin "refs/tags/$version" || refuse "the push of $version to origin failed"
+    echo "release-tag: pushed $version to origin"
 
 # The release workflow publishes with GitHub's generated notes, a list of commits. The changelog's section says what
 # changed for someone who runs allmyram, so it replaces them once the release exists. Links into docs/ are relative
