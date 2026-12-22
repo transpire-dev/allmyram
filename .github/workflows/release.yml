@@ -73,6 +73,21 @@ jobs:
             exit 1
           fi
           git tag "$VERSION" "$GITHUB_SHA"
+      # GitHub makes an environment that a job names and that doesn't exist
+      # yet, with no rules, so without this check a missing `publish`
+      # environment would publish without waiting for anyone.
+      - name: Check that publish waits for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/publish" --jq '[.protection_rules[].type] | join(" ")'); then
+            echo "::error::cannot read the publish environment; create it as docs/how-to/cut-a-release.md says"
+            exit 1
+          fi
+          if [[ " $rules " != *" required_reviewers "* ]]; then
+            echo "::error::the publish environment has no required reviewer, so publish would not wait; add one as docs/how-to/cut-a-release.md says"
+            exit 1
+          fi
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
