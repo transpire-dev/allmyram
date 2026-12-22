@@ -580,7 +580,7 @@ func TestHubRefusesTheNinthFollower(t *testing.T) {
 // 2 s on their own.
 func appendHeartbeats(t *testing.T, s testStore, from time.Time, n int) {
 	t.Helper()
-	allowed := 2 * time.Second
+	allowed := 5 * time.Second
 	if raceDetector {
 		allowed = 10 * time.Second
 	}

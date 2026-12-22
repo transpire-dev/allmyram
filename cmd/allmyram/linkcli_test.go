@@ -43,14 +43,14 @@ func linkCLIEnv(t *testing.T, shellPATH string) string {
 	return home
 }
 
-func setLinkCLITimeout(t *testing.T, d time.Duration) {
+func setTimeout(t *testing.T, target *time.Duration, d time.Duration) {
 	t.Helper()
-	prev := linkCLITimeout
+	prev := *target
 	if prev != 5*time.Second {
-		t.Fatalf("default linkCLITimeout = %v, want 5s", prev)
+		t.Fatalf("default timeout = %v, want 5s", prev)
 	}
-	linkCLITimeout = d
-	t.Cleanup(func() { linkCLITimeout = prev })
+	*target = d
+	t.Cleanup(func() { *target = prev })
 }
 
 func decodeState(t *testing.T, out string) clilink.State {
@@ -110,7 +110,6 @@ func TestLinkCLIPlainOutput(t *testing.T) {
 }
 
 func TestLoginPATHNoisyAndSlowShell(t *testing.T) {
-	setLinkCLITimeout(t, 150*time.Millisecond)
 	home := linkCLIEnv(t, "")
 	// Dir is under the temp home, so name it in the shell's PATH.
 	bin := filepath.Join(home, ".local", "bin")
@@ -122,6 +121,7 @@ func TestLoginPATHNoisyAndSlowShell(t *testing.T) {
 		t.Fatalf("exit %d, state %+v", code, s)
 	}
 
+	setTimeout(t, &loginShellTimeout, 300*time.Millisecond)
 	os.WriteFile(os.Getenv("SHELL"), []byte("#!/bin/sh\nexec sleep 10\n"), 0o755)
 	start := time.Now()
 	code, out, _ = runCmd(t, "link-cli", "--check", "--json")
@@ -199,7 +199,7 @@ func TestCommandVersionSkipsUsageText(t *testing.T) {
 }
 
 func TestCommandVersionHangs(t *testing.T) {
-	setLinkCLITimeout(t, 150*time.Millisecond)
+	setTimeout(t, &commandVersionTimeout, 300*time.Millisecond)
 	p := writeScript(t, "#!/bin/sh\nexec sleep 10\n", 0o755)
 	start := time.Now()
 	got := commandVersion(p)
@@ -209,7 +209,7 @@ func TestCommandVersionHangs(t *testing.T) {
 }
 
 func TestShadowThatHangsOrBabblesIsUnknown(t *testing.T) {
-	setLinkCLITimeout(t, 150*time.Millisecond)
+	setTimeout(t, &commandVersionTimeout, 300*time.Millisecond)
 	home := linkCLIEnv(t, "")
 	versionOf = commandVersion
 	bin := filepath.Join(home, ".local", "bin")
