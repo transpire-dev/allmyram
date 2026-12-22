@@ -1,11 +1,15 @@
 name: Release
-# Names the version in the run list, so `gh run list` tells one release's run from another's.
-run-name: Release ${{ inputs.version }}
+# Names the version and commit in the run list, so `gh run list` tells one
+# release's run from another's. Expressions have no substring function, so
+# the commit is shown in full.
+run-name: Release ${{ inputs.version }} at ${{ inputs.commit }}
 
 # Started by `just release vX.Y.Z`, which runs this by hand on main with
-# the version as input. Pushing a tag starts nothing. build checks the
-# version and makes its tag in the runner only, so Go stamps the binaries
-# with it; the tag reaches GitHub only when publish runs. A run that fails
+# the version and the commit it checked as inputs. Pushing a tag starts
+# nothing. Every job that reads the inputs first runs
+# deploy/release/check-inputs.sh, which checks their form and that the run
+# checked out that commit. build makes the tag in the runner only, so Go
+# stamps the binaries with it; the tag reaches GitHub only when publish runs. A run that fails
 # or is cancelled before then leaves no tag and no release, and the same
 # version can be tried again.
 #
@@ -35,6 +39,10 @@ on:
         description: 'The version to release, vX.Y.Z; its tag must not exist on GitHub'
         type: string
         required: true
+      commit:
+        description: 'The full SHA of the commit to release; the run stops unless it is the commit main gave it'
+        type: string
+        required: true
       bad_notary_key:
         description: 'Test the failure path: sign submits with the notary key ID INVALID, and nothing is published'
         type: boolean
@@ -46,25 +54,32 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # actions: read is what reading the publish environment needs; GitHub's
+    # tables of permissions for GitHub Apps and fine-grained tokens list
+    # GET /repos/{owner}/{repo}/environments/{environment_name} under
+    # "Actions", read.
+    permissions:
+      contents: read
+      actions: read
     steps:
       # Full history and tags, so Go's VCS stamping sees the tag at HEAD and gives the binaries its version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           fetch-tags: true
-      # The version is text typed at dispatch, so it reaches scripts only
-      # through env and is checked against the pattern before any use.
+      # The inputs are text typed at dispatch, so they reach scripts only
+      # through env, and every job checks them before any use.
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       # The tag stays in this runner: publish pushes its own after approval.
       # A lightweight tag is enough for Go's stamping.
-      - name: Check the version and tag the commit here
+      - name: Check the ref and tag the commit here
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          num='(0|[1-9][0-9]*)'
-          if [[ ! $VERSION =~ ^v$num\.$num\.$num$ ]]; then
-            echo "::error::version '$VERSION' is not vX.Y.Z (numbers without leading zeros)"
-            exit 1
-          fi
           if [[ $GITHUB_REF != refs/heads/main ]]; then
             echo "::error::a release runs on main, not $GITHUB_REF"
             exit 1
@@ -85,8 +100,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/publish" --jq '[.protection_rules[].type] | join(" ")'); then
-            echo "::error::cannot read the publish environment; create it as docs/how-to/cut-a-release.md says"
+          if ! rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/publish" --jq '[.protection_rules[].type] | join(" ")' 2>"$RUNNER_TEMP/environment.err"); then
+            cat "$RUNNER_TEMP/environment.err" >&2
+            err=$(head -n 1 "$RUNNER_TEMP/environment.err")
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/environment.err"; then
+              echo "::error::GitHub found no publish environment ($err); create it as docs/how-to/cut-a-release.md says. If it exists, this job's token cannot see it"
+            else
+              echo "::error::could not read the publish environment: $err"
+            fi
             exit 1
           fi
           if [[ " $rules " != *" required_reviewers "* ]]; then
@@ -155,6 +176,11 @@ jobs:
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -165,17 +191,11 @@ jobs:
         run: just app-test
       # Built as `just app` builds it, without its ad hoc signature: sign
       # signs this bundle with the Developer ID. The -isysroot is explained
-      # in the justfile's app recipe. This job runs beside build, not after
-      # it, so it checks the version's form itself before using it.
+      # in the justfile's app recipe.
       - name: Build Hoard.app
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          num='(0|[1-9][0-9]*)'
-          if [[ ! $VERSION =~ ^v$num\.$num\.$num$ ]]; then
-            echo "::error::version '$VERSION' is not vX.Y.Z (numbers without leading zeros)"
-            exit 1
-          fi
           version=${VERSION#v}
           sdk=$(xcrun --sdk macosx --show-sdk-path)
           swift build -c release --package-path app/macos --product Hoard \
@@ -286,6 +306,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: signed
@@ -335,7 +360,9 @@ jobs:
     # Two runs for one version and commit both pass build. Without this,
     # the second publish would take the first's tag for its own and
     # delete the first's draft while it uploads. With it, the second
-    # waits, then finds the release published and stops.
+    # waits, then finds the release published and stops. The group is
+    # worked out before any step runs, so it may name a version that the
+    # first step then refuses; nothing runs with such a version.
     concurrency:
       group: publish-${{ inputs.version }}
       cancel-in-progress: false
@@ -345,6 +372,11 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux
@@ -378,11 +410,6 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
-          num='(0|[1-9][0-9]*)'
-          if [[ ! $VERSION =~ ^v$num\.$num\.$num$ ]]; then
-            echo "::error::version '$VERSION' is not vX.Y.Z (numbers without leading zeros)"
-            exit 1
-          fi
           if ! tags=$(git ls-remote --tags origin "refs/tags/$VERSION"); then
             echo "::error::git ls-remote origin failed"
             exit 1

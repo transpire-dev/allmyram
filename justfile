@@ -632,7 +632,7 @@ release VERSION:
     version={{quote(VERSION)}}
     repo=transpire-dev/allmyram
     refuse() { echo "release: $*" >&2; exit 1; }
-    # Go rejects numbers with leading zeros as semver, which would fail the workflow after the tag is pushed.
+    # Go rejects numbers with leading zeros as semver; the workflow refuses them too, but only once a runner has started.
     num='(0|[1-9][0-9]*)'
     [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
     [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || refuse "not on main"
@@ -662,9 +662,10 @@ release VERSION:
     url=$(sed -n 's/^[[:space:]]*URL[[:space:]]*=[[:space:]]*"\(https:[^"]*\)"[[:space:]]*+[[:space:]]*File$/\1/p' internal/vmimage/vmimage.go)
     want="https://github.com/$repo/releases/download/vmimage-$image_ver/"
     [[ $url == "$want" ]] || refuse "URL in internal/vmimage/vmimage.go is \"$url\" + File, not the asset checked above; want \"$want\" + File"
-    gh workflow run release.yml --repo "$repo" --ref main -f version="$version" ||
+    # The run refuses to build any commit but this one, so a push to main after these checks stops it before signing.
+    gh workflow run release.yml --repo "$repo" --ref main -f version="$version" -f commit="$head" ||
       refuse "gh workflow run failed; check with gh run list --repo $repo --workflow release.yml --limit 1 whether a run started before trying again"
-    echo "release: started the release workflow for $version; its run is the newest of:"
+    echo "release: started the release workflow for $version at $head; its run, titled \"Release $version at $head\", is in:"
     echo "  gh run list --repo $repo --workflow release.yml --limit 1"
     echo "It stops for your approval at sign, at notarize, and at publish, which tags and publishes."
     echo "Once it has published, copy the tag to origin with: just release-tag $version"
