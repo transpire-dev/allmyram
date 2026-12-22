@@ -7,9 +7,13 @@
 import Darwin
 import XCTest
 
+/// Shared base class for Hoard XCUITest suites. Contains helpers only (no
+/// test methods) so XCTest runs only its subclasses: `HoardE2ETests` (fast
+/// fakeserve UI/layout tests) and `HoardSetupE2ETests` (owner-key/setup CLI
+/// flows).
 @MainActor
-final class HoardE2ETests: XCTestCase {
-    private let allmyramPath = ProcessInfo.processInfo.environment["HOARD_E2E_ALLMYRAM"] ?? ""
+class HoardUITestCase: XCTestCase {
+    let allmyramPath = ProcessInfo.processInfo.environment["HOARD_E2E_ALLMYRAM"] ?? ""
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -26,45 +30,152 @@ final class HoardE2ETests: XCTestCase {
 
     /// `environment` is given to Hoard; without a scratch root it uses the
     /// guest's real home, as the tests before the owner key did.
-    private func launchAndOpenWindow(environment: [String: String] = [:]) -> (XCUIApplication, XCUIElement) {
+    ///
+    /// Pass `viaMenuBar: true` to exercise opening the window through the real
+    /// menu bar status item; otherwise a Debug-only `HOARD_E2E_OPEN_WINDOW=1`
+    /// hook opens the Hoard window directly on launch.
+    func launchAndOpenWindow(environment: [String: String] = [:], viaMenuBar: Bool = false) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
         // The Runs tab's range as at first launch, whatever an earlier
         // test chose.
         app.launchArguments = ["-allmyramPath", allmyramPath, "-runsSince", "24h"]
-        app.launchEnvironment = environment
+        var launchEnv = environment
+        if !viaMenuBar {
+            launchEnv["HOARD_E2E_OPEN_WINDOW"] = "1"
+        }
+        app.launchEnvironment = launchEnv
         app.launch()
 
-        let statusItem = app.statusItems.firstMatch
-        XCTAssertTrue(statusItem.waitForExistence(timeout: 10), "Menu bar item did not appear")
-        // The item moves while the menu bar is laid out after a cold launch,
-        // and a click where it was opens no menu. Wait for it to stay put.
-        var frame = statusItem.frame
-        for _ in 0..<20 {
-            Thread.sleep(forTimeInterval: 0.25)
-            if statusItem.frame == frame { break }
-            frame = statusItem.frame
-        }
-        statusItem.click()
-
-        let openButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open hoard")).firstMatch
-        if !openButton.waitForExistence(timeout: 5) {
-            // Say where the click went, then try once more: a second click
-            // tells a missed click from a menu that never comes.
-            XCTContext.runActivity(named: "menu did not open; item was at \(frame), is at \(statusItem.frame), hittable \(statusItem.isHittable)") { _ in }
-            print("HoardE2E: menu did not open; item was at \(frame), is at \(statusItem.frame), hittable \(statusItem.isHittable)")
+        if viaMenuBar {
+            let statusItem = app.statusItems.firstMatch
+            XCTAssertTrue(statusItem.waitForExistence(timeout: 10), "Menu bar item did not appear")
+            // The item moves while the menu bar is laid out after a cold launch,
+            // and a click where it was opens no menu. Wait for it to stay put.
+            var frame = statusItem.frame
+            for _ in 0..<50 {
+                Thread.sleep(forTimeInterval: 0.1)
+                if statusItem.frame == frame { break }
+                frame = statusItem.frame
+            }
             statusItem.click()
+
+            let openButton = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Open hoard")).firstMatch
+            if !openButton.waitForExistence(timeout: 5) {
+                // Say where the click went, then try once more: a second click
+                // tells a missed click from a menu that never comes.
+                XCTContext.runActivity(named: "menu did not open; item was at \(frame), is at \(statusItem.frame), hittable \(statusItem.isHittable)") { _ in }
+                print("HoardE2E: menu did not open; item was at \(frame), is at \(statusItem.frame), hittable \(statusItem.isHittable)")
+                statusItem.click()
+            }
+            XCTAssertTrue(openButton.waitForExistence(timeout: 5),
+                          "Open hoard… menu item did not appear; buttons=\(app.buttons.allElementsBoundByIndex.map { $0.label })")
+            openButton.click()
         }
-        XCTAssertTrue(openButton.waitForExistence(timeout: 5),
-                      "Open hoard… menu item did not appear; buttons=\(app.buttons.allElementsBoundByIndex.map { $0.label })")
-        openButton.click()
 
         let window = app.windows["Hoard"]
-        XCTAssertTrue(window.waitForExistence(timeout: 5), "Hoard window did not open")
+        XCTAssertTrue(window.waitForExistence(timeout: 10), "Hoard window did not open")
         return (app, window)
     }
 
+    /// Hoard's environment for a scratch laptop setup: the owner key's
+    /// directory, the client config, and the setup CLI's and serve's HOME
+    /// and TMPDIR are redirected into the root; the command line tool,
+    /// agent skill and path settings still use the real home. run-ui makes
+    /// the root with a directory for each test that sets one up (this runner is sandboxed and can't), and
+    /// builds the real allmyram that runs setup-state and init. Hoard
+    /// honours these only in a Debug build.
+    func scratch(_ name: String) throws -> [String: String] {
+        let env = ProcessInfo.processInfo.environment
+        guard let root = env["HOARD_E2E_ROOT"], let cli = env["HOARD_E2E_SETUP_CLI"] else {
+            throw XCTSkip("HOARD_E2E_ROOT and HOARD_E2E_SETUP_CLI must be set (run via `just app-e2e`)")
+        }
+        return ["HOARD_E2E_ROOT": root + "/" + name, "HOARD_E2E_SETUP_CLI": cli]
+    }
+
+    /// Quits Hoard and opens it again on the same scratch laptop. The new
+    /// process has read nothing, so what it shows of the laptop comes from
+    /// a setup-state run after the relaunch: this runner is sandboxed and
+    /// can't run one itself.
+    func relaunch(_ app: XCUIApplication, environment: [String: String]) -> XCUIApplication {
+        app.terminate()
+        return launchAndOpenWindow(environment: environment).0
+    }
+
+    /// Opens Settings afresh, so it reads the laptop's setup-state again,
+    /// and gives its replace button.
+    func openSettings(_ app: XCUIApplication) -> XCUIElement {
+        app.typeKey(",", modifierFlags: .command)
+        let replace = app.buttons["Make a New Owner Key…"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 15), "Settings has no replace button: \(app.debugDescription)")
+        return replace
+    }
+
+    func shows(_ text: String) -> NSPredicate {
+        NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+    }
+
+    /// The key fingerprints `element` shows, in the order shown.
+    func fingerprints(in element: XCUIElement) -> [String] {
+        var found: [String] = []
+        for e in element.descendants(matching: .any).matching(shows("SHA256:")).allElementsBoundByIndex {
+            for text in [e.label, e.value as? String ?? ""] {
+                for match in text.matches(of: /SHA256:[A-Za-z0-9+\/]+/) where !found.contains(String(match.0)) {
+                    found.append(String(match.0))
+                }
+            }
+        }
+        return found
+    }
+
+    /// Sets the scratch laptop up from the setup screen, checks what it
+    /// shows on the way, and gives the owner key's fingerprint.
+    func setUp(_ app: XCUIApplication, _ window: XCUIElement) -> String {
+        XCTAssertTrue(window.staticTexts["Set up this laptop"].waitForExistence(timeout: 15),
+                      "The setup screen did not appear: \(window.debugDescription)")
+        XCTAssertTrue(window.staticTexts.matching(shows("Hoard keeps allmyram's owner key")).firstMatch.exists,
+                      "The setup screen has no paragraph")
+        // Commands are shown as code, not between Markdown's backticks.
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram init --owner-key")).firstMatch.exists,
+                      "The setup screen does not show its command as code: \(said(window))")
+        let setUp = window.buttons["Set Up"]
+        XCTAssertTrue(setUp.waitForExistence(timeout: 5))
+        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: setUp)], timeout: 15)
+        setUp.click()
+        let done = window.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 120), "Set Up did not finish: \(said(window))")
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("This laptop is set up")).firstMatch.exists)
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Next, add a runner")).firstMatch.exists)
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram invite in a terminal")).firstMatch.exists,
+                      "The next step does not show its commands as code: \(said(window))")
+        XCTAssertFalse(window.descendants(matching: .any).matching(shows("`")).firstMatch.exists,
+                       "The setup screen shows a backtick: \(said(window))")
+        let keys = fingerprints(in: window)
+        XCTAssertEqual(keys.count, 2, "Expected the owner and client keys' fingerprints: \(window.debugDescription)")
+        done.click()
+        return keys.first ?? ""
+    }
+
+    /// Every text `element` shows, whole: debugDescription cuts values short,
+    /// and a failure's reason is in them.
+    func said(_ element: XCUIElement) -> String {
+        element.descendants(matching: .any).allElementsBoundByIndex
+            .map { [$0.label, $0.value as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " = ") }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    func runsTable(_ window: XCUIElement) -> XCUIElement {
+        window.outlines.firstMatch.waitForExistence(timeout: 10) ? window.outlines.firstMatch : window.tables.firstMatch
+    }
+}
+
+/// Fast UI and layout E2E tests against `fakeserve` (`just app-e2e-fast`).
+@MainActor
+final class HoardE2ETests: HoardUITestCase {
     func testTabSwitcherStaysPutAcrossTabs() {
-        let (app, window) = launchAndOpenWindow()
+        // Exercise the real menu bar status item -> "Open hoard..." flow here
+        // so menu-bar launching stays covered on every fast and full run.
+        let (app, window) = launchAndOpenWindow(viaMenuBar: true)
         defer { app.terminate() }
 
         let runsTab = window.toolbars.radioButtons["Runs"]
@@ -204,100 +315,12 @@ final class HoardE2ETests: XCTestCase {
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10),
                       "The older run stayed in the day's list: \(said(window))")
     }
+}
 
-    // MARK: the owner key, in a scratch root
-
-    /// Hoard's environment for a scratch laptop setup: the owner key's
-    /// directory, the client config, and the setup CLI's and serve's HOME
-    /// and TMPDIR are redirected into the root; the command line tool,
-    /// agent skill and path settings still use the real home. run-ui makes
-    /// the root with a directory for each test that sets one up (this runner is sandboxed and can't), and
-    /// builds the real allmyram that runs setup-state and init. Hoard
-    /// honours these only in a Debug build.
-    private func scratch(_ name: String) throws -> [String: String] {
-        let env = ProcessInfo.processInfo.environment
-        guard let root = env["HOARD_E2E_ROOT"], let cli = env["HOARD_E2E_SETUP_CLI"] else {
-            throw XCTSkip("HOARD_E2E_ROOT and HOARD_E2E_SETUP_CLI must be set (run via `just app-e2e`)")
-        }
-        return ["HOARD_E2E_ROOT": root + "/" + name, "HOARD_E2E_SETUP_CLI": cli]
-    }
-
-    /// Quits Hoard and opens it again on the same scratch laptop. The new
-    /// process has read nothing, so what it shows of the laptop comes from
-    /// a setup-state run after the relaunch: this runner is sandboxed and
-    /// can't run one itself.
-    private func relaunch(_ app: XCUIApplication, environment: [String: String]) -> XCUIApplication {
-        app.terminate()
-        return launchAndOpenWindow(environment: environment).0
-    }
-
-    /// Opens Settings afresh, so it reads the laptop's setup-state again,
-    /// and gives its replace button.
-    private func openSettings(_ app: XCUIApplication) -> XCUIElement {
-        app.typeKey(",", modifierFlags: .command)
-        let replace = app.buttons["Make a New Owner Key…"]
-        XCTAssertTrue(replace.waitForExistence(timeout: 15), "Settings has no replace button: \(app.debugDescription)")
-        return replace
-    }
-
-    private func shows(_ text: String) -> NSPredicate {
-        NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
-    }
-
-    /// The key fingerprints `element` shows, in the order shown.
-    private func fingerprints(in element: XCUIElement) -> [String] {
-        var found: [String] = []
-        for e in element.descendants(matching: .any).matching(shows("SHA256:")).allElementsBoundByIndex {
-            for text in [e.label, e.value as? String ?? ""] {
-                for match in text.matches(of: /SHA256:[A-Za-z0-9+\/]+/) where !found.contains(String(match.0)) {
-                    found.append(String(match.0))
-                }
-            }
-        }
-        return found
-    }
-
-    /// Sets the scratch laptop up from the setup screen, checks what it
-    /// shows on the way, and gives the owner key's fingerprint.
-    private func setUp(_ app: XCUIApplication, _ window: XCUIElement) -> String {
-        XCTAssertTrue(window.staticTexts["Set up this laptop"].waitForExistence(timeout: 15),
-                      "The setup screen did not appear: \(window.debugDescription)")
-        XCTAssertTrue(window.staticTexts.matching(shows("Hoard keeps allmyram's owner key")).firstMatch.exists,
-                      "The setup screen has no paragraph")
-        // Commands are shown as code, not between Markdown's backticks.
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram init --owner-key")).firstMatch.exists,
-                      "The setup screen does not show its command as code: \(said(window))")
-        let setUp = window.buttons["Set Up"]
-        XCTAssertTrue(setUp.waitForExistence(timeout: 5))
-        wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: setUp)], timeout: 15)
-        setUp.click()
-        let done = window.buttons["Done"]
-        XCTAssertTrue(done.waitForExistence(timeout: 120), "Set Up did not finish: \(said(window))")
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("This laptop is set up")).firstMatch.exists)
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Next, add a runner")).firstMatch.exists)
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram invite in a terminal")).firstMatch.exists,
-                      "The next step does not show its commands as code: \(said(window))")
-        XCTAssertFalse(window.descendants(matching: .any).matching(shows("`")).firstMatch.exists,
-                       "The setup screen shows a backtick: \(said(window))")
-        let keys = fingerprints(in: window)
-        XCTAssertEqual(keys.count, 2, "Expected the owner and client keys' fingerprints: \(window.debugDescription)")
-        done.click()
-        return keys.first ?? ""
-    }
-
-    /// Every text `element` shows, whole: debugDescription cuts values short,
-    /// and a failure's reason is in them.
-    private func said(_ element: XCUIElement) -> String {
-        element.descendants(matching: .any).allElementsBoundByIndex
-            .map { [$0.label, $0.value as? String ?? ""].filter { !$0.isEmpty }.joined(separator: " = ") }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n")
-    }
-
-    private func runsTable(_ window: XCUIElement) -> XCUIElement {
-        window.outlines.firstMatch.waitForExistence(timeout: 10) ? window.outlines.firstMatch : window.tables.firstMatch
-    }
-
+/// Owner-key setup, day-key renewal, and key-replacement E2E tests running
+/// the real `allmyram` CLI against a scratch laptop (`just app-e2e`).
+@MainActor
+final class HoardSetupE2ETests: HoardUITestCase {
     func testSetUpShowsTheKeysThenTheRuns() throws {
         let (app, window) = launchAndOpenWindow(environment: try scratch("setup"))
         defer { app.terminate() }

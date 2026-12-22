@@ -435,7 +435,7 @@ func TestWatchAcrossAWeekTurn(t *testing.T) {
 func TestWatchStopsWithItsContext(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, "")
-	base := openFDs(t)
+	base := settledFDs(t)
 	r := runWatch(t, l)
 	appendAll(t, l, run(week50, 1)[0])
 	if got := keys(r.next(t).Lines); got != "k001" {

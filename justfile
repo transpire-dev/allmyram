@@ -472,11 +472,11 @@ app-icon:
 
 # Renders with HoardFixtures' made-up hoard and no network, so nothing here reads the real hoard or ~/.config/allmyram.
 [group('app')]
-[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Use to judge the look after changing a view.")]
-app-previews:
+[positional-arguments]
+[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Pass --only SUBSTR, --light, --dark, or --list to filter.")]
+app-previews *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    rm -rf build/app-previews
     sdk=$(xcrun --sdk macosx --show-sdk-path)
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
@@ -485,21 +485,38 @@ app-previews:
         cat "$log" >&2; exit 1
     fi
     grep -E 'warning:' "$log" || true
-    "$(swift build --package-path app/macos --show-bin-path)/HoardPreviews" build/app-previews
+    bin="$(swift build --package-path app/macos --show-bin-path)/HoardPreviews"
+    case "${1:-}" in
+        --list | --scenario | --help | -h)
+            exec "$bin" "$@" ;;
+        "")
+            rm -rf build/app-previews
+            exec "$bin" build/app-previews ;;
+        *)
+            exec "$bin" build/app-previews "$@" ;;
+    esac
 
 [group('app')]
 [positional-arguments]
-[doc("Run Hoard XCUITest in an allmyram macOS VM. Set ALLMYRAM_UI_RUNNER or the local Git setting allmyram.uiRunner.")]
+[doc("Run all Hoard XCUITests (HoardE2ETests and HoardSetupE2ETests) in an allmyram macOS VM. Set ALLMYRAM_UI_RUNNER or the local Git setting allmyram.uiRunner.")]
 app-e2e *ARGS:
     #!/bin/bash
     exec bash app/macos/UITests/run-ui submit "$@"
 
+[group('app')]
+[positional-arguments]
+[doc("Run only the 4 fast fakeserve UI/layout XCUITests (HoardE2ETests) in an allmyram macOS VM. Picks the runner as app-e2e does.")]
+app-e2e-fast *ARGS:
+    #!/bin/bash
+    exec bash app/macos/UITests/run-ui submit -only-testing:HoardE2ETests/HoardE2ETests "$@"
+
 # The pictures come back as the job's artifacts. They show HoardFixtures' made-up hoard, never the real one.
 [group('app')]
-[doc("Take screenshots of Hoard, light and dark, in an allmyram macOS VM and fetch them to build/app-screenshots/. Use to refresh the docs' pictures (docs/images/hoard/) after changing a view. Picks the runner as app-e2e does.")]
-app-screenshots:
+[positional-arguments]
+[doc("Take screenshots of Hoard in an allmyram macOS VM and fetch them to build/app-screenshots/. Pass optional shot names (menu, setup, setup-done, runs, hoard, settings, run-window) and --light or --dark.")]
+app-screenshots *ARGS:
     #!/bin/bash
-    exec bash app/macos/UITests/run-ui screenshots
+    exec bash app/macos/UITests/run-ui screenshots "$@"
 
 [group('app')]
 [positional-arguments]

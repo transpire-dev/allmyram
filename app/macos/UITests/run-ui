@@ -1,22 +1,35 @@
 #!/bin/bash
-# Run Hoard's UI tests. submit prepares the fixture on the developer Mac and
-# sends it to an allmyram macOS guest; only Xcode runs in the guest. local
-# prepares and runs everything on this machine, which must be a VM (CI).
+# Run Hoard's UI tests. submit prepares the fixture and (when local Xcode is
+# available) pre-builds the test bundle on the developer Mac, then sends it to
+# an allmyram macOS guest for test-without-building (falling back to building
+# in the guest if Xcode major.minor differs or ALLMYRAM_UI_BUILD_IN_VM=1).
+# local prepares and runs everything on this machine, which must be a VM (CI).
 # screenshots is submit for the docs' pictures, which come back as artifacts.
 set -euo pipefail
 
+DEFAULT_SHOTS=(menu setup setup-done runs hoard settings)
+VALID_SHOTS=(menu setup setup-done runs hoard settings run-window)
+
 usage() {
-    echo "Usage: just app-e2e [XCODEBUILD_ARGS...]        (run-ui submit)"
-    echo "       just app-e2e-local [XCODEBUILD_ARGS...]  (run-ui local)"
-    echo "       just app-screenshots                    (run-ui screenshots)"
-    echo "app-e2e runs the tests in an allmyram macOS guest."
-    echo "When they fail, the result bundle is fetched to build/app-e2e/."
+    echo "Usage: just app-e2e [XCODEBUILD_ARGS...]                 (run-ui submit)"
+    echo "       just app-e2e-fast [XCODEBUILD_ARGS...]            (fast fakeserve UI tests only)"
+    echo "       just app-e2e-local [XCODEBUILD_ARGS...]           (run-ui local)"
+    echo "       just app-screenshots [SHOTS...] [--light|--dark]  (run-ui screenshots)"
+    echo "app-e2e runs HoardE2ETests and HoardSetupE2ETests in an allmyram macOS guest."
+    echo "app-e2e-fast runs only the 4 fast fakeserve UI tests (HoardE2ETests)."
+    echo "When tests fail, the result bundle is fetched to build/app-e2e/."
     echo "app-screenshots takes the docs' pictures in a guest, into build/app-screenshots/RUN/."
+    echo "  Default shots: ${DEFAULT_SHOTS[*]} (plus optional: run-window)."
     echo "Select a macOS runner with ALLMYRAM_UI_RUNNER or git config --local allmyram.uiRunner NAME."
-    echo "Remote runs need Go and XcodeGen here. The client builds from this checkout."
+    echo "Remote runs pre-build locally with warm DerivedData when Xcode is installed; set"
+    echo "ALLMYRAM_UI_BUILD_IN_VM=1 to force compiling inside the guest VM."
     echo "Set ALLMYRAM_CLIENT or ALLMYRAM_CONFIG to override the client or config."
     echo "app-e2e-local runs the tests on this machine, from this checkout, and refuses"
     echo "unless it is a VM, such as GitHub's macOS runners. It needs Go and XcodeGen."
+}
+
+xcode_major_minor() {
+    xcodebuild -version 2>/dev/null | awk 'NR==1 { split($2, a, "."); print a[1] "." a[2] }'
 }
 
 prepare() {
@@ -31,6 +44,101 @@ prepare() {
 build_setup_cli() {
     mkdir -p "$(dirname "$1")"
     GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$1" ./cmd/allmyram
+}
+
+# Syncs tracked and unignored app/macos files into a persistent depth-4 local
+# staging directory ($stage_dir/app/macos) preserving unchanged file mtimes so
+# Xcode performs incremental builds, then runs xcodebuild build-for-testing and
+# copies Build/Products into $work_dir/build/e2e-products.
+build_products_locally() {
+    local mode=$1 repo_root=$2 work_dir=$3 helper_src=${4:-}
+    if [[ ${ALLMYRAM_UI_BUILD_IN_VM:-0} == 1 ]]; then
+        return 0
+    fi
+    local local_xcode
+    local_xcode=$(xcode_major_minor)
+    if [[ -z $local_xcode ]]; then
+        return 0
+    fi
+    local stage_dir="$repo_root/build/e2e-stage-$mode"
+    local derived_dir="$repo_root/build/e2e-derived-$mode"
+    local sync_tmp
+    sync_tmp=$(mktemp -d)
+    mkdir -p "$stage_dir/app/macos" "$stage_dir/build/e2e"
+    (
+        cd "$repo_root"
+        git ls-files -z --cached --others --exclude-standard -- app/macos |
+            while IFS= read -r -d '' file; do
+                if [[ -f $file || -L $file ]]; then printf '%s\0' "$file"; fi
+            done |
+            COPYFILE_DISABLE=1 tar -cf - --null -T - | tar -xf - -C "$sync_tmp"
+    )
+    rsync -a --checksum --delete --exclude='Hoard.xcodeproj/' --exclude='.swiftpm/' "$sync_tmp/app/macos/" "$stage_dir/app/macos/"
+    rm -rf "$sync_tmp"
+
+    # Keep screenshots' v0.9.0 bundled helper strictly isolated from submit.
+    if [[ $mode == screenshots && -n $helper_src ]]; then
+        mkdir -p "$stage_dir/build/e2e/Helpers"
+        if ! cmp -s "$helper_src" "$stage_dir/build/e2e/Helpers/allmyram" 2>/dev/null; then
+            cp "$helper_src" "$stage_dir/build/e2e/Helpers/allmyram"
+            chmod +x "$stage_dir/build/e2e/Helpers/allmyram"
+        fi
+    else
+        rm -rf "$stage_dir/build/e2e/Helpers"
+    fi
+
+    # Regenerate Hoard.xcodeproj only when project.yml or the file list changed
+    # so unchanged incremental builds don't re-parse a rewritten pbxproj.
+    local sig_file="$stage_dir/build/e2e/.project-sig"
+    local sig
+    sig=$(
+        (
+            shasum "$stage_dir/app/macos/project.yml"
+            if [[ -f $stage_dir/build/e2e/Helpers/allmyram ]]; then echo "has-helper"; fi
+            (cd "$stage_dir/app/macos" && find Sources UITests -type f | sort)
+        ) | shasum | awk '{print $1}'
+    )
+    if [[ ! -d $stage_dir/app/macos/Hoard.xcodeproj || ! -f $sig_file || $(cat "$sig_file") != "$sig" ]]; then
+        (cd "$stage_dir" && xcodegen generate --spec app/macos/project.yml --project app/macos >/dev/null)
+        printf '%s\n' "$sig" > "$sig_file"
+    fi
+
+    local build_log="$stage_dir/build/xcode-local-build.log"
+    rm -f "$derived_dir/Build/Products/"*.xctestrun
+    if ! xcodebuild build-for-testing -quiet \
+        -project "$stage_dir/app/macos/Hoard.xcodeproj" -scheme Hoard \
+        -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived_dir" > "$build_log" 2>&1; then
+        cat "$build_log" >&2
+        return 1
+    fi
+
+    rm -rf "$work_dir/build/e2e-products"
+    mkdir -p "$work_dir/build/e2e-products/Debug" "$work_dir/build/e2e"
+    cp -R "$derived_dir/Build/Products/Debug/Hoard.app" "$derived_dir/Build/Products/Debug/HoardE2ETests-Runner.app" "$work_dir/build/e2e-products/Debug/"
+    cp "$derived_dir/Build/Products/"*.xctestrun "$work_dir/build/e2e-products/"
+    printf '%s\n' "$local_xcode" > "$work_dir/build/e2e/xcode-version"
+}
+
+can_use_prebuilt() {
+    shopt -s nullglob
+    local runs=(build/e2e-products/*.xctestrun)
+    shopt -u nullglob
+    if [[ ${#runs[@]} -eq 0 || ! -f build/e2e/xcode-version ]]; then
+        echo "run-ui: using VM build (no pre-built test products)" >&2
+        return 1
+    fi
+    if [[ ${#runs[@]} -ne 1 ]]; then
+        echo "run-ui: using VM build (expected 1 .xctestrun, found ${#runs[@]})" >&2
+        return 1
+    fi
+    local want got
+    want=$(cat build/e2e/xcode-version)
+    got=$(xcode_major_minor)
+    if [[ -z $got || $want != "$got" ]]; then
+        echo "run-ui: Xcode version mismatch (local ${want:-unknown}, guest ${got:-unknown}); building in VM" >&2
+        return 1
+    fi
+    return 0
 }
 
 # Prints each failed test of a result bundle with the assertion that failed,
@@ -49,8 +157,8 @@ say_failures() {
     [[ $n -gt 0 ]] || echo "run-ui: the result bundle names no failed test"
 }
 
-# Runs the tests with the xcodebuild action given first, test or
-# test-without-building.
+# Runs the tests with the mode given first: prebuilt (via -xctestrun), test,
+# or test-without-building (via -project/-scheme).
 test_ui() {
     local action=$1
     shift
@@ -70,7 +178,7 @@ EOF
     # tests are done.
     local root sub socket
     root=$(mktemp -d /tmp/hoard-e2e.XXXXXX)
-    for sub in setup replace shots-light shots-dark; do
+    for sub in setup replace shots-light shots-dark shots-seeded; do
         # The config's directory holds the laptop's keys: allmyram wants it 0700.
         mkdir -m 700 "$root/$sub"
         socket="$root/$sub/Hoard/agent.sock"
@@ -83,16 +191,34 @@ EOF
     if [[ -x build/e2e/allmyram-setup ]]; then
         export TEST_RUNNER_HOARD_E2E_SETUP_CLI="$PWD/build/e2e/allmyram-setup"
     fi
-    # Keep the complete log on failure. On success omit only Xcode's known
-    # launch diagnostics for a test with no debugger attached.
-    xcodebuild "$action" -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
-        -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived "$@" > build/xcode.log 2>&1 || {
-        status=$?
+
+    rm -rf build/e2e-derived/Logs/Test
+    mkdir -p build/e2e-derived/Logs/Test
+
+    local status=0
+    if [[ $action == prebuilt ]]; then
+        shopt -s nullglob
+        local runs=(build/e2e-products/*.xctestrun)
+        shopt -u nullglob
+        local patched="build/e2e-products/.patched.xctestrun"
+        python3 app/macos/UITests/patch-xctestrun.py --in "${runs[0]}" --out "$patched"
+        xcodebuild test-without-building -quiet -xctestrun "$patched" \
+            -destination 'platform=macOS,arch=arm64' \
+            -resultBundlePath build/e2e-derived/Logs/Test/Hoard.xcresult \
+            "$@" > build/xcode.log 2>&1 || status=$?
+        rm -f "$patched"
+    else
+        xcodebuild "$action" -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived \
+            "$@" > build/xcode.log 2>&1 || status=$?
+    fi
+
+    if [[ $status != 0 ]]; then
         cat build/xcode.log >&2
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         rm -rf "$root"
         exit "$status"
-    }
+    fi
     rm -rf "$root"
     grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path '<nil>': noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build/xcode.log || [[ $? == 1 ]]
     xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json
@@ -111,6 +237,15 @@ hand_back_failure() {
 
 # Takes the pictures and hands them back under the names the tests gave them.
 take_screenshots() {
+    local shots_csv="" looks_csv="light,dark"
+    while [[ $# -gt 0 ]]; do
+        case $1 in
+            --shots) shots_csv=$2; shift 2 ;;
+            --looks) looks_csv=$2; shift 2 ;;
+            *) echo "run-ui: unexpected guest-screenshots argument: $1" >&2; return 2 ;;
+        esac
+    done
+
     # This guest is thrown away: keep macOS's notifications off the pictures,
     # and put ~/.local/bin on the PATH, as the docs have the reader do.
     local agent
@@ -119,16 +254,38 @@ take_screenshots() {
     done
     killall NotificationCenter 2>/dev/null || true
     echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zprofile
-    # XCTest's runner is sandboxed, so the app is put in Applications here.
-    xcodebuild build-for-testing -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
-        -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > build/xcode-build.log 2>&1 || {
-        cat build/xcode-build.log >&2
-        return 1
-    }
-    cp -R build/e2e-derived/Build/Products/Debug/Hoard.app /Applications/
+
+    local test_args=()
+    case $looks_csv in
+        light) test_args=(-only-testing:HoardE2ETests/HoardScreenshots/testLight) ;;
+        dark) test_args=(-only-testing:HoardE2ETests/HoardScreenshots/testDark) ;;
+        *) test_args=(-only-testing:HoardE2ETests/HoardScreenshots) ;;
+    esac
+
     export TEST_RUNNER_HOARD_SCREENSHOTS=1
-    test_ui test-without-building -only-testing:HoardE2ETests/HoardScreenshots
+    if [[ -n $shots_csv ]]; then
+        export TEST_RUNNER_HOARD_SCREENSHOT_SHOTS="$shots_csv"
+    fi
+
+    if can_use_prebuilt; then
+        # XCTest's runner is sandboxed, so the app is put in Applications here.
+        # Keep build/e2e-products/Debug/Hoard.app in place for .xctestrun.
+        rm -rf /Applications/Hoard.app
+        cp -R build/e2e-products/Debug/Hoard.app /Applications/
+        test_ui prebuilt "${test_args[@]}"
+    else
+        xcodebuild build-for-testing -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > build/xcode-build.log 2>&1 || {
+            cat build/xcode-build.log >&2
+            return 1
+        }
+        rm -rf /Applications/Hoard.app
+        cp -R build/e2e-derived/Build/Products/Debug/Hoard.app /Applications/
+        test_ui test-without-building "${test_args[@]}"
+    fi
+
     local out=build/screenshots test=0 shot file name
+    rm -rf "$out"
     xcrun xcresulttool export attachments --path build/e2e-derived/Logs/Test/*.xcresult --output-path "$out" >/dev/null
     while plutil -extract "$test" raw "$out/manifest.json" >/dev/null 2>&1; do
         shot=0
@@ -143,17 +300,39 @@ take_screenshots() {
     done
 }
 
+has_help_flag() {
+    local arg
+    for arg in "$@"; do
+        [[ $arg == --help || $arg == -h ]] && return 0
+    done
+    return 1
+}
+
+is_valid_shot() {
+    local candidate=$1 v
+    for v in "${VALID_SHOTS[@]}"; do
+        [[ $v == "$candidate" ]] && return 0
+    done
+    return 1
+}
+
 mode=${1:-}
 case $mode in
     guest | guest-screenshots)
         [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
         shift
         trap 'hand_back_failure $?' EXIT
-        if [[ $mode == guest-screenshots ]]; then take_screenshots; else test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"; fi
+        if [[ $mode == guest-screenshots ]]; then
+            take_screenshots "$@"
+        elif can_use_prebuilt; then
+            test_ui prebuilt -skip-testing:HoardE2ETests/HoardScreenshots "$@"
+        else
+            test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"
+        fi
         exit ;;
     local)
         shift
-        if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+        if has_help_flag "$@"; then usage; exit 0; fi
         # XCUITest drives the real screen, keyboard and mouse.
         if [[ $(/usr/sbin/sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ]]; then
             echo "run-ui local: XCUITest takes over the screen; run it only in a VM, such as GitHub's macOS runners. This Mac is not a VM. To test from here, use just app-e2e, which runs the tests in an allmyram macOS guest." >&2
@@ -164,10 +343,48 @@ case $mode in
         test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"
         exit ;;
     submit | screenshots) shift ;;
-    --help) usage; exit 0 ;;
+    --help | -h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
-if [[ ${1:-} == --help ]]; then usage; exit 0; fi
+if has_help_flag "$@"; then usage; exit 0; fi
+
+shots=()
+looks=()
+if [[ $mode == screenshots ]]; then
+    only_light=0
+    only_dark=0
+    for arg in "$@"; do
+        case $arg in
+            --light) only_light=1 ;;
+            --dark) only_dark=1 ;;
+            -*)
+                echo "run-ui screenshots: unknown option $arg" >&2
+                usage >&2
+                exit 2 ;;
+            *)
+                if ! is_valid_shot "$arg"; then
+                    echo "run-ui screenshots: unknown shot '$arg' (valid: ${VALID_SHOTS[*]})" >&2
+                    exit 2
+                fi
+                shots+=("$arg") ;;
+        esac
+    done
+    if [[ $only_light == 1 && $only_dark == 1 ]]; then
+        echo "run-ui screenshots: cannot pass both --light and --dark" >&2
+        exit 2
+    fi
+    if [[ ${#shots[@]} -eq 0 ]]; then
+        shots=("${DEFAULT_SHOTS[@]}")
+    fi
+    if [[ $only_light == 1 ]]; then
+        looks=(light)
+    elif [[ $only_dark == 1 ]]; then
+        looks=(dark)
+    else
+        looks=(light dark)
+    fi
+fi
+
 runner=${ALLMYRAM_UI_RUNNER:-}
 if [[ -z $runner ]]; then
     runner=$(git config --local --get allmyram.uiRunner) || runner=
@@ -176,14 +393,16 @@ if [[ -z $runner ]]; then
     echo "Choose a macOS runner with ALLMYRAM_UI_RUNNER or git config --local allmyram.uiRunner NAME." >&2
     exit 2
 fi
+
+repo_root=$PWD
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 case $mode in
     submit)
-        guest=guest fetched=$PWD/build/app-e2e
+        guest=guest fetched=$repo_root/build/app-e2e
         build_setup_cli "$stage/allmyram-setup" ;;
     screenshots)
-        guest=guest-screenshots fetched=$PWD/build/app-screenshots
+        guest=guest-screenshots fetched=$repo_root/build/app-screenshots
         # The allmyram inside Hoard, tagged in a disposable clone with the
         # version the made-up hoard's runs were sent with: Settings shows it.
         git clone -q --local . "$stage/cli"
@@ -196,7 +415,11 @@ case $mode in
 esac
 if [[ -n ${ALLMYRAM_CLIENT:-} ]]; then
     client=$(command -v "$ALLMYRAM_CLIENT") || { echo "Cannot find $ALLMYRAM_CLIENT" >&2; exit 1; }
-    [[ $client == /* ]] || client=$PWD/$client
+    [[ $client == /* ]] || client=$repo_root/$client
+elif [[ $mode == submit && $(uname -s)-$(uname -m) == Darwin-arm64 ]]; then
+    # Reuse the darwin/arm64 binary built above instead of compiling ./cmd/allmyram twice.
+    client=$stage/allmyram-client
+    cp "$stage/allmyram-setup" "$client"
 else
     client=$stage/allmyram
     CGO_ENABLED=0 go build -trimpath -o "$client" ./cmd/allmyram
@@ -204,7 +427,7 @@ fi
 config=()
 if [[ -n ${ALLMYRAM_CONFIG:-} ]]; then
     path=$ALLMYRAM_CONFIG
-    [[ $path == /* ]] || path=$PWD/$path
+    [[ $path == /* ]] || path=$repo_root/$path
     config=(--config "$path")
 fi
 
@@ -228,15 +451,30 @@ if [[ $mode == screenshots ]]; then
     mv "$stage/helper" build/e2e/Helpers/allmyram
 fi
 prepare
-if [[ $mode == screenshots ]]; then mv "$stage/scenario.json" build/e2e/scenario.json; fi
+if [[ $mode == screenshots ]]; then
+    mv "$stage/scenario.json" build/e2e/scenario.json
+    build_products_locally screenshots "$repo_root" "$stage/work" "$stage/work/build/e2e/Helpers/allmyram"
+else
+    build_products_locally submit "$repo_root" "$stage/work"
+fi
 git add -f -- app/macos build
 touch "$stage/submitted"
+
+guest_args=()
+if [[ $mode == screenshots ]]; then
+    shots_csv=$(IFS=,; echo "${shots[*]}")
+    looks_csv=$(IFS=,; echo "${looks[*]}")
+    guest_args=(--shots "$shots_csv" --looks "$looks_csv")
+else
+    guest_args=("$@")
+fi
+
 "$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos \
-    --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" "$@"
+    --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" ${guest_args[@]+"${guest_args[@]}"}
 if [[ $mode == screenshots ]]; then
     # A failed download is only a warning from allmyram run.
-    for shot in menu setup setup-done runs run-window hoard settings; do
-        for look in light dark; do
+    for shot in "${shots[@]}"; do
+        for look in "${looks[@]}"; do
             found=$(find "$fetched" -name "$shot-$look.png" -newer "$stage/submitted" 2>/dev/null) || true
             [[ -n $found ]] || { echo "run-ui: $shot-$look.png did not come back" >&2; exit 1; }
             echo "$found"

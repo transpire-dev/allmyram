@@ -20,9 +20,12 @@ import (
 	"allmyram.org/internal/version"
 )
 
-// linkCLITimeout limits each command link-cli runs: the login shell and
-// every allmyram it asks for a version.
-var linkCLITimeout = 5 * time.Second
+// loginShellTimeout and commandVersionTimeout limit the subprocesses link-cli
+// runs: the owner's login shell and each allmyram it asks for a version.
+var (
+	loginShellTimeout     = 5 * time.Second
+	commandVersionTimeout = 5 * time.Second
+)
 
 // selfPath and versionOf are variables so tests need not run the test binary.
 var (
@@ -142,7 +145,7 @@ func loginPATH() (path, reason string) {
 	if shell == "" {
 		shell = "/bin/zsh"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), linkCLITimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), loginShellTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, shell, "-l", "-c", "env")
 	cmd.WaitDelay = time.Second
@@ -168,7 +171,7 @@ func loginPATH() (path, reason string) {
 // is what v0.1.2 and older take. It returns "unknown" when both fail, hang
 // past the limit or answer otherwise.
 func commandVersion(path string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), linkCLITimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), commandVersionTimeout)
 	defer cancel()
 	for _, arg := range []string{"--version", "version"} {
 		cmd := exec.CommandContext(ctx, path, arg)

@@ -55,6 +55,12 @@ targets:
     platform: macOS
     sources:
       - path: UITests
+        excludes:
+          - "**/*.py"
+          - "**/*.sh"
+          - "**/*.md"
+          - "run-ui"
+          - "**/__pycache__"
     dependencies:
       - target: HoardApp
     info:

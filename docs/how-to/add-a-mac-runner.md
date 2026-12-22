@@ -430,14 +430,23 @@ neither setting the recipe stops before building or submitting a job.
 
 ```sh
 ALLMYRAM_UI_RUNNER=other-mac just app-e2e
+just app-e2e-fast
 just app-e2e -only-testing:HoardE2ETests/HoardE2ETests/testTabSwitcherStaysPutAcrossTabs
 ```
 
+`just app-e2e` runs both `HoardE2ETests` (4 fast `fakeserve` UI/layout tests)
+and `HoardSetupE2ETests` (2 owner-key setup and key-replacement tests). If you
+only changed views or layout, run `just app-e2e-fast` to run `HoardE2ETests`
+alone.
+
 The recipe builds the client from this checkout. Set `ALLMYRAM_CLIENT`
 to use another native-capable binary or `ALLMYRAM_CONFIG` to select a
-client config. It stages the app's working files, including non-ignored
-untracked files, with the generated project, scenario and arm64
-`fakeserve` binary. The guest needs Xcode and a logged-in desktop.
+client config. When Xcode is installed locally, `run-ui` pre-builds the
+test bundle using warm local DerivedData and ships the built products to
+the guest for `xcodebuild test-without-building`; if the guest's Xcode
+major.minor version differs, or `ALLMYRAM_UI_BUILD_IN_VM=1` is set, the
+guest falls back to building from source. The guest needs Xcode and a
+logged-in desktop.
 
 Only the disposable VM runs XCUITest. If the runner is unavailable the
 command fails. The result count comes from the guest's XCTest result
@@ -445,14 +454,19 @@ bundle. Zero tests or any skipped test fails the run. When a test fails,
 the bundle comes back as the job's artifacts, in `build/app-e2e/`; open it
 in Xcode.
 
-`just app-screenshots` uses the same runner to take pictures of Hoard,
-light and dark, on the guest's screen, and fetches them to
-`build/app-screenshots/`, in a directory for each run. They show a made-up
-hoard, the one `just app-previews` draws. The docs' pictures, in
-`docs/images/hoard/`, are copies of them: after changing a view, look over
-a new set and copy it there. The guest's user must be able to write to
-`/Applications`, where the recipe puts Hoard so that Settings shows the
-usual path.
+`just app-screenshots [SHOTS...] [--light|--dark]` uses the same runner to
+take pictures of Hoard on the guest's screen and fetches them to
+`build/app-screenshots/`, in a directory for each run. With no arguments it
+captures the 6 views shown in `docs/images/hoard/` (`menu`, `setup`,
+`setup-done`, `runs`, `hoard`, `settings`) in both light and dark modes
+(`run-window` can be requested explicitly). If you only changed one view,
+pass its name (for example, `just app-screenshots runs` or
+`just app-screenshots settings --dark`) to recapture only those PNGs. They
+show the same made-up hoard `just app-previews` draws. The docs' pictures,
+in `docs/images/hoard/`, are copies of them: after changing a view, look
+over the new PNGs and copy them there. The guest's user must be able to
+write to `/Applications`, where the recipe puts Hoard so that Settings
+shows the usual path.
 
 CI runs the same tests with `just app-e2e-local` on GitHub's macOS
 runner, which is itself a VM. That recipe builds and tests in the

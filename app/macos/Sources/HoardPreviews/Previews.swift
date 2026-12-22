@@ -5,8 +5,10 @@
 // light and dark, for the owner to judge the look. No network, no serve:
 // the view models are fed fixture events and pages directly.
 //
-// Usage: HoardPreviews OUTPUT-DIRECTORY
+// Usage: HoardPreviews OUTPUT-DIRECTORY [--only SUBSTR ...] [--light | --dark]
+//        HoardPreviews --list
 //        HoardPreviews --scenario FILE
+//        HoardPreviews --help
 //
 // --scenario writes the same made-up hoard as a fakeserve scenario, for the
 // real app to show when its screenshots are taken (just app-screenshots).
@@ -26,45 +28,135 @@ import Synchronization
 @main
 @MainActor
 struct Previews {
+    static let usageText = """
+        usage: HoardPreviews OUTPUT-DIRECTORY [--only SUBSTR ...] [--light | --dark]
+               HoardPreviews --list
+               HoardPreviews --scenario FILE
+               HoardPreviews --help
+        """
+
+    enum Command {
+        case help
+        case list
+        case scenario(String)
+        case render(outDir: String, filters: [String], looks: [Bool])
+    }
+
+    static func parseArgs(_ args: [String]) -> Command {
+        if args.isEmpty {
+            failUsage()
+        }
+        if args.count == 1, args[0] == "--help" || args[0] == "-h" {
+            return .help
+        }
+        if args.count == 1, args[0] == "--list" {
+            return .list
+        }
+        if args.count == 2, args[0] == "--scenario" {
+            return .scenario(args[1])
+        }
+        if args[0].hasPrefix("-") {
+            failUsage("unknown option \(args[0])")
+        }
+        let outDir = args[0]
+        var filters: [String] = []
+        var onlyLight = false
+        var onlyDark = false
+        var i = 1
+        while i < args.count {
+            switch args[i] {
+            case "--only":
+                i += 1
+                guard i < args.count, !args[i].isEmpty else {
+                    failUsage("--only requires a scene name or substring")
+                }
+                filters.append(args[i].lowercased())
+            case "--light":
+                onlyLight = true
+            case "--dark":
+                onlyDark = true
+            case "--help", "-h":
+                return .help
+            default:
+                failUsage("unknown argument \(args[i])")
+            }
+            i += 1
+        }
+        if onlyLight && onlyDark {
+            failUsage("cannot pass both --light and --dark")
+        }
+        let looks: [Bool] = onlyLight ? [false] : (onlyDark ? [true] : [false, true])
+        return .render(outDir: outDir, filters: filters, looks: looks)
+    }
+
+    static func failUsage(_ reason: String? = nil) -> Never {
+        if let reason {
+            FileHandle.standardError.write(Data("HoardPreviews: \(reason)\n".utf8))
+        }
+        FileHandle.standardError.write(Data("\(usageText)\n".utf8))
+        exit(2)
+    }
+
     static func main() {
-        let args = CommandLine.arguments
-        if args.count == 3, args[1] == "--scenario" {
+        let cmd = parseArgs(Array(CommandLine.arguments.dropFirst()))
+        switch cmd {
+        case .help:
+            print(usageText)
+            return
+        case .scenario(let path):
             do {
-                try Fixtures.scenario().write(to: URL(fileURLWithPath: args[2]))
+                try Fixtures.scenario().write(to: URL(fileURLWithPath: path))
             } catch {
                 FileHandle.standardError.write(Data("HoardPreviews: \(error.localizedDescription)\n".utf8))
                 exit(1)
             }
             return
-        }
-        guard args.count == 2, !args[1].hasPrefix("-") else {
-            FileHandle.standardError.write(Data("usage: HoardPreviews OUTPUT-DIRECTORY | --scenario FILE\n".utf8))
-            exit(2)
-        }
-        let out = URL(fileURLWithPath: args[1], isDirectory: true)
-        do {
-            try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-        } catch {
-            FileHandle.standardError.write(Data("HoardPreviews: \(error.localizedDescription)\n".utf8))
-            exit(1)
-        }
-        NSApplication.shared.setActivationPolicy(.prohibited)
+        case .list:
+            for scene in scenes() {
+                print(scene.name)
+            }
+            try? FileManager.default.removeItem(at: ownerKeyStores)
+            return
+        case .render(let outDir, let filters, let looks):
+            let out = URL(fileURLWithPath: outDir, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
+            } catch {
+                FileHandle.standardError.write(Data("HoardPreviews: \(error.localizedDescription)\n".utf8))
+                exit(1)
+            }
+            NSApplication.shared.setActivationPolicy(.prohibited)
 
-        var written: [String] = []
-        for scene in scenes() {
-            for dark in [false, true] {
-                let name = "\(scene.name)-\(dark ? "dark" : "light").png"
-                do {
-                    try render(scene, dark: dark, to: out.appendingPathComponent(name))
-                    written.append(name)
-                } catch {
-                    FileHandle.standardError.write(Data("HoardPreviews: \(name): \(error)\n".utf8))
-                    exit(1)
+            let allScenes = scenes()
+            let selected = filters.isEmpty
+                ? allScenes
+                : allScenes.filter { scene in
+                    let lower = scene.name.lowercased()
+                    return filters.contains { lower.contains($0) }
+                }
+            if selected.isEmpty {
+                try? FileManager.default.removeItem(at: ownerKeyStores)
+                FileHandle.standardError.write(Data("HoardPreviews: no scenes matched \(filters.joined(separator: ", ")) (run with --list to see names)\n".utf8))
+                exit(2)
+            }
+
+            var written: [String] = []
+            for scene in selected {
+                for dark in looks {
+                    let name = "\(scene.name)-\(dark ? "dark" : "light").png"
+                    do {
+                        try render(scene, dark: dark, to: out.appendingPathComponent(name))
+                        written.append(name)
+                    } catch {
+                        try? FileManager.default.removeItem(at: ownerKeyStores)
+                        FileHandle.standardError.write(Data("HoardPreviews: \(name): \(error)\n".utf8))
+                        exit(1)
+                    }
                 }
             }
+            try? FileManager.default.removeItem(at: ownerKeyStores)
+            print("HoardPreviews: wrote \(written.count) files to \(out.path)")
         }
-        try? FileManager.default.removeItem(at: ownerKeyStores)
-        print("HoardPreviews: wrote \(written.count) files to \(out.path)")
     }
 
     struct Scene {
@@ -156,6 +248,7 @@ struct Previews {
         actionsModel.runs.select(longKeyID)
         if let d = actionsModel.runs.detail, let r = actionsModel.runs.selectedRun {
             Task { _ = await d.runJSON(for: r) }
+            settleUntil("runs-detail-actions did not settle") { d.jsonNotice != nil }
         }
         scenes.append(Scene(name: "runs-detail-actions", size: windowSize,
                             view: AnyView(HoardWindow(model: actionsModel, clock: clock))))
@@ -163,13 +256,15 @@ struct Previews {
         // Save Output part-way: one page read, the next one asked for.
         let saving = FixedActions(pages: [Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage),
                                           Fixtures.decode(OutputAnswer.self, Fixtures.outputSecondPage)])
-        saving.gate = Gate()
+        let saveGate = Gate()
+        saving.gate = saveGate
         saving.gateFrom = 1
         let savingModel = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell), actions: saving)
         savingModel.runs.select("k-fail")
         if let d = savingModel.runs.detail, let r = savingModel.runs.selectedRun {
             d.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputFirstPage))
             Task { await d.save.save(to: URL(fileURLWithPath: "/nonexistent/example.log"), for: r) }
+            settleUntil("runs-save-in-progress did not reach gate") { saveGate.waiting == 1 }
         }
         scenes.append(Scene(name: "runs-save-in-progress", size: windowSize,
                             view: AnyView(HoardWindow(model: savingModel, clock: clock))))
@@ -507,10 +602,14 @@ struct Previews {
     }
 
     static func settle(_ m: OwnerKeyModel, until: () -> Bool) {
+        settleUntil("the owner key preview did not settle", until: until)
+    }
+
+    static func settleUntil(_ message: String, until: () -> Bool) {
         let deadline = Date().addingTimeInterval(5)
         while !until() {
-            guard Date() < deadline else { fatalError("the owner key preview did not settle") }
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            guard Date() < deadline else { fatalError(message) }
+            RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005))
         }
     }
 
@@ -624,12 +723,15 @@ struct Previews {
         }
         window.contentViewController = controller
         window.setContentSize(size)
-        // Let SwiftUI, the toolbar and the table lay out and fill in.
-        for _ in 0..<5 {
+        // Let SwiftUI, the toolbar and the table lay out and settle any
+        // immediate .task refreshes without sleeping for a fixed wall delay.
+        for _ in 0..<3 {
             window.contentView?.superview?.layoutSubtreeIfNeeded()
             hosting.layoutSubtreeIfNeeded()
-            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.01))
         }
+        window.contentView?.superview?.layoutSubtreeIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
         let capture = (isWindow ? window.contentView?.superview : nil) ?? hosting
         let captureSize = capture.bounds.size
         // Twice the points, as on a Retina screen.

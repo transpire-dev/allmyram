@@ -58,9 +58,30 @@ struct HoardApp: App {
 /// redrawn as the state changed.
 struct BadgeLabel: View {
     let model: AppModel
+    #if DEBUG
+    @Environment(\.openWindow) private var openWindow
+    @State private var openedForE2E = false
+    #endif
 
     var body: some View {
+        #if DEBUG
         StatusLabel(model.badge)
+            .task {
+                // Debug-only hook so UI tests that do not exercise the menu
+                // bar can open the Hoard window directly without waiting on
+                // status-item layout. Guarded by #if DEBUG and the HOARD_E2E_
+                // prefix checked by bundle.sh in release builds.
+                guard !openedForE2E,
+                      ProcessInfo.processInfo.environment["HOARD_E2E_OPEN_WINDOW"] == "1" else {
+                    return
+                }
+                openedForE2E = true
+                openWindow(id: HoardApp.windowID)
+                NSApplication.shared.activate()
+            }
+        #else
+        StatusLabel(model.badge)
+        #endif
     }
 }
 
