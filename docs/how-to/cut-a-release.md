@@ -23,22 +23,33 @@ holds no secrets. You must be at GitHub three times during a release.
 
 Do this once, before the first release that uses it. The `publish`
 environment needs you as its required reviewer, main as the only branch
-that may use it, and no secrets or variables:
+that may use it, and no secrets or variables. These commands work pasted
+into fish, bash or zsh; the first builds the request from your GitHub
+user ID:
 
 ```sh
-id=$(gh api user --jq .id)
-gh api -X PUT repos/transpire-dev/allmyram/environments/publish --input - <<EOF
-{"reviewers": [{"type": "User", "id": $id}],
- "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
-EOF
-gh api -X POST repos/transpire-dev/allmyram/environments/publish/deployment-branch-policies \
-  -f name=main -f type=branch
+gh api user --jq '{reviewers: [{type: "User", id: .id}], deployment_branch_policy: {protected_branches: false, custom_branch_policies: true}}' |
+  gh api --method PUT repos/transpire-dev/allmyram/environments/publish --input -
+gh api --method POST repos/transpire-dev/allmyram/environments/publish/deployment-branch-policies -f name=main -f type=branch
 ```
+
+As on `release`, repository admins, you included, can bypass the
+required reviewer by default; the environment's settings page on GitHub
+can turn that off.
 
 Until it exists with a required reviewer, `build` stops every release run
 at its start. GitHub makes an environment that a job names and that does
 not exist yet, with no rules, so a missing `publish` environment would
 publish without waiting.
+
+The `release` environment's `v*` tag deployment rule is no longer used,
+since a release runs on main. Removing it is your choice; to do so, find
+its ID and delete it:
+
+```sh
+gh api repos/transpire-dev/allmyram/environments/release/deployment-branch-policies --jq '.branch_policies[] | select(.type == "tag") | "\(.id) \(.name)"'
+gh api --method DELETE repos/transpire-dev/allmyram/environments/release/deployment-branch-policies/ID
+```
 
 ## Pick the version
 
@@ -90,8 +101,9 @@ allmyram, with anything they must do before upgrading first.
       pins exists on GitHub, is not a draft, and has that image file, and the pinned `URL` is
       that file's download link in the release.
 
-    Then it starts the release workflow on main with the version, and
-    prints the command that finds the run. It makes and pushes no tag.
+    Then it starts the release workflow on main with the version and the
+    commit it checked, prints that commit and the command that finds the
+    run. It makes and pushes no tag.
 
 4. Find the run, watch it, and approve `sign` and then `notarize` when they
    ask (see [Approve the jobs](#approve-the-jobs)):
@@ -101,10 +113,13 @@ allmyram, with anything they must do before upgrading first.
     gh run watch RUN_ID --repo transpire-dev/allmyram --exit-status
     ```
 
-    `RUN_ID` is the number in the list's ID column; the run's title,
-    `Release vX.Y.Z`, names its version, so check it before you approve
-    anything. The run checks the
-    version again and that its tag is not on GitHub, then vets and tests
+    `RUN_ID` is the number in the list's ID column. The run's title,
+    `Release vX.Y.Z at <commit>`, names its version and the full commit
+    `just release` printed; check both before you approve anything. Every
+    job first checks the version's form and that the run checked out that
+    commit, so if main moved before GitHub took the dispatch, the run stops
+    before anything is built or signed, and you run `just release` again.
+    The run checks that the tag is not on GitHub, then vets and tests
     the code, builds the linux/amd64 and darwin/arm64 binaries and Hoard,
     checks that each binary's version is exactly the version, signs the
     darwin binary and the app, has Apple notarize the app and staples its
@@ -231,16 +246,20 @@ twice:
 gh run rerun RUN_ID --repo transpire-dev/allmyram --failed
 ```
 
-You approve `notarize` again. Don't use a plain re-run for this; it would
-sign and submit again.
+You approve `notarize` again. It uploads a new `final` artifact, so check
+that one as in [Check the files before you
+publish](#check-the-files-before-you-publish) before you approve `publish`
+again. Don't use a plain re-run for this; it would sign and submit again.
 
 ## Check that a failed notarization stops the run
 
 To see the failure path work, start a run by hand with `bad_notary_key`
-ticked, giving a version whose tag is on neither remote:
+ticked, giving a version whose tag is on neither remote and the full SHA
+of GitHub's main, which `git rev-parse github/main` prints after `git
+fetch github`:
 
 ```sh
-gh workflow run release.yml --repo transpire-dev/allmyram --ref main -f version=vX.Y.Z -f bad_notary_key=true
+gh workflow run release.yml --repo transpire-dev/allmyram --ref main -f version=vX.Y.Z -f commit=FULL_SHA -f bad_notary_key=true
 ```
 
 `sign` then submits with a notary key ID that does not exist, so the run
@@ -301,8 +320,10 @@ pushed tag.
   time, on the same commit, deletes any draft and starts the release over.
   Once the tag is on GitHub, a new run for that version is refused.
 - If the tag is on GitHub but the release can't be finished from that run,
-  the version is used. Fix main and cut the next patch version: after a
-  failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`
+  the version is used. Delete any draft the failed `publish` left, which
+  keeps the tag (`gh release delete v0.2.5 --repo transpire-dev/allmyram
+  --yes`, without `--cleanup-tag`), fix main and cut the next patch
+  version: after a failed `v0.2.5`, release `v0.2.6`. Rename the changelog's `v0.2.5`
   section to `v0.2.6` in the same fix. Copy the `v0.2.5` tag to `origin`
   with `just release-tag v0.2.5` too, so both remotes agree.
 - If `just release-tag` refuses because a tag of that name differs locally
