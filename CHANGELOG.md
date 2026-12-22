@@ -249,9 +249,9 @@ number means anything else.
   when the sink answers. If the sink takes longer than a moment, the
   filter bar shows a spinner and "Waiting for the sink…", with the
   seconds counting up once one has passed (where the window is narrow,
-  the spinner and the seconds alone), and a run-list request that took
-  a second or more says how long beside the count, or in its tooltip
-  where there is no room. Since Hoard shows the ledger's list without
+  the spinner and the seconds alone). The wait starts when Hoard asks
+  the sink, and a sink that took a second or more then says how long
+  beside the count, or in its tooltip where there is no room. Since Hoard shows the ledger's list without
   waiting, `GET /v1/runs` gives the sink 30 seconds, up from 10; `allmyram runs` keeps
   10. `GET /v1/runs?sink=0` on a laptop with no sink says `the laptop
   has no sink`, so a viewer knows there is nothing more to ask.

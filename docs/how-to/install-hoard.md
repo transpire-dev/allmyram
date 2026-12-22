@@ -62,7 +62,9 @@ with a Set Up button in place of the runs. Adding runners is done with the
     from elsewhere, follow when it answers. If they take more than a
     moment, the end of the filter bar shows a spinner and **Waiting for
     the sink…**, counting the seconds once one has passed; in a narrow
-    window it shows the spinner and the seconds alone.
+    window it shows the spinner and the seconds alone. A sink that took a
+    second or more then says how long beside the count, as in **84 runs ·
+    sink took 2.1s**, or in the count's tooltip where there is no room.
 
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you
