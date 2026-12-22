@@ -73,7 +73,7 @@ build_products_locally() {
             done |
             COPYFILE_DISABLE=1 tar -cf - --null -T - | tar -xf - -C "$sync_tmp"
     )
-    rsync -a --checksum --delete "$sync_tmp/app/macos/" "$stage_dir/app/macos/"
+    rsync -a --checksum --delete --exclude='Hoard.xcodeproj/' --exclude='.swiftpm/' "$sync_tmp/app/macos/" "$stage_dir/app/macos/"
     rm -rf "$sync_tmp"
 
     # Keep screenshots' v0.9.0 bundled helper strictly isolated from submit.
@@ -104,6 +104,7 @@ build_products_locally() {
     fi
 
     local build_log="$stage_dir/build/xcode-local-build.log"
+    rm -f "$derived_dir/Build/Products/"*.xctestrun
     if ! xcodebuild build-for-testing -quiet \
         -project "$stage_dir/app/macos/Hoard.xcodeproj" -scheme Hoard \
         -destination 'platform=macOS,arch=arm64' -derivedDataPath "$derived_dir" > "$build_log" 2>&1; then
@@ -112,8 +113,8 @@ build_products_locally() {
     fi
 
     rm -rf "$work_dir/build/e2e-products"
-    mkdir -p "$work_dir/build/e2e-products" "$work_dir/build/e2e"
-    cp -R "$derived_dir/Build/Products/Debug" "$work_dir/build/e2e-products/"
+    mkdir -p "$work_dir/build/e2e-products/Debug" "$work_dir/build/e2e"
+    cp -R "$derived_dir/Build/Products/Debug/Hoard.app" "$derived_dir/Build/Products/Debug/HoardE2ETests-Runner.app" "$work_dir/build/e2e-products/Debug/"
     cp "$derived_dir/Build/Products/"*.xctestrun "$work_dir/build/e2e-products/"
     printf '%s\n' "$local_xcode" > "$work_dir/build/e2e/xcode-version"
 }
@@ -122,7 +123,14 @@ can_use_prebuilt() {
     shopt -s nullglob
     local runs=(build/e2e-products/*.xctestrun)
     shopt -u nullglob
-    [[ ${#runs[@]} -eq 1 && -f build/e2e/xcode-version ]] || return 1
+    if [[ ${#runs[@]} -eq 0 || ! -f build/e2e/xcode-version ]]; then
+        echo "run-ui: using VM build (no pre-built test products)" >&2
+        return 1
+    fi
+    if [[ ${#runs[@]} -ne 1 ]]; then
+        echo "run-ui: using VM build (expected 1 .xctestrun, found ${#runs[@]})" >&2
+        return 1
+    fi
     local want got
     want=$(cat build/e2e/xcode-version)
     got=$(xcode_major_minor)

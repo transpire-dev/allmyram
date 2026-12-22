@@ -16,6 +16,7 @@ import argparse
 import os
 import plistlib
 import sys
+import xml.parsers.expat
 from pathlib import Path
 
 PREFIX = "TEST_RUNNER_"
@@ -70,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with src.open("rb") as f:
             data = plistlib.load(f)
-    except OSError as e:
+    except (OSError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as e:
         print(f"patch-xctestrun.py: cannot read {src}: {e}", file=sys.stderr)
         return 1
 

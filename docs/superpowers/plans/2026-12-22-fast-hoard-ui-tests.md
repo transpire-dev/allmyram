@@ -15,7 +15,7 @@
 - **Release binary isolation:** Every Debug-only UI test hook (`HOARD_E2E_OPEN_WINDOW`, `HOARD_E2E_ROOT`, `HOARD_E2E_SETUP_CLI`) MUST stay strictly inside `#if DEBUG` and carry the `HOARD_E2E_` prefix verified by `app/macos/bundle.sh` and `just app`.
 - **Zero lost test coverage:** Keep all 6 E2E tests (4 in `HoardE2ETests`, 2 in `HoardSetupE2ETests`), keep real menu-bar click coverage in `testTabSwitcherStaysPutAcrossTabs`, and keep `just app-e2e` and CI `just app-e2e-local` running both classes.
 - **No `project.yml` path leakage between `submit` and `screenshots`:** Local pre-build staging MUST live at depth 4 (`build/e2e-stage-submit/app/macos/` and `build/e2e-stage-screenshots/app/macos/`) so `../../build/e2e/Helpers/allmyram` in `project.yml` stays isolated per mode.
-- **Real VM verification:** Verify `just app-e2e-fast`, `just app-e2e`, filtered + full `just app-screenshots`, and `ALLMYRAM_UI_BUILD_IN_VM=1 just app-e2e-fast` against the real macOS Tart runner (`gavins-mac-mini`).
+- **Real VM verification:** Verify `just app-e2e-fast`, `just app-e2e`, filtered + full `just app-screenshots`, and `ALLMYRAM_UI_BUILD_IN_VM=1 just app-e2e-fast` against a real macOS Tart runner.
 - **No new external dependencies** and no private hostnames/paths in tracked files.
 
 ## Review Focus
@@ -205,7 +205,7 @@ git commit -m "app: add shot filtering, seeded reuse, and cropped RGBA settle ch
 - Add `[group('app')] [positional-arguments]` recipe `app-e2e-fast *ARGS`: runs `exec bash app/macos/UITests/run-ui submit -only-testing:HoardE2ETests/HoardE2ETests "$@"`.
 - Update `app-screenshots` with `[positional-arguments]` and `*ARGS`: runs `exec bash app/macos/UITests/run-ui screenshots "$@"`.
 
-- [ ] **Step 3: Syntax check and REAL end-to-end macOS VM verification on `gavins-mac-mini`, then commit**
+- [ ] **Step 3: Syntax check and REAL end-to-end macOS VM verification on a macOS Tart runner, then commit**
 
 Run:
 - `bash -n app/macos/UITests/run-ui`

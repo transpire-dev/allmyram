@@ -17,8 +17,8 @@ and `just --list` (`[app]` group) for general build and check commands.
   (`just app-previews`) and `--scenario` generator for `fakeserve`.
 - `fakeserve/` — standalone Go module standing in for `allmyram serve` in
   HoardKit and XCUITest runs (`just app-test` vets and tests it).
-- `UITests/` — `HoardE2ETests` and `HoardScreenshots`, built via XcodeGen
-  (`project.yml`) and **not** compiled by SwiftPM (`Package.swift`).
+- `UITests/` — `HoardE2ETests`, `HoardSetupE2ETests`, and `HoardScreenshots`,
+  built via XcodeGen (`project.yml`) and **not** compiled by SwiftPM (`Package.swift`).
 
 ## Preview-first visual workflow
 

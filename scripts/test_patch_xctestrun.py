@@ -99,6 +99,17 @@ class PatchXctestrunTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("no test targets found", buf.getvalue())
 
+    def test_fails_cleanly_on_malformed_plist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = Path(td) / "bad.xctestrun"
+            dst = Path(td) / "out.xctestrun"
+            src.write_text("<<<not a plist", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                rc = self.mod.main(["--in", str(src), "--out", str(dst)])
+            self.assertEqual(rc, 1)
+            self.assertIn("cannot read", buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

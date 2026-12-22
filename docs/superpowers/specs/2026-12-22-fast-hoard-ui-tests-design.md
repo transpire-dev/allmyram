@@ -115,7 +115,7 @@ Iterating on Hoard (`app/macos`) is slow in four separate places:
 
 1. **Local previews:** Measure `just app-previews` (all 156 PNGs) and `just app-previews --only runs --light`; visually inspect representative PNGs (`runs-failed-run`, `runs-detail-actions`, `runs-save-in-progress`, `hoard-all-well`, `menu-all-well`, `settings-cli-none`, `settings-skill-none`, `owner-key-sheet-working`) to confirm zero rendering regressions.
 2. **Release binary guard & Swift tests:** Run `just app-test` and `just app` (confirming `bundle.sh`'s `HOARD_E2E_` Release check passes).
-3. **Real macOS VM end-to-end verification (on `gavins-mac-mini`):**
+3. **Real macOS VM end-to-end verification (on a macOS Tart runner):**
    - Run `just app-e2e-fast` (verifying local warm pre-build → VM `test-without-building`, `HOARD_E2E_OPEN_WINDOW=1`, and menu-bar launch).
    - Run full `just app-e2e` (all 6 tests across `HoardE2ETests` + `HoardSetupE2ETests`) and measure total wall time.
    - Run filtered `just app-screenshots runs --light`, `just app-screenshots settings --dark`, and full `just app-screenshots` (verifying PNGs come back cleanly and measuring wall time).

@@ -160,7 +160,7 @@ final class HoardScreenshots: XCTestCase {
             // Settings never captures an unsettled owner-key section.
             let ready = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: install)
             wait(for: [ready], timeout: 15)
-            XCTAssertTrue(fresh.buttons["Make a New Owner Key…"].waitForExistence(timeout: 15),
+            XCTAssertTrue(fresh.descendants(matching: .any).matching(shows("The owner key is in Hoard")).firstMatch.waitForExistence(timeout: 15),
                           "Owner key section did not settle as in-Hoard: \(fresh.debugDescription)")
             keep(try screen(try container(of: install, in: fresh).frame), "settings", dark)
         }
