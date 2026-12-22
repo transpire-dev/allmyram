@@ -12,18 +12,20 @@
 
 ## Global Constraints
 
-- History for a run: earlier runs in the ledger with the same `RepoKey`, the same `Command` (every argument equal; neither run's command truncated or removed) and the same `Target`, that ended with exit code 0, submitted before this run and within the 30 days before it. The newest 10.
+- History for a run: earlier runs in the ledger with the same `RepoKey`, the same `Command` (every argument equal; neither run's command truncated or removed) and the same `Target`, that completed successfully (a normal completion with exit code 0 and a usable duration: a refused submit, whose ending has a zero exit code and never ran, is not one), submitted before this run and within the 30 days before it. Filter first, then take the newest 10.
 - Fewer than 5 such runs: no usual time; the run is never marked.
 - Usual time: the median of their durations.
 - Fence: Q3 + 1.5 × (Q3 − Q1), quartiles by linear interpolation between the sorted durations (position `p × (n − 1)`, zero-based).
 - Overdue threshold: `max(fence, median + 5 minutes)`. `overdue_at` = the run's start + threshold.
 - JSON: `usual_seconds` (number) and `overdue_at` (the API's time form) on a run; both absent when there is no usual time. `overdue_at` is absent on an ended run; `usual_seconds` stays.
-- A run is overdue when its state is running or started (the ledger's own, before the sink is heard), now is after `overdue_at`, and it has not ended. Never for `unknown`, `no_reply`, or a run from elsewhere.
+- A run is overdue only when the sink says it is running (state `running`), now is after `overdue_at`, and it has not ended. Never for `started` (the ledger's own word, before the sink is heard: a detached run can have finished with only its submit and start in the ledger, and "has run 36m" would be untrue), `unknown`, `no_reply`, or a run from elsewhere. `usual_seconds` and `overdue_at` are still given for a `started` run, so the mark appears as soon as the sink confirms it.
 - The numbers 10, 5, 30 days, 1.5 and 5 minutes are named constants in one file.
 - History also matches on the run's `Runner`: only earlier runs on the same runner count.
 - Advisory only: no verdict level, no exit status, no warning colour or word ("overdue" is the code's name for it; the words shown are "has run 36m; it usually takes 2m" and "36m (usually 2m)").
 - Nothing a runner or the sink sends or stores changes. allmyram never stops a run for being overdue.
 - A run's history is found without the sink, so the ledger-alone list (`sink=0`, `--no-sink`) carries the fields too.
+- Runs given on the event stream (`internal/hoard/picture.go`, `/v1/events`) carry the fields as the list's do, by the same lookup: Hoard replaces a row with an event's run, so an event without them would erase them, and a run submitted after Hoard's first list would never get them.
+- Reading history must not change what the list says of itself: a week needed only for history that cannot be read is not reported in `RunList.Ledger.UnreadFiles`, `SkippedLines` or `Error` (Hoard treats a list with unread files as partial and stops pruning). Such a run simply has less history.
 - Timestamps at full precision, UTC. No sleeping tests. Test output pristine.
 - Commit subjects `subsystem: imperative summary`; the repo's `commit-messages` and `writing-docs` skills.
 
@@ -34,6 +36,10 @@
 - Exactly 4 and exactly 5 history runs: none, then some.
 - A run whose own command was truncated in the ledger, or history runs whose commands were: no match, no usual time.
 - A list window of 24h whose history lies in earlier weeks: history is still found, and the ledger is read once for the whole list, not once per run.
+- Five matching successes followed by six newer matching refusals: the usual time is still found.
+- A detached run that finished, with only submit and start in the ledger, read with `--no-sink` after its `overdue_at`: not marked.
+- A week file needed only for history is unreadable: the list's `unread_files` stays empty.
+- A run arriving on the event stream after the first list, and a later event for a run the list enriched: both carry the fields; an ending drops `overdue_at`.
 
 ---
 
@@ -89,7 +95,7 @@
 - Modify: `app/macos/Sources/HoardKit/Notifier.swift` and its state, the store or session where run notices are raised, `docs/how-to/install-hoard.md` (or the Hoard guide that lists its notifications), `CHANGELOG.md`
 - Test: the notifier's tests
 
-- [ ] **Step 1:** Tests: one notice when a shown run passes `overdue_at`; none again for the same run; none for a run already overdue when first seen in a session; none after it ends; the notice names the command, the runner and both figures.
-- [ ] **Step 2:** Implement, driven by the same clock as the row.
+- [ ] **Step 1:** Tests (no view mounted): one notice when a held run passes `overdue_at`; none again for the same run; none for a run already overdue when first seen in a session; none after it ends; the notice names the command, the runner and both figures.
+- [ ] **Step 2:** Implement in the session (HoardKit), with an injectable clock: the session keeps the pending `overdue_at` of the runs it holds and checks them itself, so a notice is sent with no window or menu open. The row's `TimelineView` only draws.
 - [ ] **Step 3:** Guide and CHANGELOG (Unreleased). UI test only if the fast UI-test setup can stage an overdue run cheaply from fakeserve; else say why not.
 - [ ] **Step 4:** `just app-test`, `just docs-build`, the UI tests by the current recipe if touched (bounded; cancel and report past 5 minutes). Commit.
