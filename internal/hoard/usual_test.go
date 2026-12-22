@@ -7,6 +7,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"allmyram.org/internal/ledger"
 )
 
 // minutes is each of ms as a duration of that many minutes.
@@ -69,5 +71,18 @@ func TestQuartileFence(t *testing.T) {
 	got := fenceOf([]time.Duration{10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second, 160 * time.Second, 320 * time.Second})
 	if want := 312500 * time.Millisecond; got != want {
 		t.Errorf("fence = %v; want %v", got, want)
+	}
+}
+
+// TestHistoryKeepsNothingForACommandWithNone: a watch sees many commands
+// that never succeed; filling their runs must leave nothing behind.
+func TestHistoryKeepsNothingForACommandWithNone(t *testing.T) {
+	hs := newHistory(nil)
+	submitted := testNow
+	r := Run{Run: ledger.Run{Key: "k", Runner: "alpha", State: StateRunning, Submitted: &submitted, Started: &submitted,
+		Submit: &ledger.Submit{RepoKey: "repo-a", Command: []string{"once"}}}}
+	hs.fill(&r)
+	if len(hs.sorted) != 0 || r.UsualSeconds != nil {
+		t.Errorf("sorted = %v, usual %v; want nothing", hs.sorted, r.UsualSeconds)
 	}
 }

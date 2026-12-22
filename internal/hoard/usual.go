@@ -167,7 +167,9 @@ func (hs *history) forget(t time.Time) {
 func (hs *history) fill(r *Run) {
 	r.UsualSeconds, r.OverdueAt = nil, nil
 	key, ok := historyKey(r.Run)
-	if !ok {
+	// A command with no history is cached nothing: watch sees many that
+	// never succeed, and only keys with runs are dropped as they change.
+	if !ok || len(hs.runs[key]) == 0 {
 		return
 	}
 	sorted, ok := hs.sorted[key]
