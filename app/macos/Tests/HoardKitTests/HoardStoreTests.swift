@@ -351,6 +351,19 @@ import Testing
         #expect(store.listedSince == "24h")
     }
 
+    @Test func anotherRangesLedgerListSaysNothingOfTheLastRangesSink() throws {
+        // The day's sink did not answer; the week's ledger list is not
+        // the day's, so the day's word on the sink goes with it.
+        store.runsSince = "24h"
+        _ = try applyList(#"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the sink did not answer within 30s"}}"#)
+        #expect(store.runsSink?.shouldWarn == true)
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.runsSink?.shouldWarn == true, "the same range's ledger list keeps it")
+        store.runsSince = "7d"
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.runsSink == nil)
+    }
+
     @Test func aListAskedBeforeANewerOneIsDropped() throws {
         let sinkAsk = store.beginRunList()
         store.runsSince = "24h"

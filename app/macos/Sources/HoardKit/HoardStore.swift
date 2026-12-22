@@ -237,7 +237,8 @@ public final class HoardStore {
     /// The ledger's list alone, asked with `sink` false, is taken as a
     /// list the sink did not answer, so it takes no reading, ending or run
     /// from elsewhere the store holds; it leaves `runsSink` as it was, as
-    /// it asked the sink nothing. Its runs are those of the sink's list of
+    /// it asked the sink nothing, unless it is of another range, which
+    /// the sink's word was not of. Its runs are those of the sink's list of
     /// the same range less the runs from elsewhere, so it narrows the range
     /// as that list would.
     ///
@@ -268,6 +269,8 @@ public final class HoardStore {
                 heldOnlyPrunedRange = false
             }
         }
+        // The sink's word on another range is not this one's.
+        if !ofSink, since != listedSince { runsSink = nil }
         listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat
         // before the ledger gave the key, as put merges them.

@@ -253,9 +253,9 @@ number means anything else.
   the sink. Once the sink's figures come, a wait of a second or more is
   said beside the count, or in its tooltip where there is no room. Since
   Hoard shows the ledger's list without waiting, `GET /v1/runs` gives the
-  sink 30 seconds, up from 10; `allmyram runs` keeps 10. If serve cannot
-  give the sink's figures, a warning says "The sink's figures could not
-  be read", with why, over the ledger's list. `GET /v1/runs?sink=0` on a laptop with no sink says `the laptop
+  sink 30 seconds, up from 10; `allmyram runs` keeps 10. If serve itself
+  fails to give the list with the sink's figures, a warning says "The
+  sink's figures could not be read" and why, and the runs on show stay. `GET /v1/runs?sink=0` on a laptop with no sink says `the laptop
   has no sink`, so a viewer knows there is nothing more to ask.
 - **A native macOS run shows its target, not a blank image and zero
   limits.** The laptop's ledger records a job's `target`, `allmyram

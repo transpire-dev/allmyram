@@ -332,7 +332,7 @@ import Testing
         await week.value
     }
 
-    @Test func anotherRangeForgetsTheLastRangesWaitAndTime() async throws {
+    @Test func anotherRangeForgetsTheLastRangesWait() async throws {
         let sc = scenario()
         var now = Date(timeIntervalSince1970: 0)
         let (session, control) = try await readSession(sc, now: { now })
@@ -360,9 +360,34 @@ import Testing
         let week = Task { await session.refreshRuns() }
         try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
         #expect(session.runsSinkAwaitedSince == nil, "the day's wait is not the week's")
-        #expect(session.runsSinkTook == nil)
         try Data().write(to: weekHold)
         await again.value
+        await week.value
+    }
+
+    @Test func anotherRangeForgetsTheLastRangesTime() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        let slow = sc.holdFile("slow")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: slow)
+        let day = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited") { session.runsSinkAwaitedSince != nil }
+        now = Date(timeIntervalSince1970: 4)
+        try Data().write(to: slow)
+        await day.value
+        #expect(session.runsSinkTook == 4)
+
+        let weekHold = sc.holdFile("week")
+        defer { try? Data().write(to: weekHold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: weekHold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
+        #expect(session.runsSinkTook == nil, "the day's time is not the week's")
+        try Data().write(to: weekHold)
         await week.value
     }
 
