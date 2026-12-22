@@ -78,7 +78,7 @@ if /bin/mkdir "$1/started" 2>/dev/null && [ ! -e "$1/job.pgid" ]; then
   /bin/mkdir -p "$1/artifacts"
   exit 0
 fi
-for ((i = 0; i < 50; i++)); do
+for ((i = 0; i < ${3:-50}; i++)); do
   [ -e "$1/job.pgid" ] && break
   /bin/sleep 0.1
 done
@@ -140,7 +140,7 @@ const maxGuestTrailer = 64 << 10
 
 // guestWaitDelay bounds how long Wait waits for a guest command's pipes
 // once it has exited or been killed: a tart child can hold them open.
-const guestWaitDelay = 5 * time.Second
+var guestWaitDelay = 5 * time.Second
 
 // newGuestDir names a fresh directory for a run on the guest disk.
 func newGuestDir() string {

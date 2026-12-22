@@ -88,6 +88,7 @@ func (c fieldCase) svc() string {
 }
 
 func TestSilentFields(t *testing.T) {
+	t.Parallel()
 	cases := []fieldCase{
 		{name: "published side of ports", lines: "ports: [\"5433:5432\", \"127.0.0.1:9000:9000/udp\"]\n"},
 		{name: "labels", lines: "labels: {a: b}\n"},
@@ -102,6 +103,7 @@ func TestSilentFields(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			res, err := loadCompose(t, c.compose())
 			if err != nil {
 				t.Fatalf("Load: %v", err)
@@ -114,6 +116,7 @@ func TestSilentFields(t *testing.T) {
 }
 
 func TestWarnedFields(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		fieldCase
 		field string
@@ -148,6 +151,7 @@ func TestWarnedFields(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			res, err := loadCompose(t, c.compose())
 			if err != nil {
 				t.Fatalf("Load: %v", err)
@@ -174,6 +178,7 @@ func TestWarnedFields(t *testing.T) {
 		"tmpfs at /tmp, uncleaned": "tmpfs: [\"/tmp/\"]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			res, err := loadCompose(t, fieldCase{lines: lines}.compose())
 			if err != nil {
 				t.Fatal(err)
@@ -194,6 +199,7 @@ func TestWarnedFields(t *testing.T) {
 		"tmpfs under a pad elsewhere":         "volumes: [\"cache:/cache\"]\ntmpfs: [/cache/work]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			c := fieldCase{service: "job", lines: lines, top: "volumes: {cache: {x-allmyram: {pad: }}}\n"}
 			res, err := loadCompose(t, c.compose())
 			if err != nil {
@@ -206,6 +212,7 @@ func TestWarnedFields(t *testing.T) {
 		})
 	}
 	t.Run("tmpfs under a per-run volume under /tmp is still in memory", func(t *testing.T) {
+		t.Parallel()
 		c := fieldCase{service: "job", lines: "volumes: [\"cache:/tmp/cache\"]\ntmpfs: [/tmp/cache/work]\n", top: "volumes: {cache: {}}\n"}
 		res, err := loadCompose(t, c.compose())
 		if err != nil {
@@ -217,6 +224,7 @@ func TestWarnedFields(t *testing.T) {
 	})
 
 	t.Run("tmpfs beside /tmp is on disk", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, fieldCase{lines: "tmpfs: [/tmpx]\n"}.compose())
 		if err != nil {
 			t.Fatal(err)
@@ -227,6 +235,7 @@ func TestWarnedFields(t *testing.T) {
 	})
 
 	t.Run("hostname becomes an alias", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, fieldCase{lines: "hostname: dbhost\n"}.compose())
 		if err != nil {
 			t.Fatal(err)
@@ -249,6 +258,7 @@ func refusal(t *testing.T, err error) []Problem {
 }
 
 func TestRefusedFields(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		fieldCase
 		field string
@@ -304,6 +314,7 @@ func TestRefusedFields(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := loadCompose(t, c.compose())
 			problems := refusal(t, err)
 			if len(problems) != 1 || problems[0].Service != c.svc() || problems[0].Field != c.field ||
@@ -314,6 +325,7 @@ func TestRefusedFields(t *testing.T) {
 	}
 
 	t.Run("two services, both reported", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -335,6 +347,7 @@ func TestRefusedFields(t *testing.T) {
 	})
 
 	t.Run("a bare link beside an aliased one is still warned about", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, `services:
   job:
     image: job:1
@@ -358,6 +371,7 @@ func TestRefusedFields(t *testing.T) {
 	})
 
 	t.Run("a refusal still returns the warnings", func(t *testing.T) {
+		t.Parallel()
 		res, err := loadCompose(t, fieldCase{lines: "hostname: dbhost\nprivileged: true\n"}.compose())
 		refusal(t, err)
 		if len(res.Warnings) != 1 || !strings.HasPrefix(res.Warnings[0], "Ignoring: service db: hostname: ") {
@@ -370,12 +384,14 @@ func TestRefusedFields(t *testing.T) {
 }
 
 func TestDependsOnExtras(t *testing.T) {
+	t.Parallel()
 	cases := []fieldCase{
 		{name: "required false", lines: "depends_on: {cache: {condition: service_started, required: false}}\n"},
 		{name: "restart true", lines: "depends_on: {cache: {condition: service_started, restart: true}}\n"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			res, err := loadCompose(t, c.compose())
 			if err != nil {
 				t.Fatalf("Load: %v", err)
@@ -395,6 +411,7 @@ func TestDependsOnExtras(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
+	t.Parallel()
 	service := func(name string) string {
 		return "services:\n  job:\n    image: job:1\n    depends_on: [" + name + "]\n  " + name + ":\n    image: x:1\n"
 	}
@@ -410,6 +427,7 @@ func TestNames(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := loadCompose(t, c.compose)
 			problems := refusal(t, err)
 			if len(problems) != 1 || problems[0].Service != c.service || problems[0].Field != c.field {
@@ -420,6 +438,7 @@ func TestNames(t *testing.T) {
 }
 
 func TestPortClash(t *testing.T) {
+	t.Parallel()
 	compose := func(aPorts, bPorts string) string {
 		return `services:
   job:
@@ -432,6 +451,7 @@ func TestPortClash(t *testing.T) {
 ` + indent(bPorts, 4)
 	}
 	t.Run("expose and ports clash", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, compose(`expose: ["5432"]`, `ports: ["5433:5432"]`))
 		problems := refusal(t, err)
 		if len(problems) != 1 {
@@ -445,11 +465,13 @@ func TestPortClash(t *testing.T) {
 		}
 	})
 	t.Run("tcp and udp", func(t *testing.T) {
+		t.Parallel()
 		if _, err := loadCompose(t, compose(`expose: ["5432"]`, `ports: ["5432/udp"]`)); err != nil {
 			t.Errorf("Load: %v, want 5432/tcp and 5432/udp allowed together", err)
 		}
 	})
 	t.Run("one service declaring a port twice", func(t *testing.T) {
+		t.Parallel()
 		if _, err := loadCompose(t, compose("expose: [\"5432\"]\nports: [\"5432\"]", "")); err != nil {
 			t.Errorf("Load: %v, want a service's own repeats allowed", err)
 		}
