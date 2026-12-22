@@ -91,8 +91,8 @@ Go unit test packages, and (3) speeding up Hoard UI tests and screenshots.
   not add a Python virtualenv or third-party Python dependencies to the repo.
 - **Git hooks in worktrees:** `git worktree` checkouts share the main repo's
   hooks directory (`git rev-parse --git-common-dir`/hooks). Hook installation must
-  target that common directory and touch only `pre-commit` and `commit-msg`,
-  leaving `post-commit`, `post-rewrite`, and `pre-push` untouched.
+  target that common directory and touch only `pre-commit`, `commit-msg`, and
+  `post-checkout`, leaving `post-commit`, `post-rewrite`, and `pre-push` untouched.
 - **Real commit prefixes:** `allmyram` actively uses `docs:` and `build:` (and
   `ci:`) as subsystem prefixes. Commit-message validation must accept them while
   rejecting Conventional Commits (`feat:`, `fix:`, `chore:`, `refactor:`,
@@ -271,7 +271,7 @@ here; if needed locally, they belong in user-level skills or local-only
 
 ### 5. Lightweight git hooks (`scripts/` + `just install-hooks`)
 
-- **`scripts/check-commit-msg.py`** (plus `scripts/test_check_commit_msg.py`):
+- **`scripts/check_commit_msg.py`** (plus `scripts/test_check_commit_msg.py`):
   - Rejects: empty subject; Conventional Commits (`type(scope):`, `type!:`, or
     bare `feat|fix|chore|refactor|perf|style|revert|wip:`); trailing period on
     subject; non-blank second line when a body is present.
@@ -281,7 +281,7 @@ here; if needed locally, they belong in user-level skills or local-only
   - *Our call:* keep subject length guidance (≤72 chars ideal) in the
     `commit-messages` skill rather than failing the hook, since recent
     `allmyram` commits routinely run 75–86 characters.
-- **`scripts/pre-commit-check.py`** (plus `scripts/test_pre_commit_check.py`):
+- **`scripts/pre_commit_check.py`** (plus `scripts/test_pre_commit_check.py`):
   - Inspects staged added/modified files (`git diff --cached --name-only --diff-filter=ACM`).
   - For staged `.go` and `.swift` files: checks the first two lines contain
     `// SPDX-License-Identifier: Apache-2.0` (pointing to `just license-add`).
@@ -290,25 +290,35 @@ here; if needed locally, they belong in user-level skills or local-only
     partially staged files are checked accurately without mutating the tree),
     pointing to `just check-fix` on failure.
   - Fast (sub-second on typical commits) and never touches unstaged files.
-- **`scripts/install-hooks.py`** (plus `scripts/test_install_hooks.py`), invoked
+- **`scripts/install_hooks.py`** (plus `scripts/test_install_hooks.py`), invoked
   by `just install-hooks`:
   - Resolves `<common-git-dir>/hooks` via `git rev-parse --git-common-dir` so it
     works from both the main checkout and any worktree.
-  - Installs thin wrapper scripts for `pre-commit` and `commit-msg` marked with
-    a recognizable `# allmyram-managed-hook` header that call the repo's scripts
-    from the checkout's own root (`git rev-parse --show-toplevel`), so each
-    worktree runs its own branch's script version.
+  - Installs thin wrapper scripts for `pre-commit`, `commit-msg`, and
+    `post-checkout` marked with a recognizable `# allmyram-managed-hook` header
+    that call the repo's scripts from the checkout's own root
+    (`git rev-parse --show-toplevel`), so each worktree runs its own branch's
+    script version.
+  - The `post-checkout` wrapper runs `scripts/worktree_manage.py init --quiet`
+    when a branch checkout starts from the null ref (`0000...`, flag `1`) —
+    which `git worktree add` invokes automatically (per `githooks(5)`), so new
+    agent worktrees receive `.kata.toml` and `CLAUDE.local.md` symlinks without
+    needing a manual `just worktree-init` step. It exits 0 if the script is
+    absent on an older branch.
   - Never modifies `post-commit`, `post-rewrite`, or `pre-push`.
-  - Refuses to overwrite an existing `pre-commit` or `commit-msg` hook that
-    lacks the `# allmyram-managed-hook` marker unless `--force` is given.
+  - Refuses to overwrite an existing `pre-commit`, `commit-msg`, or
+    `post-checkout` hook that lacks the `# allmyram-managed-hook` marker unless
+    `--force` is given.
 
 ### 6. Ops scripts and recipes (`scripts/` + `justfile`)
 
-All three scripts use Python 3 stdlib only, have `--help`, print compact
-agent-friendly output, and have `unittest` coverage under `scripts/` run by
+All three scripts use Python 3 stdlib only (with underscore module names matching
+`development-ansible/hoard_inventory.py` so `python3 -m unittest discover -s
+scripts` imports them directly), have `--help`, print compact agent-friendly
+output, and have `unittest` coverage under `scripts/` run by
 `just test-scripts`.
 
-- **`scripts/transcript-command-census.py`** (`just transcript-census *ARGS`):
+- **`scripts/transcript_command_census.py`** (`just transcript-census *ARGS`):
   - Adapted from `../transpire/scripts/transcript-command-census.py`, scanning
     Claude Code transcripts for this repo (with `--since`, `--top`,
     `--transcripts-dir`, and `--include-subagents` optional flag).
@@ -318,7 +328,7 @@ agent-friendly output, and have `unittest` coverage under `scripts/` run by
     - manual `git worktree remove` / cleanup -> `just worktree-prune`
     - `git rm docs/superpowers/plans` -> `just drop-merged-plans`
     - chained `go vet` + `go test` + `license-check` -> `just check` / `just check-go`
-- **`scripts/fleet-status.py`** (`just fleet-status *ARGS`):
+- **`scripts/fleet_status.py`** (`just fleet-status *ARGS`):
   - Invokes `development-ansible/hoard_inventory.py --list` (inheriting
     `ALLMYRAM_CONFIG`, `ALLMYRAM_DEVELOPMENT_HOSTS`, `TAILSCALE`) to get the
     configured development runners and their `ansible_host`, `allmyram_os`, and
@@ -333,7 +343,7 @@ agent-friendly output, and have `unittest` coverage under `scripts/` run by
   - Never fails mid-table if one runner is asleep/offline; reports it as
     `unreachable` and exits 0 unless `--strict` is passed (or inventory loading
     itself fails).
-- **`scripts/worktree-manage.py`** (`just worktree-init`,
+- **`scripts/worktree_manage.py`** (`just worktree-init`,
   `just worktree-status`, `just worktree-prune *ARGS`):
   - `init` (for worktrees): symlinks existing local-only files from the main
     checkout (`.kata.toml`, `CLAUDE.local.md` — skipped silently if absent in
