@@ -19,6 +19,12 @@ jobs:
       - uses: extractions/setup-just@v4
       - name: Check SPDX license headers
         run: just license-check
+      - name: Check Go formatting
+        run: just fmt-check
+      - name: Test Ansible inventory
+        run: just test-ansible
+      - name: Test repo scripts
+        run: just test-scripts
       - name: Vet (host)
         run: go vet ./...
       - name: Vet (darwin/arm64)
