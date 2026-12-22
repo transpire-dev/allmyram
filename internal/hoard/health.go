@@ -130,20 +130,26 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 		}
 	}
 	hl := healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet)
-	hl.Notes = h.notes(active, now)
+	hl.Notes = h.notes(hl, active, now)
 	return hl, nil
 }
 
-// notes is Health's notes at now for the sink's active runs: each of this
-// laptop's runs among them that has run past its usual time. Only when one
-// of active is up does it read the ledger: the weeks of the runs a watch
-// shows, the last pictureSpan, and once the weeks before them that their
-// history reaches.
-func (h *Hoard) notes(active []sinkquery.ActiveRun, now time.Time) []Note {
+// notes is hl's notes at now from the sink's active runs: each of this
+// laptop's runs that hl shows in flight on an up runner, and that has run
+// past its usual time. Only when there is such a run does it read the
+// ledger: the weeks of the runs a watch shows, the last pictureSpan, and
+// once the weeks before them that their history reaches.
+func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) []Note {
 	notes := []Note{}
+	shown := map[string]bool{} // runner and run ID
+	for _, r := range hl.Runners {
+		for _, a := range r.ActiveRuns {
+			shown[r.Name+" "+a.RunID] = r.State == RunnerUp
+		}
+	}
 	up := map[string]*sinkquery.ActiveRun{}
 	for i, a := range active {
-		if a.AgeSeconds <= QuietAfter.Seconds() {
+		if shown[a.Runner+" "+a.RunID] && a.AgeSeconds <= QuietAfter.Seconds() {
 			up[a.RunID] = &active[i]
 		}
 	}
@@ -155,7 +161,7 @@ func (h *Hoard) notes(active []sinkquery.ActiveRun, now time.Time) []Note {
 	q.read(q.f.Since)
 	var runs []Run
 	for _, r := range q.selectRuns() {
-		if a := up[r.RunID]; a != nil && r.RunID != "" {
+		if a := up[r.RunID]; a != nil && r.RunID != "" && a.Runner == r.Runner {
 			runs = append(runs, liveRun(r, a))
 		}
 	}

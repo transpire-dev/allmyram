@@ -438,7 +438,7 @@ func (q *runsQuery) knownRunIDs() map[string]bool {
 // q.list.Ledger's: it is no part of the list, and a run simply has less
 // history. The weeks reach a week further back than its history does, as
 // Runs reads a week more for the sink's endings.
-func (q *runsQuery) history(runs []Run) history {
+func (q *runsQuery) history(runs []Run) *history {
 	lines := q.lines
 	var first time.Time
 	for _, r := range runs {

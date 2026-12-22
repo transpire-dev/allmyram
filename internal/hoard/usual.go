@@ -4,6 +4,7 @@
 package hoard
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -76,9 +77,17 @@ func (r Run) Overdue(now time.Time) bool {
 }
 
 // history is the ledger's runs that can be another run's history: those
-// that completed with exit code 0 and have a duration, by what a run must
-// share with them (see historyKey), then by their idempotency key.
-type history map[string]map[string]historyRun
+// that completed with exit code 0 and have a duration.
+type history struct {
+	// runs are by what a run must share with its history (see historyKey),
+	// then by their idempotency key.
+	runs map[string]map[string]historyRun
+	// sorted are the runs of a historyKey, oldest first, made when fill
+	// first needs them and dropped when they change, so a list of many runs
+	// of one command finds each run's history without going through them
+	// all.
+	sorted map[string][]historyRun
+}
 
 // historyRun is a run of a history.
 type historyRun struct {
@@ -87,8 +96,8 @@ type historyRun struct {
 }
 
 // newHistory is the history of runs.
-func newHistory(runs []ledger.Run) history {
-	hs := history{}
+func newHistory(runs []ledger.Run) *history {
+	hs := &history{runs: map[string]map[string]historyRun{}, sorted: map[string][]historyRun{}}
 	for _, r := range runs {
 		hs.note(r)
 	}
@@ -112,28 +121,40 @@ func historyKey(r ledger.Run) (string, bool) {
 // note adds r to hs when it can be another run's history, with the
 // duration DurationSeconds gives it, and takes it out when it no longer
 // can, as when a later ending replaced the one it had.
-func (hs history) note(r ledger.Run) {
+func (hs *history) note(r ledger.Run) {
 	key, ok := historyKey(r)
 	if !ok || r.Key == "" {
 		return
 	}
 	took, ok := durationOf(Run{Run: r}, time.Time{})
 	if !ok || r.State != ledger.StateEnded || r.End == nil || r.End.Reason != reasonCompleted || r.End.ExitCode != 0 {
-		delete(hs[key], r.Key)
+		if _, had := hs.runs[key][r.Key]; had {
+			delete(hs.runs[key], r.Key)
+			delete(hs.sorted, key)
+		}
 		return
 	}
-	if hs[key] == nil {
-		hs[key] = map[string]historyRun{}
+	h := historyRun{submitted: *r.Submitted, took: took}
+	if hs.runs[key][r.Key] == h {
+		return
 	}
-	hs[key][r.Key] = historyRun{submitted: *r.Submitted, took: took}
+	if hs.runs[key] == nil {
+		hs.runs[key] = map[string]historyRun{}
+	}
+	hs.runs[key][r.Key] = h
+	delete(hs.sorted, key)
 }
 
 // forget drops the runs of hs submitted before t.
-func (hs history) forget(t time.Time) {
-	for key, runs := range hs {
+func (hs *history) forget(t time.Time) {
+	for key, runs := range hs.runs {
+		n := len(runs)
 		maps.DeleteFunc(runs, func(_ string, p historyRun) bool { return p.submitted.Before(t) })
+		if len(runs) != n {
+			delete(hs.sorted, key)
+		}
 		if len(runs) == 0 {
-			delete(hs, key)
+			delete(hs.runs, key)
 		}
 	}
 }
@@ -143,22 +164,24 @@ func (hs history) forget(t time.Time) {
 // than HistoryWindow before; and, for a run that started and has not
 // ended, OverdueAt: its start, the one DurationSeconds counts from, plus
 // the threshold usualOf gives. Both are nil when there is no usual time.
-func (hs history) fill(r *Run) {
+func (hs *history) fill(r *Run) {
 	r.UsualSeconds, r.OverdueAt = nil, nil
 	key, ok := historyKey(r.Run)
 	if !ok {
 		return
 	}
-	var past []historyRun
-	for _, p := range hs[key] {
-		if p.submitted.Before(*r.Submitted) && !p.submitted.Before(r.Submitted.Add(-HistoryWindow)) {
-			past = append(past, p)
-		}
+	sorted, ok := hs.sorted[key]
+	if !ok {
+		sorted = slices.SortedFunc(maps.Values(hs.runs[key]), func(a, b historyRun) int {
+			return cmp.Or(a.submitted.Compare(b.submitted), cmp.Compare(a.took, b.took))
+		})
+		hs.sorted[key] = sorted
 	}
-	slices.SortFunc(past, func(a, b historyRun) int { return b.submitted.Compare(a.submitted) })
+	// The runs submitted before r, newest first, back to HistoryWindow.
+	i, _ := slices.BinarySearchFunc(sorted, *r.Submitted, func(p historyRun, t time.Time) int { return p.submitted.Compare(t) })
 	var durations []time.Duration
-	for _, p := range past[:min(len(past), HistoryRuns)] {
-		durations = append(durations, p.took)
+	for j := i - 1; j >= 0 && len(durations) < HistoryRuns && !sorted[j].submitted.Before(r.Submitted.Add(-HistoryWindow)); j-- {
+		durations = append(durations, sorted[j].took)
 	}
 	median, threshold, ok := usualOf(durations)
 	if !ok {

@@ -1030,12 +1030,54 @@ func TestPictureForgetsHistoryPastItsReach(t *testing.T) {
 	p.trim() // starts the count
 	clock = clock.Add(pictureSpan + HistoryWindow - 6*24*time.Hour)
 	p.trim()
-	if len(p.history) != 1 {
+	if len(p.history.runs) != 1 {
 		t.Fatalf("history = %v; want the five runs still", p.history)
 	}
 	clock = clock.Add(7 * 24 * time.Hour)
 	p.trim()
-	if len(p.history) != 0 {
+	if len(p.history.runs) != 0 {
 		t.Errorf("history = %v; want none", p.history)
+	}
+}
+
+func TestPictureSendsAUsualTimeThatArrivesMidRun(t *testing.T) {
+	// Four successes, then two runs of the same command. When the first
+	// completes, the second, still running, has its fifth and so a usual
+	// time: it is sent again, though its state is unchanged.
+	lines := fiveAt2mLines()[:12]
+	lines = append(lines, currentRun(99, testNow.Add(-50*time.Minute))...)
+	lines = append(lines, currentRun(100, testNow.Add(-36*time.Minute))...)
+	p := newTestPicture(lines...)
+	events := followLine(t, p, aSnapshot(hbRun(rid(99)), hbRun(rid(100))), testNow)
+	if got := usualText(runEvent(t, events, "h100")); got != "usual none, overdue at none" {
+		t.Errorf("before: %s; want none", got)
+	}
+	ended := clientEndLine("h99", rid(99), "alpha", testNow.Add(-48*time.Minute), ledger.End{State: "Exited", Reason: "Completed"})
+	events = readLedger(t, p, []ledger.Line{ended}, testNow)
+	r := runEvent(t, events, "h100")
+	if got, want := usualText(r), usualAt2m(testNow.Add(-36*time.Minute)); got != want || r.State != StateRunning {
+		t.Errorf("after: %s (%s); want %s, running", got, r.State, want)
+	}
+	// Nothing more is sent while it stays so.
+	checkEvents(t, readLedger(t, p, nil, testNow))
+}
+
+func TestPictureKeepsTheHistoryOfALongLiveRun(t *testing.T) {
+	// A run submitted ten days ago is still listed, so the trim keeps it
+	// past pictureSpan; its history, 11 to 15 days ago, stays with it.
+	clock := testNow
+	var lines []ledger.Line
+	for n := 1; n <= 5; n++ {
+		lines = append(lines, pastRun(n, testNow.Add(-10*24*time.Hour-time.Duration(n)*24*time.Hour), 2*time.Minute)...)
+	}
+	lines = append(lines, currentRun(100, testNow.Add(-10*24*time.Hour))...)
+	p := newTestPicture(lines...)
+	p.clock = func() time.Time { return clock }
+	followLine(t, p, aSnapshot(hbRun(rid(100))), testNow)
+	clock = testNow.Add(25 * 24 * time.Hour)
+	p.trim()
+	key, _ := historyKey(p.runs[p.byID[rid(100)]])
+	if got := len(p.history.runs[key]); got != 5 {
+		t.Errorf("%d history runs kept; want 5", got)
 	}
 }

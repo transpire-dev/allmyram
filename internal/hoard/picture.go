@@ -40,7 +40,7 @@ type picture struct {
 	// history is the runs that can be the history of a run the picture
 	// sends: those of runs as each refold finds them, and any older that
 	// addHistory gave. The trim forgets those no run it could send reaches.
-	history history
+	history *history
 
 	runners map[string]*heard // by name: the runners the sink has heard since it started
 	unheard RunnerState       // the state of a runner it has not: "" while the sink is young
@@ -80,7 +80,7 @@ type heard struct {
 func newPicture(ex owner.Expiries, sinkName string, lines []ledger.Line, known map[string]bool, ledgerWhole bool) *picture {
 	p := &picture{
 		ex: ex, sinkName: sinkName, ledgerWhole: ledgerWhole, known: map[string]time.Time{},
-		lines: slices.Clone(lines), seen: map[string]bool{}, history: history{},
+		lines: slices.Clone(lines), seen: map[string]bool{}, history: newHistory(nil),
 		runners: map[string]*heard{}, unheard: RunnerQuiet,
 		held: map[string]Run{}, endedElsewhere: map[string]time.Time{}, saved: map[string]bool{},
 		endings: map[string]sinkquery.RunEnd{},
@@ -224,7 +224,42 @@ func (p *picture) ledgerLines(lines []ledger.Line, now time.Time) (events []Even
 			ended[r.RunID] = true
 		}
 	}
-	return append(events, p.runnersListing(ended, now)...), save
+	events = append(events, p.runnersListing(ended, now)...)
+	return append(events, p.usualChanged(now)...), save
+}
+
+// usualChanged is a run event for each run of this laptop's the viewer
+// holds whose usual time or overdue_at the history now gives otherwise,
+// as when another run of the same command has just completed: its state
+// may not have changed, so no other event would carry them.
+func (p *picture) usualChanged(now time.Time) []Event {
+	var events []Event
+	for _, id := range slices.Sorted(maps.Keys(p.held)) {
+		was := p.held[id]
+		i, ok := p.byKey[was.Key]
+		if !ok {
+			i, ok = p.byID[was.RunID]
+		}
+		if !ok || viewerIdentity(p.runs[i]) != id {
+			continue
+		}
+		r := p.ledgerRun(i, now)
+		if !sameUsual(r, was) {
+			events = append(events, p.send(id, r, now))
+		}
+	}
+	return events
+}
+
+// sameUsual says whether a and b have the same usual time and overdue_at.
+func sameUsual(a, b Run) bool {
+	switch {
+	case (a.UsualSeconds == nil) != (b.UsualSeconds == nil) || (a.OverdueAt == nil) != (b.OverdueAt == nil):
+		return false
+	case a.UsualSeconds != nil && *a.UsualSeconds != *b.UsualSeconds:
+		return false
+	}
+	return a.OverdueAt == nil || a.OverdueAt.Equal(b.OverdueAt.Time)
 }
 
 // settleDue is the laptop's time when the runners a young sink has not
@@ -440,7 +475,8 @@ func (p *picture) runEnd(e sinkquery.RunEnd, now time.Time) ([]Event, []ledger.L
 		p.refold()
 		i = p.byID[e.RunID]
 		events := []Event{p.send(viewerIdentity(p.runs[i]), p.ledgerRun(i, now), now)}
-		return append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...), []ledger.Line{line}
+		events = append(events, p.runnersListing(map[string]bool{e.RunID: true}, now)...)
+		return append(events, p.usualChanged(now)...), []ledger.Line{line}
 	}
 	_, known := p.known[e.RunID]
 	if _, ok := p.endedElsewhere[e.RunID]; ok || known {
@@ -600,7 +636,6 @@ func (p *picture) trim() {
 	}
 	p.lastTrim = now
 	cutoff := now.Add(-pictureSpan)
-	p.history.forget(cutoff.Add(-HistoryWindow))
 	// The held heartbeats do not change while the trim runs.
 	listed := p.listedRuns()
 	defer p.trimHeld(listed)
@@ -627,6 +662,16 @@ func (p *picture) trim() {
 	if len(old) > 0 {
 		p.dropRuns(old)
 	}
+	// History no run the picture holds can reach is forgotten: before
+	// HistoryWindow ahead of the earliest of cutoff and the submits of the
+	// runs it keeps, as those last sent live.
+	reach := cutoff
+	for _, r := range p.runs {
+		if r.Submitted != nil && r.Submitted.Before(reach) {
+			reach = *r.Submitted
+		}
+	}
+	p.history.forget(reach.Add(-HistoryWindow))
 	for id, at := range p.known {
 		if _, held := p.byID[id]; !held && at.Before(cutoff) {
 			delete(p.known, id)

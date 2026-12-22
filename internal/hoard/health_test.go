@@ -645,3 +645,26 @@ func TestPictureHealthHasNoNotes(t *testing.T) {
 		t.Errorf("picture health %s; want no notes", got)
 	}
 }
+
+func TestHealthNotesOnlyRunsOnRunnersItShowsUp(t *testing.T) {
+	// The runners query found alpha's heartbeat stale, so Health shows
+	// alpha lost, though the active query, asked after, has a fresh row;
+	// and echo is no runner of client.json. Neither run gets a note.
+	for name, runners := range map[string][]sinkquery.Runner{
+		"lost":     {{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Minute)}, AgeSeconds: 600}},
+		"stranger": {{Runner: "echo", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}},
+	} {
+		runner := runners[0].Runner
+		f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}),
+			answer: sinkAnswers(t, runners, []sinkquery.ActiveRun{activeRow(runner, rid(100), 10, 1)})}
+		h := newTestHoard(t, f, testNow)
+		appendLines(t, h, onRunner(append(fiveAt2mLines(), currentRun(100, testNow.Add(-36*time.Minute))...), runner)...)
+		hl, err := h.Health(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mustJSON(t, hl.Notes); got != "[]" {
+			t.Errorf("%s: notes %s; want []", name, got)
+		}
+	}
+}
