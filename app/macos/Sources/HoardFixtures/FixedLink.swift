@@ -115,3 +115,13 @@ public final class Gate: Sendable {
         waiting.forEach { $0.resume() }
     }
 }
+
+/// Settings kept in memory alone, for tests and previews.
+public final class MemoryDefaults: SettingsDefaults {
+    public private(set) var values: [String: Any] = [:]
+
+    public init() {}
+
+    public func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
+    public func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
+}

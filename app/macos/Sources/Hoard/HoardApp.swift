@@ -182,7 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         })
         model = AppModel(store: HoardStore(), settings: settings, commandLineTool: commandLineTool, agentSkill: agentSkill,
-                         ownerKey: ownerKey, dayKeyRenewal: dayKeyRenewal, runsDefaults: .standard)
+                         ownerKey: ownerKey, dayKeyRenewal: dayKeyRenewal, runsDefaults: UserDefaults.standard)
         super.init()
         // init has rewritten client.json: serve starts again on it.
         ownerKey.onChanged = { [weak self] in self?.restart() }

@@ -12,6 +12,16 @@ public struct FilterChoice: Sendable, Hashable, Identifiable {
     public var id: String { value }
 }
 
+/// Where the app keeps a setting between launches: `UserDefaults` in the
+/// app, `MemoryDefaults` in tests and previews, so they leave nothing in
+/// the home.
+public protocol SettingsDefaults: AnyObject {
+    func string(forKey defaultName: String) -> String?
+    func set(_ value: Any?, forKey defaultName: String)
+}
+
+extension UserDefaults: SettingsDefaults {}
+
 /// How far back the Runs tab lists runs.
 public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
     case day = "24h"
@@ -30,6 +40,16 @@ public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
         case .week: "Last 7 days"
         case .month: "Last 30 days"
         case .all: "All"
+        }
+    }
+
+    /// The range in a sentence: "the last 7 days", "all runs".
+    var phrase: String {
+        switch self {
+        case .day: "the last 24 hours"
+        case .week: "the last 7 days"
+        case .month: "the last 30 days"
+        case .all: "all runs"
         }
     }
 
@@ -78,7 +98,7 @@ public final class RunsModel {
     /// run's details can point at Renew Day Key.
     @ObservationIgnored private let hoardRenewsDayKey: Bool
     /// Where the range is remembered; nil for nowhere.
-    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored private let defaults: (any SettingsDefaults)?
     /// Reads the run list again, over the store's range.
     @ObservationIgnored private let reread: @MainActor () async -> Void
     /// The read a choice of range started, for tests to wait on.
@@ -89,7 +109,7 @@ public final class RunsModel {
 
     /// The range is the one remembered in `defaults`, else the last 24
     /// hours; the store asks for it from the start.
-    public init(store: HoardStore, hoardRenewsDayKey: Bool = true, defaults: UserDefaults? = nil,
+    public init(store: HoardStore, hoardRenewsDayKey: Bool = true, defaults: (any SettingsDefaults)? = nil,
                 reread: @escaping @MainActor () async -> Void = {},
                 actions: @escaping @MainActor () -> (any RunActions)?) {
         self.store = store
@@ -195,6 +215,13 @@ public final class RunsModel {
         outcome = nil
     }
 
+    /// The range of the list the store holds; nil before one was taken. A
+    /// list asked with no range is serve's default, the day's.
+    var listedRange: RunsSince? {
+        guard store.ledger != nil else { return nil }
+        return RunsSince(rawValue: store.listedSince ?? RunsSince.day.query)
+    }
+
     /// Said in place of the list when it is empty.
     public var emptyText: String? {
         if !filtered.isEmpty { return nil }
@@ -203,10 +230,8 @@ public final class RunsModel {
         if store.ledger == nil { return "Run list not read yet" }
         if store.runs.isEmpty {
             // Until a list of the range chosen comes, the last list says
-            // nothing of it. A list asked with no range is serve's
-            // default, the day's.
-            let listed = store.listedSince ?? RunsSince.day.query
-            return listed == since.query ? since.noRuns : "Run list not read yet"
+            // nothing of it.
+            return listedRange == since ? since.noRuns : "Run list not read yet"
         }
         return "No run matches these filters."
     }
@@ -217,7 +242,14 @@ public final class RunsModel {
     /// model's `runsDayKeyLine`, beside Renew Day Key.
     public func warnings(runsError: String?) -> [String] {
         var w: [String] = []
-        if let e = runsError { w.append("The run list could not be read: \(e)") }
+        if let e = runsError {
+            w.append("The run list could not be read: \(e)")
+            // The list on show is still the last one taken, of the range
+            // before; while the new one is on its way, nothing need be said.
+            if let shown = listedRange, shown != since {
+                w.append("The runs shown are of \(shown.phrase), not \(since.phrase).")
+            }
+        }
         if let l = store.ledger {
             if let e = l.error { w.append("This laptop's ledger could not be read: \(e)") }
             if l.skippedLines > 0 {

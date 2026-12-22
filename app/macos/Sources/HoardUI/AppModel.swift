@@ -58,7 +58,7 @@ public final class AppModel {
     /// `runsDefaults`; with none it is not remembered.
     public init(store: HoardStore, settings: SettingsModel, commandLineTool: CommandLineToolModel? = nil,
                 agentSkill: AgentSkillModel? = nil, ownerKey: OwnerKeyModel? = nil,
-                dayKeyRenewal: DayKeyRenewal? = nil, runsDefaults: UserDefaults? = nil,
+                dayKeyRenewal: DayKeyRenewal? = nil, runsDefaults: (any SettingsDefaults)? = nil,
                 actions: (@MainActor () -> (any RunActions)?)? = nil) {
         self.dayKeyRenewal = dayKeyRenewal ?? DayKeyRenewal(renew: nil)
         self.store = store

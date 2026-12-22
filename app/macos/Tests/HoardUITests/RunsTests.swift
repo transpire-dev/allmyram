@@ -185,16 +185,8 @@ import Testing
 
     // MARK: the range
 
-    /// A defaults suite of its own, empty, for one test.
-    func defaults() -> UserDefaults {
-        let name = "org.allmyram.hoard.tests.\(UUID().uuidString)"
-        let d = UserDefaults(suiteName: name)!
-        d.removePersistentDomain(forName: name)
-        return d
-    }
-
     @Test func theRangeIsTheLastDayUnlessChosen() {
-        let m = RunsModel(store: store, defaults: defaults(), actions: { nil })
+        let m = RunsModel(store: store, defaults: MemoryDefaults(), actions: { nil })
         #expect(m.since == .day)
         #expect(store.runsSince == "24h")
         #expect(RunsModel(store: HoardStore(), actions: { nil }).since == .day)
@@ -223,7 +215,7 @@ import Testing
     }
 
     @Test func theRangeIsRememberedAcrossLaunches() {
-        let d = defaults()
+        let d = MemoryDefaults()
         let first = RunsModel(store: HoardStore(), defaults: d, actions: { nil })
         first.since = .month
         #expect(d.string(forKey: RunsModel.sinceKey) == "30d")
@@ -284,6 +276,31 @@ import Testing
         #expect(m.emptyText == "Run list not read yet")
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
         #expect(m.emptyText == "No runs yet.")
+    }
+
+    @Test func aListNotReadForANewRangeSaysWhichRangeIsShown() async {
+        let store = HoardStore()
+        let link = FixedLink.ready
+        let m = RunsModel(store: store, reread: {}, actions: { nil })
+        m.since = .week
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runFailed, Fixtures.runPassed])))
+        #expect(m.warnings(runsError: nil).isEmpty)
+        // The day's list fails: the week's runs stay on show, and the
+        // warnings say so.
+        m.since = .day
+        await m.reading?.value
+        link.runsError = "serve did not answer"
+        #expect(m.warnings(runsError: link.runsError) == [
+            "The run list could not be read: serve did not answer",
+            "The runs shown are of the last 7 days, not the last 24 hours.",
+        ])
+        #expect(m.countText == "2 runs")
+        // While the new list is on its way, nothing is said of it.
+        #expect(m.warnings(runsError: nil).isEmpty)
+        m.since = .all
+        store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([Fixtures.runPassed])))
+        m.since = .month
+        #expect(m.warnings(runsError: "x").last == "The runs shown are of all runs, not the last 30 days.")
     }
 
     @Test func anEmptyListNamesItsRange() {
