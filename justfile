@@ -472,11 +472,11 @@ app-icon:
 
 # Renders with HoardFixtures' made-up hoard and no network, so nothing here reads the real hoard or ~/.config/allmyram.
 [group('app')]
-[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Use to judge the look after changing a view.")]
-app-previews:
+[positional-arguments]
+[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Pass --only SUBSTR, --light, --dark, or --list to filter.")]
+app-previews *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    rm -rf build/app-previews
     sdk=$(xcrun --sdk macosx --show-sdk-path)
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
@@ -485,7 +485,16 @@ app-previews:
         cat "$log" >&2; exit 1
     fi
     grep -E 'warning:' "$log" || true
-    "$(swift build --package-path app/macos --show-bin-path)/HoardPreviews" build/app-previews
+    bin="$(swift build --package-path app/macos --show-bin-path)/HoardPreviews"
+    case "${1:-}" in
+        --list | --scenario | --help | -h)
+            exec "$bin" "$@" ;;
+        "")
+            rm -rf build/app-previews
+            exec "$bin" build/app-previews ;;
+        *)
+            exec "$bin" build/app-previews "$@" ;;
+    esac
 
 [group('app')]
 [positional-arguments]
