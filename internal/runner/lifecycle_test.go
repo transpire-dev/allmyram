@@ -1797,6 +1797,14 @@ func (g *testRig) usePads() string {
 	if err := g.r.openPads(); err != nil {
 		g.t.Fatal(err)
 	}
+	// A run's teardown publishes its pads, and publish flushes the whole
+	// filesystem first. On Linux that waits for every write to the disk,
+	// a concurrent `go test ./...`'s build cache among them, so a busy CI
+	// machine takes seconds, past what these tests allow a teardown. The
+	// rig's tests are about when the runner publishes, not about the
+	// flush; pads_test.go's publish with the real one (no-op off Linux),
+	// and TestPublishFlushesBeforeMovingTheCloneIn checks it is called.
+	g.r.pads.flush = func(string) error { return nil }
 	// Pads keep read-only directories, which t.TempDir's cleanup can't empty.
 	g.t.Cleanup(func() { makeRemovable(root) })
 	return root
