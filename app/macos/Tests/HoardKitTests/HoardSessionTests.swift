@@ -744,9 +744,10 @@ import Testing
     static let snapshotRunningLong = Fixture.snapshot(Fixture.health(
         verdict: "ok", problems: [], runners: [Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])]))
     /// alpha's heartbeat, as watch relays each one; `age` tells one from
-    /// another.
+    /// another, and each has its own time.
     static func heartbeat(running: [String] = ["r-1"], age: Double = 0.4) -> String {
-        Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: running, age: age))
+        let beat = String(format: "2026-12-15T14:07:%02d.000000000Z", Int(age * 10))
+        return Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: running, age: age, heartbeat: beat))
     }
 
     func longScenario() -> Scenario {
@@ -832,7 +833,7 @@ import Testing
         try await control.send(Self.snapshotRunningLong)
         try await waitUntil("the snapshot taken") { session.store.freshness == .live }
         #expect(told().isEmpty, "a snapshot does not say the run still runs")
-        try await control.send(Self.heartbeat())
+        try await control.send(Self.heartbeat(age: 0.5))
         try await waitUntil("the notice") { !told().isEmpty }
         #expect(told().map(\.id) == ["k1"])
         #expect(told().allSatisfy { $0.live })
@@ -883,13 +884,13 @@ import Testing
 
         let control = FakeControl(ready: try #require(session.client).ready)
         if stillRuns {
-            try await control.send(Self.heartbeat())
+            try await control.send(Self.heartbeat(age: 0.6))
             try await waitUntil("the notice") { !told().isEmpty }
             #expect(told().map(\.id) == ["k1"])
         } else {
             try await control.send(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended",
                                                                     reason: "Completed", usual: 120)))
-            try await control.send(Self.heartbeat(running: []))
+            try await control.send(Self.heartbeat(running: [], age: 0.6))
             try await waitUntil("the heartbeat taken") {
                 session.store.runs.first?.state == .ended && session.store.health?.runners.first?.activeRuns.isEmpty == true
             }

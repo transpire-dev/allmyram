@@ -76,9 +76,9 @@ public final class HoardStore {
     /// events do not refresh it: serve sends the snapshot it held when a
     /// stream opens, watch sends run events from the ledger with the last
     /// reading it had, and a list may be read from the sink before an
-    /// ending reaches it. A runner event is a heartbeat as it arrives:
-    /// watch sends one for each (picture.heartbeat), and serve holds none
-    /// to send again.
+    /// ending reaches it. A runner event with a heartbeat other than the
+    /// one held is a heartbeat as it arrives: watch sends one for each
+    /// (picture.heartbeat), and serve holds none to send again.
     @ObservationIgnored private var heardRunningAt: [String: Date] = [:]
     /// The store's clock, for `heardRunningAt`.
     @ObservationIgnored public let now: @MainActor () -> Date
@@ -129,7 +129,11 @@ public final class HoardStore {
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
             guard var h = health else { return [] }
-            if freshness == .live, r.state == .up {
+            let held = h.runners.first { $0.name == r.name }
+            // watch also sends a runner event, with the heartbeat it last
+            // had, when a run ends or a runner settles: only one with a
+            // heartbeat other than the one held is new word.
+            if freshness == .live, r.state == .up, let beat = r.lastHeartbeat, held?.lastHeartbeat != beat {
                 let at = now()
                 for a in r.activeRuns { heardRunningAt[a.runId] = at }
             }

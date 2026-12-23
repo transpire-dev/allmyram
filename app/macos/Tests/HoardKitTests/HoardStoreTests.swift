@@ -784,10 +784,12 @@ import Testing
 
     static let sinkLost = Fixture.event("disconnected", #""error":"no route to host","sink":{"asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#)
 
-    /// alpha's heartbeat, listing these runs, reaches the store at hhmmss.
+    /// alpha's heartbeat, listing these runs, sent at hhmmss by alpha's
+    /// clock, reaches the store at hhmmss.
     func hear(at hhmmss: String, running: [String] = ["r-1"]) throws {
         clock.advance(to: Self.at(hhmmss))
-        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: running)))
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: running,
+                                                     heartbeat: "2026-12-15T\(hhmmss).000000000Z")))
     }
 
     /// Holds the long run, live and heard running, first seen at 13:05.
@@ -859,8 +861,27 @@ import Testing
         try apply(Fixture.runEvent(Self.long))
         _ = try applyList(Fixture.list(Self.long))
         #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty)
-        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "quiet", activeRunIds: ["r-1"])))
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "quiet", activeRunIds: ["r-1"],
+                                                     heartbeat: "2026-12-15T13:07:11.000000000Z")))
         #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty, "a quiet runner says nothing runs")
+        try hear(at: "13:07:12")
+        #expect(store.overdueNotices(at: Self.at("13:07:12")).map(Self.runID) == ["k1"])
+    }
+
+    /// watch sends a runner event when a run ends, with the heartbeat it
+    /// already had: the other runs it lists are not heard again.
+    @Test func aRunnerEventWithTheHeartbeatHeldSaysNothingNew() throws {
+        try holdLongRun()
+        clock.advance(to: Self.at("13:07:11"))
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"],
+                                                     heartbeat: "2026-12-15T13:05:00.000000000Z")))
+        #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty)
+        // After a reconnect, the snapshot's heartbeat repeated is not new.
+        try lose("sink")
+        try apply(Fixture.connected)
+        try apply(Self.snapshot(running: ["r-1"]))
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])))
+        #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty)
         try hear(at: "13:07:12")
         #expect(store.overdueNotices(at: Self.at("13:07:12")).map(Self.runID) == ["k1"])
     }

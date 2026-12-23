@@ -42,12 +42,13 @@ enum Fixture {
              "error":"the day key is in use by another allmyram process, which may be waiting for you to approve a signature"}}
     """
 
-    static func runner(_ name: String, state: String?, activeRunIds: [String] = [], age: Double = 0.4) -> String {
+    static func runner(_ name: String, state: String?, activeRunIds: [String] = [], age: Double = 0.4,
+                       heartbeat: String = "2026-12-15T14:06:59.850000000Z") -> String {
         let st = state.map { "\"\($0)\"" } ?? "null"
         let active = activeRunIds.map { #"{"run_id":"\#($0)","memory_bytes":1048576,"cpu_seconds":12.5}"# }
             .joined(separator: ",")
         return #"""
-        {"name":"\#(name)","state":\#(st),"last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":\#(age),
+        {"name":"\#(name)","state":\#(st),"last_heartbeat":"\#(heartbeat)","age_seconds":\#(age),
          "hoardable_bytes":8589934592,"active_runs":[\#(active)],
          "host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}
         """#
