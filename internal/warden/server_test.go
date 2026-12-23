@@ -176,13 +176,28 @@ func withSlices(ds *dirSlices) func(*server) {
 func startServer(t *testing.T) (Client, ServerConfig, *logBuffer) {
 	t.Helper()
 	cfg, logs := testConfig(t)
-	runServer(t, cfg, func(ctx context.Context) error { return serveCRI(ctx, cfg, newDirSlices(cfg)) })
+	runServer(t, &cfg, func(ctx context.Context) error { return serveCRI(ctx, cfg, newDirSlices(cfg)) })
 	return Client{Socket: cfg.Socket}, cfg, logs
 }
 
-// runServer runs serve until the test ends and waits for its socket.
-func runServer(t *testing.T, cfg ServerConfig, serve func(context.Context) error) {
+// runServer runs serve until the test ends and returns once its socket
+// accepts connections. The socket's file appears when it is bound, before
+// it listens, so a client that dials as soon as it sees the file can be
+// refused; Ready, which serve calls once it listens, is what is waited
+// for. runServer sets cfg.Ready before it calls serve, keeping and calling
+// first any Ready cfg already has, so serve must take its config from *cfg
+// when it is called.
+func runServer(t *testing.T, cfg *ServerConfig, serve func(context.Context) error) {
 	t.Helper()
+	listening := make(chan struct{})
+	var once sync.Once
+	ready := cfg.Ready
+	cfg.Ready = func() {
+		if ready != nil {
+			ready()
+		}
+		once.Do(func() { close(listening) })
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- serve(ctx) }()
@@ -192,15 +207,13 @@ func runServer(t *testing.T, cfg ServerConfig, serve func(context.Context) error
 			t.Errorf("Serve: %v", err)
 		}
 	})
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(cfg.Socket); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("warden socket never appeared")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-listening:
+	case err := <-done:
+		done <- err // for the cleanup, which reports it
+		t.Fatal("Serve returned before it listened")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the warden never listened")
 	}
 }
 
@@ -222,7 +235,7 @@ func TestReadyCalledOnceListening(t *testing.T) {
 		}
 		ready <- err
 	}
-	runServer(t, cfg, func(ctx context.Context) error { return serveCRI(ctx, cfg, newDirSlices(cfg)) })
+	runServer(t, &cfg, func(ctx context.Context) error { return serveCRI(ctx, cfg, newDirSlices(cfg)) })
 	select {
 	case err := <-ready:
 		if err != nil {
@@ -752,7 +765,7 @@ func startFakeServer(t *testing.T, cfg ServerConfig, fake *fakeCRI, tweak func(*
 	if tweak != nil {
 		tweak(s)
 	}
-	runServer(t, cfg, s.serve)
+	runServer(t, &s.cfg, s.serve)
 	return Client{Socket: cfg.Socket}
 }
 

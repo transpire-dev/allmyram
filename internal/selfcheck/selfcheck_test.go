@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/fdtest"
 	"allmyram.org/internal/warden"
 )
 
@@ -918,19 +919,42 @@ func TestProbeExitingNonZeroKeepsItsLog(t *testing.T) {
 	}
 }
 
-// The canary exists for the probe's lifetime only: once Run returns, its port
-// is closed.
+// The canary exists for the probe's lifetime only: once Run returns, its
+// listener is closed. The test asks the process's own sockets rather than
+// dialling the port: on macOS a connection to a wildcard listener's port
+// just after its Close can still complete its handshake, about once in a
+// thousand, and a dial would take that for the canary being open. It is not
+// parallel, so no other test's listener can have taken the freed port.
 func TestCanaryIsClosedAfterRun(t *testing.T) {
-	t.Parallel()
-	b := &fakeBackend{logPath: criLog(t, goodOutput)}
+	b := &canaryWatcher{t: t, fakeBackend: fakeBackend{logPath: criLog(t, goodOutput)}}
 	if _, err := run(context.Background(), time.Millisecond, b, &fakeTracker{}, t.TempDir(), "192.168.1.1", nil); err != nil {
 		t.Fatal(err)
 	}
-	port := canaryPortArg(b.created.Job.Command)
-	if c, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), time.Second); err == nil {
-		c.Close()
-		t.Errorf("canary port %s still accepts connections", port)
+	if !b.listeningAtCreate {
+		t.Fatalf("no listener on the canary port %d while the probe ran", b.port)
 	}
+	if fdtest.Listening(t, b.port) {
+		t.Errorf("canary port %d still has a listener after Run", b.port)
+	}
+}
+
+// canaryWatcher is a backend that notes, at Create, whether the canary
+// port given to the probe has a listener.
+type canaryWatcher struct {
+	fakeBackend
+	t                 *testing.T
+	port              int
+	listeningAtCreate bool
+}
+
+func (c *canaryWatcher) Create(ctx context.Context, req warden.CreateRequest) (warden.CreateResponse, error) {
+	port, err := strconv.Atoi(canaryPortArg(req.Job.Command))
+	if err != nil {
+		return warden.CreateResponse{}, err
+	}
+	c.port = port
+	c.listeningAtCreate = fdtest.Listening(c.t, port)
+	return c.fakeBackend.Create(ctx, req)
 }
 
 func TestHostAddrsKeepsEveryUnicastAddress(t *testing.T) {

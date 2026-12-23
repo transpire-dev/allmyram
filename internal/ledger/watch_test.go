@@ -10,75 +10,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
-	"golang.org/x/sys/unix"
+
+	"allmyram.org/internal/fdtest"
 )
-
-// openFDs counts the process's open descriptors. Reading /dev/fd takes a
-// descriptor of its own (two on macOS), so only the numbers still open after
-// the listing is closed are counted.
-func openFDs(t *testing.T) int {
-	t.Helper()
-	d, err := os.Open("/dev/fd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	names, err := d.Readdirnames(-1)
-	d.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	n := 0
-	for _, name := range names {
-		fd, err := strconv.Atoi(name)
-		if err != nil {
-			continue
-		}
-		if _, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0); err == nil {
-			n++
-		}
-	}
-	return n
-}
-
-// fdsReach waits up to two seconds for count to give want, since fsnotify's
-// own goroutine opens and closes descriptors after the event that causes it
-// has been handed over, and returns the last count.
-func fdsReach(t *testing.T, count func(*testing.T) int, want int) int {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		got := count(t)
-		if got == want || time.Now().After(deadline) {
-			return got
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-}
-
-// settledFDs is the count of open descriptors once it has held for 100ms,
-// up to two seconds: an earlier test's watcher, or the probe of a test,
-// may still be closing its own, as fsnotify's goroutine does after it is
-// handed over, and the count then falls under a baseline taken too soon.
-func settledFDs(t *testing.T) int {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	n := openFDs(t)
-	for time.Now().Before(deadline) {
-		time.Sleep(100 * time.Millisecond)
-		m := openFDs(t)
-		if m == n {
-			return n
-		}
-		n = m
-	}
-	return n
-}
 
 // running is a Watcher whose Run is going in a goroutine, handing what it
 // reads to got.
@@ -289,7 +228,7 @@ func TestWatchAddsOneWatchAndLeaksNothing(t *testing.T) {
 	if n := len(r.fs.WatchList()); n != 1 {
 		t.Fatalf("%d watches after start, want 1", n)
 	}
-	base := openFDs(t)
+	base := fdtest.Baseline(t, 1)
 	// 50 failed reads, each of a file four lines longer.
 	for i := range 50 {
 		if err := os.Chmod(path, 0o200); err != nil {
@@ -309,7 +248,7 @@ func TestWatchAddsOneWatchAndLeaksNothing(t *testing.T) {
 	if n := r.next(t); len(n.Lines) != 201 {
 		t.Errorf("read %d lines once readable, want all 201", len(n.Lines))
 	}
-	if got := openFDs(t); got != base {
+	if got := fdtest.Open(t); got != base {
 		t.Errorf("%d descriptors open, %d after start", got, base)
 	}
 	if n := len(r.fs.WatchList()); n != 1 {
@@ -343,12 +282,12 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 		if err := os.WriteFile(l.dir, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		base := settledFDs(t)
+		base := fdtest.Baseline(t, 0)
 		if w, err := l.StartWatch(); err == nil {
 			w.fs.Close()
 			t.Fatal("StartWatch on a regular file succeeded")
 		}
-		if got := fdsReach(t, openFDs, base); got != base {
+		if got := fdtest.Reach(t, base); got != base {
 			t.Errorf("%d descriptors open after the failure, %d before", got, base)
 		}
 	})
@@ -370,12 +309,12 @@ func TestWatchCannotBeAddedIsAnError(t *testing.T) {
 				t.Skip("this kernel adds a watch on a directory the user cannot read")
 			}
 		}
-		base := settledFDs(t)
+		base := fdtest.Baseline(t, 0)
 		if w, err := l.StartWatch(); err == nil {
 			w.fs.Close()
 			t.Fatal("StartWatch on a directory it cannot read succeeded")
 		}
-		if got := fdsReach(t, openFDs, base); got != base {
+		if got := fdtest.Reach(t, base); got != base {
 			t.Errorf("%d descriptors open after the failure, %d before", got, base)
 		}
 	})
@@ -406,7 +345,7 @@ func TestWatchAcrossAWeekTurn(t *testing.T) {
 		}
 		return len(entries)
 	}
-	baseFDs, baseFiles := openFDs(t), files()
+	baseFDs, baseFiles := fdtest.Baseline(t, 1), files()
 
 	now = lastOfWeek.Add(100 * time.Millisecond) // Monday of 2026-W52
 	appendAll(t, l, Line{Kind: KindSubmit, Key: "after"})
@@ -427,7 +366,7 @@ func TestWatchAcrossAWeekTurn(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		want += files() - baseFiles
 	}
-	if got := fdsReach(t, openFDs, want); got != want {
+	if got := fdtest.Reach(t, want); got != want {
 		t.Errorf("%d descriptors after the turn, want %d (%d before)", got, want, baseFDs)
 	}
 }
@@ -435,7 +374,7 @@ func TestWatchAcrossAWeekTurn(t *testing.T) {
 func TestWatchStopsWithItsContext(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, "")
-	base := settledFDs(t)
+	base := fdtest.Baseline(t, 0)
 	r := runWatch(t, l)
 	appendAll(t, l, run(week50, 1)[0])
 	if got := keys(r.next(t).Lines); got != "k001" {
@@ -447,7 +386,7 @@ func TestWatchStopsWithItsContext(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run still going 2s after its context ended")
 	}
-	if got := fdsReach(t, openFDs, base); got != base {
+	if got := fdtest.Reach(t, base); got != base {
 		t.Errorf("%d descriptors after Run returned, %d before StartWatch", got, base)
 	}
 }
@@ -484,6 +423,9 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Closed even if the baseline below fails before Run starts, so the
+	// next tests do not wait on this watcher's reader.
+	t.Cleanup(func() { w.Close() })
 	// Events and Errors are fsnotify's exported channels; Run reads whatever
 	// they hold. No file event reaches Run, so only errors can bring about a
 	// read, and the line appended mid-storm, a second after the first read,
@@ -491,7 +433,7 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 	errs := make(chan error)
 	w.fs.Errors = errs
 	w.fs.Events = make(chan fsnotify.Event)
-	base := openFDs(t)
+	base := fdtest.Baseline(t, 1)
 	r := runWatcher(t, w)
 
 	stop := make(chan struct{})
@@ -544,7 +486,7 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 	if a := r.adds.Load(); a != 1 {
 		t.Errorf("Add called %d times, want once", a)
 	}
-	if got := fdsReach(t, openFDs, base); got != base {
+	if got := fdtest.Reach(t, base); got != base {
 		t.Errorf("%d descriptors after the storm, %d before", got, base)
 	}
 }
@@ -552,7 +494,7 @@ func TestWatchErrorStormWakesAtMostOncePerSettle(t *testing.T) {
 func TestWatchCloseWithoutRunLeavesNothingOpen(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, "")
-	base := openFDs(t)
+	base := fdtest.Baseline(t, 0)
 	w, err := l.StartWatch()
 	if err != nil {
 		t.Fatal(err)
@@ -563,7 +505,7 @@ func TestWatchCloseWithoutRunLeavesNothingOpen(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Errorf("second Close: %v", err)
 	}
-	if got := fdsReach(t, openFDs, base); got != base {
+	if got := fdtest.Reach(t, base); got != base {
 		t.Errorf("%d descriptors after Close, %d before StartWatch", got, base)
 	}
 }
@@ -571,13 +513,13 @@ func TestWatchCloseWithoutRunLeavesNothingOpen(t *testing.T) {
 func TestWatchCloseAfterRunIsHarmless(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, "")
-	base := openFDs(t)
+	base := fdtest.Baseline(t, 0)
 	r := runWatch(t, l)
 	r.stop(t)
 	if err := r.Close(); err != nil {
 		t.Errorf("Close after Run returned: %v", err)
 	}
-	if got := fdsReach(t, openFDs, base); got != base {
+	if got := fdtest.Reach(t, base); got != base {
 		t.Errorf("%d descriptors after Close, %d before StartWatch", got, base)
 	}
 }

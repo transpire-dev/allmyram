@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"allmyram.org/internal/fdtest"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/owner"
@@ -257,31 +258,6 @@ func sinkLines(t *testing.T, h *Hoard) []ledger.Line {
 		}
 	}
 	return got
-}
-
-// openDescriptors is the number of the process's open file descriptors.
-func openDescriptors(t *testing.T) int {
-	t.Helper()
-	entries, err := os.ReadDir("/dev/fd")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return len(entries)
-}
-
-// settledDescriptors waits up to 2 s for the count of open descriptors to
-// fall to want, and returns it. fsnotify's kqueue backend closes its queue
-// and its pipe on its own goroutine just after Close returns.
-func settledDescriptors(t *testing.T, want int) int {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		n := openDescriptors(t)
-		if n == want || time.Now().After(deadline) {
-			return n
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
 }
 
 // settledGoroutines waits up to 2 s for the goroutine count to fall to at
@@ -807,13 +783,13 @@ func TestWatchStopsWithItsContext(t *testing.T) {
 	f := &fakeLaptop{sink: "collector", expiries: pictureEx(), follow: followWith(aSnapshot())}
 	h := watchHoard(t, f)
 	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
-	before := openDescriptors(t)
+	before := fdtest.Baseline(t, 0)
 	w := startWatch(t, h)
 	w.next(t)
 	if err := w.stop(t); err != nil {
 		t.Errorf("Watch = %v; want nil", err)
 	}
-	if after := settledDescriptors(t, before); after != before {
+	if after := fdtest.Reach(t, before); after != before {
 		t.Errorf("%d descriptors open after Watch; want %d, as before", after, before)
 	}
 }
@@ -827,7 +803,6 @@ func warmUp(t *testing.T) {
 	w := startWatch(t, watchHoard(t, f))
 	w.next(t)
 	w.stop(t)
-	time.Sleep(10 * time.Millisecond)
 }
 
 // TestWatchLeavesNothingBehind ends Watch's context at each moment it can
@@ -876,7 +851,10 @@ func TestWatchLeavesNothingBehind(t *testing.T) {
 			var once sync.Once
 			tc.setUp(h, f, func() { once.Do(func() { close(reached) }) })
 
-			goroutines, descriptors := runtime.NumGoroutine(), openDescriptors(t)
+			// After the baseline, which waits for warmUp's watcher to finish
+			// closing, so its reading goroutine is not counted either.
+			descriptors := fdtest.Baseline(t, 0)
+			goroutines := runtime.NumGoroutine()
 			ctx, cancel := context.WithCancel(context.Background())
 			done := make(chan error, 1)
 			go func() { done <- h.Watch(ctx, func(Event) error { return nil }, &lockedBuffer{}) }()
@@ -897,7 +875,7 @@ func TestWatchLeavesNothingBehind(t *testing.T) {
 			if n := settledGoroutines(goroutines); n > goroutines {
 				t.Errorf("%d goroutines after Watch; want %d, as before", n, goroutines)
 			}
-			if n := settledDescriptors(t, descriptors); n != descriptors {
+			if n := fdtest.Reach(t, descriptors); n != descriptors {
 				t.Errorf("%d descriptors open after Watch; want %d, as before", n, descriptors)
 			}
 		})
