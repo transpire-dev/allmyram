@@ -139,6 +139,34 @@ public enum RunPresentation {
         duration(run, clock).map(Format.duration) ?? "–"
     }
 
+    /// The usual time beside a shown duration: "2m", for a run that was
+    /// past its usual time at the moment the duration is of, now while the
+    /// picture is `live`, else when the run was last heard from; nil
+    /// otherwise.
+    public static func usualTitle(_ run: Run, _ clock: ViewClock, live: Bool) -> String? {
+        guard let usual = run.usualSeconds else { return nil }
+        let moment = live ? clock.now : run.live?.seen.date
+        guard let moment, run.isOverdue(at: moment) else { return nil }
+        return Format.duration(usual)
+    }
+
+    /// The duration column: "36m", or "36m (usually 2m)" for a run past its
+    /// usual time, as the command line's TIME column says it.
+    public static func durationColumn(_ run: Run, _ clock: ViewClock, live: Bool) -> String {
+        guard let shown = shownDuration(run, clock, live: live) else { return "–" }
+        let d = durationTitle(shown)
+        return usualTitle(run, clock, live: live).map { "\(d) (usually \($0))" } ?? d
+    }
+
+    /// What `allmyram hoard` says of a run past its usual time:
+    /// "r-0000000000000064 on alpha has run 36m; it usually takes 2m". nil
+    /// for a run that is not past it at the clock's now.
+    public static func overdueSentence(_ run: Run, _ clock: ViewClock) -> String? {
+        guard run.isOverdue(at: clock.now), let usual = run.usualSeconds, let ran = duration(run, clock) else { return nil }
+        let name = run.runId ?? commandTitle(run)
+        return "\(name) on \(run.runner ?? "its runner") has run \(Format.duration(ran)); it usually takes \(Format.duration(usual))"
+    }
+
     /// The memory column: an ended run's peak; a running or unknown run's
     /// memory at its last reading, marked "now" or "last".
     public static func memoryTitle(_ run: Run) -> String {
@@ -219,7 +247,7 @@ public struct RunRow: Sendable, Hashable, Identifiable {
         runner = run.runner ?? "–"
         mark = RunOutcome(run).mark
         state = RunPresentation.stateWords(run, clock)
-        duration = RunPresentation.shownDuration(run, clock, live: live).map(RunPresentation.durationTitle) ?? "–"
+        duration = RunPresentation.durationColumn(run, clock, live: live)
         memory = RunPresentation.memoryTitle(run)
         elsewhere = run.elsewhere
     }

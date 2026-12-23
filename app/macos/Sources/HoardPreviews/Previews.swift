@@ -292,6 +292,17 @@ struct Previews {
         scenes.append(Scene(name: "runs-running-run", size: windowSize,
                             view: AnyView(HoardWindow(model: running, clock: clock))))
 
+        // Runs, with a run past its usual time selected: its row and its
+        // details say both times, as plain secondary text. Also on a small
+        // screen, where the list's pane is narrow.
+        let long = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong))
+        long.runs.select("k-e2e")
+        long.runs.detail?.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputRunningPage))
+        scenes.append(Scene(name: "runs-past-usual-time", size: windowSize,
+                            view: AnyView(HoardWindow(model: long, clock: clock))))
+        scenes.append(Scene(name: "runs-past-usual-time-narrow", size: CGSize(width: 1024, height: 680),
+                            view: AnyView(HoardWindow(model: long, clock: clock))))
+
         // Runs, filtered to failures, nothing selected.
         let filtered = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
         filtered.runs.outcome = .failed

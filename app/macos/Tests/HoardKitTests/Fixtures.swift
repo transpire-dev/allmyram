@@ -81,11 +81,16 @@ enum Fixture {
 
     /// A run of this laptop's, in the given state, with an ending when
     /// `reason` is given.
+    /// `usual` and `overdueAt` give its usual time, with a start at
+    /// 13:00:10.
     static func ownRun(key: String, runId: String? = nil, state: String, reason: String? = nil, exitCode: Int = 0,
-                       duration: Double? = nil, live: Bool = false) -> String {
+                       duration: Double? = nil, live: Bool = false, usual: Double? = nil, overdueAt: String? = nil) -> String {
         var fields = [#""key":"\#(key)""#, #""runner":"alpha""#, #""state":"\#(state)""#,
                       #""submitted":"2026-12-15T13:00:00.000000000Z""#]
         if let runId { fields.append(#""run_id":"\#(runId)""#) }
+        if usual != nil || overdueAt != nil { fields.append(#""started":"2026-12-15T13:00:10.000000000Z""#) }
+        if let usual { fields.append(#""usual_seconds":\#(usual)"#) }
+        if let overdueAt { fields.append(#""overdue_at":"\#(overdueAt)""#) }
         if let reason {
             fields.append(#""end":{"state":"exited","reason":"\#(reason)","exit_code":\#(exitCode),"from":"client"}"#)
             fields.append(#""ended":"2026-12-15T13:10:00.000000000Z""#)

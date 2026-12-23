@@ -605,6 +605,92 @@ import Testing
         #expect(live.groups[0].fields.first { $0.label == "Duration" }?.value == "1h12m")
     }
 
+    // MARK: a run past its usual time
+
+    /// The fixture's run past its usual time: started 13:31, usually 2m
+    /// (124.5s), past it from 13:38:04.
+    var long: Run { run(Fixtures.runRunningLong) }
+
+    func at(_ hhmmss: String) -> ViewClock {
+        ViewClock(now: Fixtures.decode(APITime.self, "\"\(Fixtures.t(hhmmss))\"").date, timeZone: clock.timeZone)
+    }
+
+    @Test func aRowSaysTheUsualTimeOnceTheClockPassesOverdueAt() {
+        // The row turns over with the clock alone: no new run is given.
+        #expect(RunRow(long, at("13:38:04")).duration == "7m")
+        #expect(RunRow(long, at("13:38:05")).duration == "7m (usually 2m)")
+        #expect(RunRow(long, clock).duration == "36m (usually 2m)")
+        #expect(RunRow(long, clock).state == "running")
+        #expect(RunRow(long, clock).mark == Mark(Symbols.running, .active))
+        let rows = Dictionary(uniqueKeysWithValues: RunsModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong),
+                                                              actions: { nil }).rows(clock).map { ($0.id, $0) })
+        #expect(rows["k-e2e"]?.duration == "36m (usually 2m)")
+        // Runs with no usual time are as they were.
+        #expect(rows["k-check"]?.duration == "12m")
+    }
+
+    @Test func onlyARunningRunIsMarkedWhateverItCarries() {
+        for state in ["started", "unknown", "no_reply"] {
+            var r = long
+            r.state = RunState(rawValue: state)
+            #expect(!RunRow(r, clock).duration.contains("usually"), "\(state)")
+            #expect(!RunDetail(r, clock).summary.contains("usually"), "\(state)")
+        }
+        var elsewhere = long
+        elsewhere.elsewhere = true
+        #expect(RunRow(elsewhere, clock).duration == "36m")
+    }
+
+    @Test func detailsOfARunPastItsUsualTime() {
+        let d = RunDetail(long, clock)
+        #expect(d.summary == "running on bravo, for 36m so far; it usually takes 2m")
+        #expect(d.mark == Mark(Symbols.running, .active))
+        let fields = Dictionary(uniqueKeysWithValues: d.groups[0].fields.map { ($0.label, $0.value) })
+        #expect(fields["Duration"] == "36m")
+        #expect(fields["Usual time"] == "2m")
+        // Before overdue_at: the usual time in the fields, not the summary.
+        let early = RunDetail(long, at("13:35"))
+        #expect(early.summary == "running on bravo, for 4m so far")
+        #expect(early.groups[0].fields.first { $0.label == "Usual time" }?.value == "2m")
+    }
+
+    /// While the picture is not live, a run is marked by when it was last
+    /// heard from, the moment its duration is of.
+    @Test func aRunPastItsUsualTimeWhileThePictureIsNotLive() {
+        let later = ViewClock(now: clock.now.addingTimeInterval(3600), timeZone: clock.timeZone)
+        #expect(RunRow(long, later, live: false).duration == "35m+ (usually 2m)")
+        #expect(RunDetail(long, later, live: false).summary
+            == "running on bravo, for 35m+ when last heard from; it usually takes 2m")
+        var heardEarly = long
+        heardEarly.live?.seen = Fixtures.decode(APITime.self, "\"\(Fixtures.t("13:35"))\"")
+        #expect(RunRow(heardEarly, later, live: false).duration == "4m+")
+    }
+
+    @Test func anEndedRunShowsItsUsualTimeInItsDetailsOnly() {
+        let ended = run(#"""
+        {"key":"k-e2e","run_id":"r-00000000000000a3","runner":"bravo","state":"ended",
+         "submitted":"\#(Fixtures.t("13:30:58"))","started":"\#(Fixtures.t("13:31"))","ended":"\#(Fixtures.t("14:07"))",
+         "submit":\#(Fixtures.submit(repo: "example", command: ["just", "app-e2e"])),
+         "end":\#(Fixtures.end(reason: "Completed", exitCode: 0, peak: 1, cpu: 1)),
+         "duration_seconds":2160,"usual_seconds":124.5}
+        """#)
+        #expect(RunRow(ended, clock).duration == "36m")
+        let d = RunDetail(ended, clock)
+        #expect(d.summary == "passed on bravo, after 36m")
+        #expect(d.groups[0].fields.first { $0.label == "Usual time" }?.value == "2m")
+    }
+
+    @Test func noWordShownCallsItAWarning() {
+        let shown = [RunRow(long, clock).duration, RunDetail(long, clock).summary,
+                     NoticeContent(.runOverdue(long), clock).title, NoticeContent(.runOverdue(long), clock).body]
+        for text in shown {
+            for word in ["overdue", "warning", "attention", "slow"] {
+                #expect(!text.lowercased().contains(word), "\(text)")
+            }
+        }
+        #expect(RunDetail(long, clock).mark == RunOutcome.running.mark)
+    }
+
     @Test func detailsOfARunningRunAndOneFromElsewhere() {
         let d = RunDetail(run(Fixtures.runRunningCheck), clock)
         #expect(d.summary == "running on alpha, for 12m so far")

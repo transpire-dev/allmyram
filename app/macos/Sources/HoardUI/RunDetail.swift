@@ -35,7 +35,9 @@ public struct RunDetail: Sendable, Hashable {
     /// "example · go test ./..."
     public var title: String
     public var mark: Mark
-    /// "failed, exit 1 on charlie after 11m"
+    /// "failed, exit 1 on charlie after 11m"; "running on bravo, for 36m
+    /// so far; it usually takes 2m" for a run past its usual time, when
+    /// its row says so too.
     public var summary: String
     /// The runner's words about the ending, when it gave some.
     public var endDetail: String?
@@ -59,6 +61,9 @@ public struct RunDetail: Sendable, Hashable {
                 summary += shown.atLeast ? ", for \(d) when last heard from" : ", for \(d) so far"
             }
         }
+        if shown != nil, let usual = RunPresentation.usualTitle(run, clock, live: live) {
+            summary += "; it usually takes \(usual)"
+        }
         self.summary = summary
         endDetail = run.end?.detail.map { $0 + (run.end!.detailTruncated ? " …" : "") }
 
@@ -75,6 +80,7 @@ public struct RunDetail: Sendable, Hashable {
         if let t = time(run.started) { runFields.append(Field("Started", t)) }
         if let t = time(run.ended) { runFields.append(Field("Ended", t)) }
         if let shown { runFields.append(Field("Duration", RunPresentation.durationTitle(shown))) }
+        if let u = run.usualSeconds { runFields.append(Field("Usual time", Format.duration(u))) }
         groups.append(FieldGroup(title: "Run", fields: runFields))
 
         if let end = run.end {
