@@ -109,6 +109,17 @@ public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
         case .all: "No runs yet."
         }
     }
+
+    /// The list is empty, but the sink has yet to say whether runs from
+    /// other laptops are in it.
+    var noRunsInTheLedger: String {
+        switch self {
+        case .day: "No runs in this laptop's ledger for the last 24 hours."
+        case .week: "No runs in this laptop's ledger for the last 7 days."
+        case .month: "No runs in this laptop's ledger for the last 30 days."
+        case .all: "No runs in this laptop's ledger yet."
+        }
+    }
 }
 
 /// The Runs tab: the list, newest first, its filters, and the selection.
@@ -281,7 +292,7 @@ public final class RunsModel {
         // Until a list of the range chosen comes, the last list says
         // nothing of it, filtered or not.
         if store.ledger == nil || listedRange != since { return "Run list not read yet" }
-        if store.runs.isEmpty { return since.noRuns }
+        if store.runs.isEmpty { return store.listHasTheSinksRuns ? since.noRuns : since.noRunsInTheLedger }
         return "No run matches these filters."
     }
 

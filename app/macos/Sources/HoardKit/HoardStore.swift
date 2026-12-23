@@ -33,6 +33,10 @@ public final class HoardStore {
     public private(set) var ledger: LedgerStatus?
     /// The last run list's sink status; nil before the first list.
     public private(set) var runsSink: SinkStatus?
+    /// Whether the list on show has the sink's runs for its range: the
+    /// sink answered a list of that range, or the laptop has no sink. Until
+    /// then a run from another laptop may yet come.
+    public private(set) var listHasTheSinksRuns = false
     public private(set) var freshness: Freshness = .waiting
     /// How far back each run list is asked for, as `GET /v1/runs` takes
     /// `since`; nil for serve's default, the last 24 hours. The next list
@@ -270,7 +274,10 @@ public final class HoardStore {
             }
         }
         // The sink's word on another range is not this one's.
-        if !ofSink, since != listedSince { runsSink = nil }
+        if !ofSink, since != listedSince {
+            runsSink = nil
+            listHasTheSinksRuns = false
+        }
         listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat
         // before the ledger gave the key, as put merges them.
@@ -315,8 +322,11 @@ public final class HoardStore {
         ledger = list.ledger
         if forgotSink {
             runsSink = nil
-        } else if ofSink {
+            listHasTheSinksRuns = false
+        } else if ofSink || list.sink.laptopHasNoSink {
+            // A laptop with no sink, now: a retired sink's last word goes.
             runsSink = list.sink
+            listHasTheSinksRuns = list.sink.answered || list.sink.laptopHasNoSink
         }
         sortRuns()
         // Told of as the store now holds it, so the notice and the row agree.

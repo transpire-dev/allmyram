@@ -364,6 +364,28 @@ import Testing
         #expect(store.runsSink == nil)
     }
 
+    @Test func aLedgerListOfALaptopWithNoSinkReplacesTheSinksWord() throws {
+        // A sink retired: its last word, a timeout, goes with it.
+        _ = try applyList(#"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the sink did not answer within 30s"}}"#)
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.runsSink?.shouldWarn == true, "a ledger list that skipped the sink keeps its word")
+        _ = try applyLedgerList(#"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        #expect(store.runsSink?.laptopHasNoSink == true)
+        #expect(store.runsSink?.shouldWarn == false)
+    }
+
+    @Test func aListHasTheSinksRunsOnceTheSinkAnswersForItsRange() throws {
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(!store.listHasTheSinksRuns)
+        _ = try applyList(Fixture.list(Fixture.endedRun))
+        #expect(store.listHasTheSinksRuns)
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.listHasTheSinksRuns, "the same range's ledger list keeps what the sink gave")
+        store.runsSince = "7d"
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(!store.listHasTheSinksRuns)
+    }
+
     @Test func aListAskedBeforeANewerOneIsDropped() throws {
         let sinkAsk = store.beginRunList()
         store.runsSince = "24h"
