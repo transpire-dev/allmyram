@@ -57,6 +57,8 @@ public final class HoardSession {
     /// run list.
     @ObservationIgnored private(set) var stopsInProgress = 0
     @ObservationIgnored private(set) var runListWaiters = 0
+    /// Ledger lists asked as serve was ready and not yet taken or dropped.
+    @ObservationIgnored private(set) var readsAtServeReady = 0
 
     static let keptWarnings = 50
 
@@ -240,6 +242,8 @@ public final class HoardSession {
     /// nothing says the sink is awaited before it is asked. A read begun
     /// since overtakes this.
     private func readLedgerAtOnce(_ c: APIClient) async {
+        readsAtServeReady += 1
+        defer { readsAtServeReady -= 1 }
         let ask = store.beginRunList(sink: false)
         guard let list = try? await c.runs(ask.query), client?.ready == c.ready, store.awaits(ask),
               store.runsSince == ask.query.since else {

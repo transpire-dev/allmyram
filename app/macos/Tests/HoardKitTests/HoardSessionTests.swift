@@ -317,6 +317,27 @@ import Testing
         #expect(session.runsError == nil)
     }
 
+    @Test func theLedgersListAtServeReadyOfARangeLeftIsNotTaken() async throws {
+        // The ledger's list asked as serve is ready is held while the
+        // week is chosen; the day's list would set the store's range.
+        var sc = scenario()
+        sc.events = []
+        let hold = sc.holdFile("ready")
+        sc.holds["GET /v1/runs?sink=0"] = hold
+        defer { try? Data().write(to: hold) }
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("serve is ready") { session.client != nil }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        try await eventually("the ledger's list is asked") { try await runQueries(control) == ["sink=0"] }
+        session.store.runsSince = "7d"
+        try Data().write(to: hold)
+        try await waitUntil("the held list is answered") { session.readsAtServeReady == 0 }
+        // Answered, and dropped: nothing is listed yet for the week.
+        #expect(session.store.ledger == nil, "the day's list was taken with the week chosen")
+    }
+
     @Test func aSinksListOfARangeLeftIsNotTaken() async throws {
         // The Runs tab sets the range at once and reads again a moment
         // later, so the day's sink list can come before the read for the
