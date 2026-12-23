@@ -326,6 +326,35 @@ import Testing
         #expect(store.runs.first?.state == .ended)
     }
 
+    /// A run of this laptop's that the ledger ended `minutes` after its
+    /// start, succeeding, as JSON.
+    static func passedAfter(_ minutes: Int, key: String = "k1", duration: Double? = nil) -> String {
+        let d = duration.map { #","duration_seconds":\#($0)"# } ?? ""
+        return #"{"key":"\#(key)","run_id":"r-\#(key)","runner":"alpha","state":"ended","submitted":"2026-12-15T13:00:00.000000000Z","started":"2026-12-15T13:00:00.000000000Z","ended":"2026-12-15T13:0\#(minutes):00.000000000Z","end":{"state":"exited","reason":"Completed","exit_code":0,"from":"client"}\#(d)}"#
+    }
+
+    @Test func theLedgersListLeavesASuccessfulEndingForTheSinkToTell() throws {
+        // attach recorded the ending six minutes after the start; the
+        // sink knows the run took two.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-k1", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(6))).isEmpty)
+        #expect(store.runs.first?.state == .ended)
+        #expect(try applyList(Fixture.list(Self.passedAfter(6, duration: 120))).isEmpty, "no long-run notice")
+
+        // A long run the sink confirms is told of then.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k2", runId: "r-k2", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k2"))).isEmpty)
+        #expect(try applyList(Fixture.list(Self.passedAfter(9, key: "k2", duration: 480))).map(Self.runID) == ["k2"])
+    }
+
+    @Test func aLaptopWithNoSinkIsToldOfALongRunByItsLedger() throws {
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Fixture.ownRun(key: "k1", runId: "r-k1", state: "started")))
+        #expect(try applyLedgerList(noSink(Self.passedAfter(6))).map(Self.runID) == ["k1"])
+    }
+
     @Test func theLedgersListKeepsAnEndingWithTheSinksFigures() throws {
         // The sink's ending could not be kept in the ledger, which has the
         // client's alone.

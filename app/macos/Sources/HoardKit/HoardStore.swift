@@ -54,6 +54,11 @@ public final class HoardStore {
 
     @ObservationIgnored private var runsByID: [String: Run] = [:]
     @ObservationIgnored private var notifier = NotifierState()
+    /// Runs a ledger list ended, without a failure, while the sink's list
+    /// was still to come: told of by that list, whose figures say how long
+    /// they took. The ledger's own times may be when the laptop learned
+    /// of the ending, minutes after it.
+    @ObservationIgnored private var endingsForTheSink: Set<String> = []
     /// What the stream changed since `beginRunList`, in order, done again
     /// over the list when it comes, since the list was asked for before.
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
@@ -334,8 +339,17 @@ public final class HoardStore {
             listHasTheSinksRuns = list.sink.answered || list.sink.laptopHasNoSink
         }
         sortRuns()
+        var toTell = endedNow
+        if ofSink {
+            toTell += endingsForTheSink.filter { ids.contains($0) && runsByID[$0]?.state == .ended && !toTell.contains($0) }
+            endingsForTheSink = []
+        } else if !list.sink.laptopHasNoSink {
+            let waiting = Set(endedNow.filter { id in runsByID[id]?.end.map { !Notifier.isFailure($0) } ?? false })
+            endingsForTheSink.formUnion(waiting)
+            toTell.removeAll { waiting.contains($0) }
+        }
         // Told of as the store now holds it, so the notice and the row agree.
-        return endedNow.compactMap { id in
+        return toTell.compactMap { id in
             runsByID[id].flatMap { Notifier.notice(forRun: $0, state: &notifier) }
         }
     }
