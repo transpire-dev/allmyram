@@ -22,6 +22,53 @@ public protocol SettingsDefaults: AnyObject {
 
 extension UserDefaults: SettingsDefaults {}
 
+/// The run list's wait for the sink's figures, the ledger's list shown,
+/// as the link to `serve` says it.
+public struct SinkWait: Sendable, Hashable {
+    /// When the wait began; nil while there is none.
+    public var since: Date?
+    /// How long the sink took to answer the last list, in seconds; nil
+    /// when it did not answer or was not asked.
+    public var took: TimeInterval?
+
+    public init(since: Date? = nil, took: TimeInterval? = nil) {
+        self.since = since
+        self.took = took
+    }
+
+    public static let idle = SinkWait()
+}
+
+/// What the filter bar shows at its end: the count, or that the sink's
+/// figures are awaited.
+public struct RunCountLine: Sendable, Hashable {
+    public var text: String
+    /// The sink is awaited: the bar shows a spinner with `text`.
+    public var waiting: Bool
+    /// `text` with how long the sink took, shown in its place when the bar
+    /// has room.
+    public var withTime: String?
+    /// What is shown in place of `text` when the bar has no room for it:
+    /// the seconds alone beside the spinner.
+    public var short: String?
+    public var help: String?
+    /// What VoiceOver says in place of `text`, which changes each second.
+    public var accessibilityLabel: String?
+    /// How long the sink is awaited, or took, for VoiceOver in any width.
+    public var accessibilityValue: String?
+
+    public init(text: String, waiting: Bool = false, withTime: String? = nil, short: String? = nil,
+                help: String? = nil, accessibilityLabel: String? = nil, accessibilityValue: String? = nil) {
+        self.text = text
+        self.waiting = waiting
+        self.withTime = withTime
+        self.short = short
+        self.help = help
+        self.accessibilityLabel = accessibilityLabel
+        self.accessibilityValue = accessibilityValue
+    }
+}
+
 /// How far back the Runs tab lists runs.
 public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
     case day = "24h"
@@ -101,6 +148,8 @@ public final class RunsModel {
     @ObservationIgnored private let defaults: (any SettingsDefaults)?
     /// Reads the run list again, over the store's range.
     @ObservationIgnored private let reread: @MainActor () async -> Void
+    /// How the list is being read now.
+    @ObservationIgnored private let sinkWait: @MainActor () -> SinkWait
     /// The read a choice of range started, for tests to wait on.
     @ObservationIgnored private(set) var reading: Task<Void, Never>?
 
@@ -111,7 +160,9 @@ public final class RunsModel {
     /// hours; the store asks for it from the start.
     public init(store: HoardStore, hoardRenewsDayKey: Bool = true, defaults: (any SettingsDefaults)? = nil,
                 reread: @escaping @MainActor () async -> Void = {},
+                sinkWait: @escaping @MainActor () -> SinkWait = { .idle },
                 actions: @escaping @MainActor () -> (any RunActions)?) {
+        self.sinkWait = sinkWait
         self.store = store
         self.hoardRenewsDayKey = hoardRenewsDayKey
         self.defaults = defaults
@@ -227,20 +278,22 @@ public final class RunsModel {
         if !filtered.isEmpty { return nil }
         // Before a list was read, the stream's runs alone say nothing of
         // the runs a filter would match.
-        if store.ledger == nil { return "Run list not read yet" }
         // Until a list of the range chosen comes, the last list says
         // nothing of it, filtered or not.
-        if listedRange != since { return "Run list not read yet" }
+        if store.ledger == nil || listedRange != since { return "Run list not read yet" }
         if store.runs.isEmpty { return since.noRuns }
         return "No run matches these filters."
     }
 
     /// Said under the filters when the list may be missing something: the
-    /// ledger or the sink could not be read whole, or the list could not be
-    /// read at all. A sink not asked because of the day key is the app
+    /// ledger or the sink could not be read whole, serve could not give the
+    /// sink's list, or the list could not be read at all. A sink not asked because of the day key is the app
     /// model's `runsDayKeyLine`, beside Renew Day Key.
-    public func warnings(runsError: String?) -> [String] {
+    public func warnings(runsError: String?, runsSinkError: String? = nil) -> [String] {
         var w: [String] = []
+        if let e = runsSinkError {
+            w.append("The sink's figures could not be read: \(e). Only this laptop's ledger was read.")
+        }
         if let e = runsError {
             w.append("The run list could not be read: \(e)")
             // The list on show is still the last one taken, of the range
@@ -262,6 +315,44 @@ public final class RunsModel {
             w.append("Without the sink's figures: \(s.error ?? "the sink did not answer").")
         }
         return w
+    }
+
+    /// How long the sink is awaited before the bar says so: a quicker
+    /// answer shows nothing, so nothing flashes.
+    public static let waitShownAfter: TimeInterval = 0.4
+
+    /// When the wait for the sink began, for a view to draw the bar again
+    /// each second from; nil while there is none.
+    public var sinkAwaitedSince: Date? { sinkWait().since }
+
+    /// The end of the filter bar at `now`: "Waiting for the sink… 4s"
+    /// once the sink has been awaited for `waitShownAfter`, else the
+    /// count, with how long the sink took when that was a second or more.
+    public func countLine(_ now: Date) -> RunCountLine {
+        let state = sinkWait()
+        if let since = state.since {
+            let elapsed = now.timeIntervalSince(since)
+            if elapsed >= Self.waitShownAfter {
+                let time = elapsed < 1 ? "" : Self.seconds(elapsed)
+                let text = time.isEmpty ? "Waiting for the sink…" : "Waiting for the sink… \(time)"
+                return RunCountLine(text: text, waiting: true, short: time,
+                                    help: "The list is this laptop's own; the sink's figures follow.",
+                                    accessibilityLabel: "Waiting for the sink's figures",
+                                    accessibilityValue: Self.seconds(elapsed))
+            }
+        }
+        if let took = state.took, took >= 1 {
+            let time = took < 60 ? String(format: "%.1fs", took) : Self.seconds(took)
+            return RunCountLine(text: countText, withTime: "\(countText) · sink took \(time)",
+                                help: "The sink took \(time) to answer", accessibilityValue: "sink took \(time)")
+        }
+        return RunCountLine(text: countText)
+    }
+
+    /// Whole seconds: "9s", "1m05s".
+    static func seconds(_ t: TimeInterval) -> String {
+        let s = Int(t.rounded(.down))
+        return s < 60 ? "\(s)s" : "\(s / 60)m" + String(format: "%02ds", s % 60)
     }
 
     /// The count under the list: "8 runs", "3 of 8 runs".

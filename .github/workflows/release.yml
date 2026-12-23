@@ -1,11 +1,17 @@
 name: Release
+# Names the version and commit in the run list, so `gh run list` tells one
+# release's run from another's. Expressions have no substring function, so
+# the commit is shown in full.
+run-name: Release ${{ inputs.version }} at ${{ inputs.commit }}
 
-# Cut by `just release vX.Y.Z`, which pushes the tag. Run by hand on main
-# (`gh workflow run release.yml --ref main`) to rehearse. A run by hand is
-# always a rehearsal, whatever its ref: app version 0.0.0, a
-# Hoard-rehearsal zip, the pseudo-version check. Every job but publish
-# runs, Apple notarizes the app as for a release, and the zip and signed
-# CLI stay behind as the run's `final` artifact.
+# Started by `just release vX.Y.Z`, which runs this by hand on main with
+# the version and the commit it checked as inputs. Pushing a tag starts
+# nothing. Every job that reads the inputs first runs
+# deploy/release/check-inputs.sh, which checks their form and that the run
+# checked out that commit. build makes the tag in the runner only, so Go
+# stamps the binaries with it; the tag reaches GitHub only when publish runs. A run that fails
+# or is cancelled before then leaves no tag and no release, and the same
+# version can be tried again.
 #
 # build and build-app hold no secrets, but sign signs what they build, so
 # every action in them is pinned to a commit too. sign and notarize name
@@ -14,19 +20,31 @@ name: Release
 # actions, pinned to commits. Each job hands its files to the next as
 # workflow artifacts, so "re-run failed jobs" after a slow Apple re-runs
 # notarize and publish against sign's submission, and nothing is signed
-# or submitted twice.
+# or submitted twice. notarize leaves the stapled zip and the signed CLI
+# as the run's `final` artifact, the files that ship.
 #
-# publish runs only for a pushed tag, never for a run by hand. It creates
-# the release as a draft and publishes it once every file is uploaded, so
-# a failed run leaves at most a draft; re-running publish deletes the
-# draft and starts over.
+# publish names the `publish` environment, which holds no secrets and
+# needs the owner's approval: it is the owner's chance to try the `final`
+# files before there is a tag or a release. (The `final` artifact itself
+# is visible to anyone signed in to GitHub who opens the run, as every
+# artifact of a public repository's runs is.) It pushes the tag, on the
+# run's commit,
+# then creates the release as a draft and publishes it once every file is
+# uploaded, so a failed run leaves at most a draft; re-running publish
+# finds its own tag, deletes the draft and starts over.
 on:
-  push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   workflow_dispatch:
     inputs:
+      version:
+        description: 'The version to release, vX.Y.Z; its tag must not exist on GitHub'
+        type: string
+        required: true
+      commit:
+        description: 'The full SHA of the commit to release; the run stops unless it is the commit main gave it'
+        type: string
+        required: true
       bad_notary_key:
-        description: 'Rehearse a failure: sign submits with the notary key ID INVALID'
+        description: 'Test the failure path: sign submits with the notary key ID INVALID, and nothing is published'
         type: boolean
         default: false
 
@@ -36,12 +54,66 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    # actions: read is what reading the publish environment needs; GitHub's
+    # tables of permissions for GitHub Apps and fine-grained tokens list
+    # GET /repos/{owner}/{repo}/environments/{environment_name} under
+    # "Actions", read.
+    permissions:
+      contents: read
+      actions: read
     steps:
       # Full history and tags, so Go's VCS stamping sees the tag at HEAD and gives the binaries its version.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           fetch-tags: true
+      # The inputs are text typed at dispatch, so they reach scripts only
+      # through env, and every job checks them before any use.
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
+      # The tag stays in this runner: publish pushes its own after approval.
+      # A lightweight tag is enough for Go's stamping.
+      - name: Check the ref and tag the commit here
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ $GITHUB_REF != refs/heads/main ]]; then
+            echo "::error::a release runs on main, not $GITHUB_REF"
+            exit 1
+          fi
+          if ! tags=$(git ls-remote --tags origin "refs/tags/$VERSION"); then
+            echo "::error::git ls-remote origin failed"
+            exit 1
+          fi
+          if [[ -n $tags ]]; then
+            echo "::error::tag $VERSION already exists on GitHub; a version is used once"
+            exit 1
+          fi
+          git tag "$VERSION" "$GITHUB_SHA"
+      # GitHub makes an environment that a job names and that doesn't exist
+      # yet, with no rules, so without this check a missing `publish`
+      # environment would publish without waiting for anyone.
+      - name: Check that publish waits for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! rules=$(gh api "repos/$GITHUB_REPOSITORY/environments/publish" --jq '[.protection_rules[].type] | join(" ")' 2>"$RUNNER_TEMP/environment.err"); then
+            cat "$RUNNER_TEMP/environment.err" >&2
+            err=$(head -n 1 "$RUNNER_TEMP/environment.err")
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/environment.err"; then
+              echo "::error::GitHub found no publish environment ($err); create it as docs/how-to/cut-a-release.md says. If it exists, this job's token cannot see it"
+            else
+              echo "::error::could not read the publish environment: $err"
+            fi
+            exit 1
+          fi
+          if [[ " $rules " != *" required_reviewers "* ]]; then
+            echo "::error::the publish environment has no required reviewer, so publish would not wait; add one as docs/how-to/cut-a-release.md says"
+            exit 1
+          fi
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -58,37 +130,15 @@ jobs:
         run: just build-linux
       - name: Build (darwin/arm64)
         run: just build-darwin
-      # A +dirty version, or one naming another commit, means the build did not come from the clean checkout.
+      # Anything but the version exactly, such as a pseudo-version or a
+      # +dirty suffix, means the build did not come from the tagged, clean checkout.
       - name: Check the binaries' version
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           fail=0
+          want=$VERSION
           mod=$(go version -m dist/darwin-arm64/allmyram | awk -F'\t' '$2 == "mod" { print $2 "\t" $3 "\t" $4 }')
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/tags/v* ]]; then
-            want=$GITHUB_REF_NAME
-          else
-            # A run by hand is a rehearsal, even on a tag ref. Its commit
-            # usually has no tag, so Go stamps a pseudo-version: the next
-            # version after the nearest tag, then the commit's UTC time and
-            # the first 12 hex digits of its hash, as in
-            # v0.1.3-0.20261217182603-02dbc1b40748, and +dirty after that
-            # when the checkout was modified. Which base version Go picks
-            # is its business; this requires the version to end in the
-            # checked-out commit's time and hash, so +dirty or another
-            # commit fails. On a commit already released (main right after
-            # `just release`, or a run by hand on a release tag), Go stamps
-            # the tag instead, which is accepted when that tag points at
-            # the checked-out commit.
-            # The linux and mod checks below then compare against this
-            # same version.
-            want=${mod##*$'\t'}
-            stamp=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M%S "$GITHUB_SHA")
-            if [[ $want =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && git tag --points-at "$GITHUB_SHA" | grep -qxF "$want"; then
-              echo "the checked-out commit is tagged $want"
-            elif [[ $want != v*[.-]"$stamp-${GITHUB_SHA:0:12}" ]]; then
-              echo "::error::go version -m dist/darwin-arm64/allmyram has version '$want', want a pseudo-version ending in $stamp-${GITHUB_SHA:0:12} with no + suffix, or a tag on $GITHUB_SHA"
-              exit 1
-            fi
-          fi
           for prog in allmyram allmyram-warden; do
             got=$("dist/linux-amd64/$prog" --version | head -n 1)
             if [[ $got != "$prog $want" ]]; then
@@ -126,6 +176,11 @@ jobs:
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: go.mod
@@ -138,12 +193,10 @@ jobs:
       # signs this bundle with the Developer ID. The -isysroot is explained
       # in the justfile's app recipe.
       - name: Build Hoard.app
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/tags/v* ]]; then
-            version=${GITHUB_REF_NAME#v}
-          else
-            version=0.0.0
-          fi
+          version=${VERSION#v}
           sdk=$(xcrun --sdk macosx --show-sdk-path)
           swift build -c release --package-path app/macos --product Hoard \
             -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$sdk"
@@ -211,7 +264,7 @@ jobs:
       # the bare CLI, which is the same binary as the app's helper.
       - name: Submit to Apple
         env:
-          NOTARY_KEY_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.bad_notary_key && 'INVALID' || vars.NOTARY_KEY_ID }}
+          NOTARY_KEY_ID: ${{ inputs.bad_notary_key && 'INVALID' || vars.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
         run: |
           id=$(deploy/release/macsign.sh submit --app signed/Hoard.app \
@@ -253,6 +306,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: signed
@@ -273,12 +331,9 @@ jobs:
         env:
           NOTARY_KEY_ID: ${{ vars.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ vars.NOTARY_ISSUER_ID }}
+          VERSION: ${{ inputs.version }}
         run: |
-          if [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/tags/v* ]]; then
-            zip=Hoard-$GITHUB_REF_NAME.zip
-          else
-            zip=Hoard-rehearsal-${GITHUB_SHA:0:7}.zip
-          fi
+          zip=Hoard-$VERSION.zip
           deploy/release/macsign.sh finish --id "$(cat "$RUNNER_TEMP/signed/submission-id")" \
             --app "$RUNNER_TEMP/signed/Hoard.app" --zip "final/$zip" \
             --key "$RUNNER_TEMP/notary-key.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" \
@@ -293,16 +348,35 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/notary-key.p8"
 
+  # Waits for the owner's approval in the `publish` environment, which
+  # holds no secrets; the keys stay in `release`, out of this job's reach.
+  # A run with bad_notary_key set fails at sign and never gets here; the
+  # condition keeps it so if sign ever passes.
   publish:
     needs: [build, notarize]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !inputs.bad_notary_key }}
     runs-on: ubuntu-latest
+    environment: publish
+    # Two runs for one version and commit both pass build. Without this,
+    # the second publish would take the first's tag for its own and
+    # delete the first's draft while it uploads. With it, the second
+    # waits, then finds the release published and stops. The group is
+    # worked out before any step runs, so it may name a version that the
+    # first step then refuses; nothing runs with such a version.
+    concurrency:
+      group: publish-${{ inputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Check the inputs
+        env:
+          VERSION: ${{ inputs.version }}
+          COMMIT: ${{ inputs.commit }}
+        run: deploy/release/check-inputs.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: linux
@@ -313,23 +387,53 @@ jobs:
           path: ${{ runner.temp }}/final
       # The darwin tarball carries the signed CLI, byte for byte the one inside Hoard.app.
       - name: Package
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           mkdir -p dist/darwin-arm64
           cp "$RUNNER_TEMP/final/allmyram" dist/darwin-arm64/allmyram
           chmod 755 dist/linux-amd64/allmyram dist/linux-amd64/allmyram-warden dist/darwin-arm64/allmyram
-          deploy/release/package.sh "$GITHUB_REF_NAME" dist/release --hoard "$RUNNER_TEMP/final/Hoard-$GITHUB_REF_NAME.zip"
+          deploy/release/package.sh "$VERSION" dist/release --hoard "$RUNNER_TEMP/final/Hoard-$VERSION.zip"
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            dist/release/allmyram-${{ github.ref_name }}-linux-amd64.tar.gz
-            dist/release/allmyram-${{ github.ref_name }}-darwin-arm64.tar.gz
-            dist/release/Hoard-${{ github.ref_name }}.zip
+            dist/release/allmyram-${{ inputs.version }}-linux-amd64.tar.gz
+            dist/release/allmyram-${{ inputs.version }}-darwin-arm64.tar.gz
+            dist/release/Hoard-${{ inputs.version }}.zip
+      # Runs as late as it can, just before the release, whose --verify-tag
+      # needs the tag on GitHub. The tag goes on the run's commit, which
+      # build checked and stamped, whatever main is now. If the tag is
+      # there already, an earlier attempt of this job pushed it, and the
+      # job carries on when it names this commit; a tag is never moved, so
+      # one naming any other commit stops the job.
+      - name: Push the tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! tags=$(git ls-remote --tags origin "refs/tags/$VERSION"); then
+            echo "::error::git ls-remote origin failed"
+            exit 1
+          fi
+          if [[ -n $tags ]]; then
+            git fetch -q --no-tags origin "refs/tags/$VERSION:refs/tags/$VERSION"
+            at=$(git rev-parse "refs/tags/$VERSION^{commit}")
+            if [[ $at != "$GITHUB_SHA" ]]; then
+              echo "::error::tag $VERSION is already on GitHub at $at, not this run's commit $GITHUB_SHA; a tag is never moved, so release the next version"
+              exit 1
+            fi
+            echo "tag $VERSION is already on GitHub at this run's commit $GITHUB_SHA"
+          else
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$VERSION" -m "allmyram $VERSION" "$GITHUB_SHA"
+            git push origin "refs/tags/$VERSION"
+          fi
       # The release is created as a draft and published only once every asset is uploaded.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
-          tag=$GITHUB_REF_NAME
+          tag=$VERSION
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/view.err"); then
             if [[ $draft == true ]]; then
               gh release delete "$tag" --yes

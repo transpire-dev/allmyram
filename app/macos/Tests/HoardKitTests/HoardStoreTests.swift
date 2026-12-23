@@ -274,10 +274,122 @@ import Testing
     // MARK: the run list's range
 
     @Test func eachListIsAskedForTheStoresRange() throws {
-        #expect(store.beginRunList() == RunsQuery(since: nil))
+        #expect(store.beginRunList().query == RunsQuery(since: nil))
         store.abandonRunList()
         store.runsSince = "7d"
-        #expect(store.beginRunList() == RunsQuery(since: "7d"))
+        #expect(store.beginRunList().query == RunsQuery(since: "7d"))
+        #expect(store.beginRunList(sink: false).query == RunsQuery(since: "7d", sink: false))
+    }
+
+    // MARK: the ledger's list, then the sink's
+
+    func applyLedgerList(_ json: String) throws -> [Notice] {
+        let ask = store.beginRunList(sink: false)
+        return store.applyRunList(try Fixture.decode(RunList.self, json), asked: ask)
+    }
+
+    @Test func theLedgersListShowsAtOnceAndTheSinksFillsIn() throws {
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.ownRun(key: "k1", runId: "r-1", state: "started")))
+        #expect(store.runs.map(\.state) == [.started])
+        #expect(store.ledger != nil, "the list is read")
+        #expect(store.runsSink == nil, "a list not asked of the sink says nothing of it")
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true),
+                                       Fixture.runningElsewhere))
+        #expect(Set(store.runs.map(\.id)) == ["k1", "r-0000000000000001"])
+        #expect(store.runs.first { $0.id == "k1" }?.state == .running)
+        #expect(store.runsSink?.answered == true)
+    }
+
+    @Test func theLedgersListTakesNothingTheSinkGave() throws {
+        // The sink's last list: a run live, one ended with its figures, one
+        // from elsewhere.
+        _ = try applyList(Fixture.list(
+            Fixture.ownRun(key: "k-live", runId: "r-live", state: "running", duration: 30, live: true),
+            Fixture.ownRun(key: "k-ended", runId: "r-ended", state: "ended", reason: "Error", exitCode: 2, duration: 600),
+            Fixture.runningElsewhere))
+        let before = store.runs
+        // The ledger alone knows neither the reading nor the ending, nor
+        // the run from elsewhere.
+        let told = try applyLedgerList(Fixture.ledgerList(
+            Fixture.ownRun(key: "k-live", runId: "r-live", state: "started"),
+            Fixture.ownRun(key: "k-ended", runId: "r-ended", state: "started")))
+        #expect(told.isEmpty)
+        #expect(store.runs == before)
+        #expect(store.runsSink?.answered == true, "the sink's word stands, never 'not asked'")
+    }
+
+    @Test func theLedgersListEndsARunItsLinesEnd() throws {
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
+        let told = try applyLedgerList(Fixture.ledgerList(
+            Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Error", exitCode: 2)))
+        #expect(told.map(Self.runID) == ["k1"])
+        #expect(store.runs.first?.state == .ended)
+    }
+
+    @Test func theLedgersListKeepsAnEndingWithTheSinksFigures() throws {
+        // The sink's ending could not be kept in the ledger, which has the
+        // client's alone.
+        _ = try applyList(Fixture.list(Fixture.endedRun))
+        let before = store.runs
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.ownRun(key: "k-ended", runId: "r-00000000000000e1", state: "ended",
+                                                                  reason: "Error", exitCode: 3)))
+        #expect(store.runs == before)
+    }
+
+    @Test func narrowingTakesEffectOnTheLedgersList() throws {
+        store.runsSince = "7d"
+        _ = try applyList(Fixture.list(
+            Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed"),
+            Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed"),
+            Fixture.ownRun(key: "k-live", runId: "r-live", state: "running", live: true),
+            Fixture.runningElsewhere))
+        store.runsSince = "24h"
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")))
+        // The older run goes at once; what runs, here or elsewhere, stays
+        // for the sink's list to say.
+        #expect(Set(store.runs.map(\.id)) == ["k-recent", "k-live", "r-0000000000000001"])
+        #expect(store.listedSince == "24h")
+    }
+
+    @Test func anotherRangesLedgerListSaysNothingOfTheLastRangesSink() throws {
+        // The day's sink did not answer; the week's ledger list is not
+        // the day's, so the day's word on the sink goes with it.
+        store.runsSince = "24h"
+        _ = try applyList(#"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the sink did not answer within 30s"}}"#)
+        #expect(store.runsSink?.shouldWarn == true)
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.runsSink?.shouldWarn == true, "the same range's ledger list keeps it")
+        store.runsSince = "7d"
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.runsSink == nil)
+    }
+
+    @Test func aListAskedBeforeANewerOneIsDropped() throws {
+        let sinkAsk = store.beginRunList()
+        store.runsSince = "24h"
+        let ledgerAsk = store.beginRunList(sink: false)
+        let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.ledgerList(recent)), asked: ledgerAsk)
+        // The sink's list of the range before comes late.
+        let late = store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(
+            recent, Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Error", exitCode: 1))), asked: sinkAsk)
+        #expect(!store.awaits(sinkAsk))
+        #expect(late.isEmpty)
+        #expect(store.runs.map(\.id) == ["k-recent"])
+        #expect(store.listedSince == "24h")
+        #expect(store.runsSink == nil)
+    }
+
+    @Test func abandoningAnOvertakenListKeepsTheNewOnesEvents() throws {
+        let first = store.beginRunList(sink: false)
+        let second = store.beginRunList()
+        store.abandonRunList(first)
+        // The stream says it runs while the list, which says not yet, is
+        // asked for: done again over the list.
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "started"))),
+                           asked: second)
+        #expect(store.runs.map(\.state) == [.running])
     }
 
     @Test func aNarrowerRangeDropsTheRunsItsListLacks() throws {

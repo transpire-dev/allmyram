@@ -25,11 +25,12 @@ import (
 // two intervals.
 const QuietAfter = 2 * runner.DefaultHeartbeatInterval
 
-// SinkBudget is all the time Runs and Health give the sink, connecting included.
+// SinkBudget is all the time Runs and Health give the sink, connecting
+// included, unless a RunsFilter gives its own.
 const SinkBudget = 10 * time.Second
 
-// SinkQueryBudget is all the time one query of `allmyram sink-query`, or of
-// serve's output, gives the sink, connecting included.
+// SinkQueryBudget is all the time one query of `allmyram sink-query`, or
+// serve's output and run list, gives the sink, connecting included.
 const SinkQueryBudget = 30 * time.Second
 
 // Laptop is what a Hoard reads the laptop's keys and reaches the sink
@@ -166,6 +167,12 @@ func (h *Hoard) currentSink() (string, error) {
 // caller wrapped around it; for any other, a failed CurrentSink included,
 // its text.
 func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
+	return h.sinkStatusWithin(name, err, h.budget)
+}
+
+// sinkStatusWithin is sinkStatus for a query given budget in place of
+// h.budget.
+func (h *Hoard) sinkStatusWithin(name string, err error, budget time.Duration) SinkStatus {
 	switch {
 	case err == nil:
 		return SinkStatus{Name: name, Asked: true, Answered: true}
@@ -182,7 +189,7 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 	case errors.Is(err, context.DeadlineExceeded):
 		// Put the budget in place of the context's words, keeping any the
 		// caller wrapped around them.
-		late := fmt.Sprintf("the sink did not answer within %s", h.budget)
+		late := fmt.Sprintf("the sink did not answer within %s", budget)
 		msg := strings.Replace(err.Error(), context.DeadlineExceeded.Error(), late, 1)
 		if !strings.Contains(msg, late) {
 			msg = late

@@ -81,6 +81,9 @@ type RunsFilter struct {
 	Runner  string
 	State   string // one of the five states
 	NoSink  bool   // read the ledger alone
+	// SinkBudget is all the time the sink is given, connecting included;
+	// zero for the Hoard's own, SinkBudget.
+	SinkBudget time.Duration
 }
 
 // runsQuery is the state of one call to Runs.
@@ -137,12 +140,18 @@ func (q *runsQuery) runs(ctx context.Context) RunList {
 
 	if f.NoSink {
 		// Reading the name touches only the laptop's files, never the sink.
-		// A name that cannot be found is left out.
+		// A laptop with no sink says so, so a reader knows that asking
+		// with the sink would add nothing; a name that cannot be found is
+		// left out.
 		name, err := h.currentSink()
-		if err != nil {
-			name = ""
+		switch {
+		case errors.Is(err, ErrNoSink):
+			q.list.Sink = SinkStatus{Skipped: err.Error()}
+		case err != nil:
+			q.list.Sink = SinkStatus{Skipped: "not asked (--no-sink)"}
+		default:
+			q.list.Sink = SinkStatus{Name: name, Skipped: "not asked (--no-sink)"}
 		}
-		q.list.Sink = SinkStatus{Name: name, Skipped: "not asked (--no-sink)"}
 	} else {
 		runs = q.askSink(ctx, runs)
 	}
@@ -171,14 +180,19 @@ func (h *Hoard) newRunsQuery(f RunsFilter) *runsQuery {
 	}
 }
 
-// askSink asks the sink, within h.budget, how each of runs ended and which
+// budget is the time the sink is given: the filter's, else the Hoard's.
+func (q *runsQuery) budget() time.Duration {
+	return cmp.Or(q.f.SinkBudget, q.h.budget)
+}
+
+// askSink asks the sink, within q.budget(), how each of runs ended and which
 // runs are active, and returns the runs selected again with what it
 // answered: q.lines folded, with the live runs marked and those from
 // elsewhere added. q.list.Sink says how the asking went.
 func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 	name, err := q.h.currentSink()
 	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, q.h.budget)
+		ctx, cancel := context.WithTimeout(ctx, q.budget())
 		defer cancel()
 		err = q.askEndings(ctx, runs)
 		runs = q.selectRuns()
@@ -192,7 +206,7 @@ func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 			err = aerr
 		}
 	}
-	q.list.Sink = q.h.sinkStatus(name, err)
+	q.list.Sink = q.h.sinkStatusWithin(name, err, q.budget())
 	return runs
 }
 

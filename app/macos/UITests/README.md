@@ -20,9 +20,28 @@ or `HoardPreviews/`:
   frame in `launchViaMenuBar`, and cropped pixel stability in
   `HoardScreenshots.screen`). Do not add new ones.
 
+## Bounded runs that say where they are
+
+A run takes 1 to 4 minutes and holds the runner's Mac while it lasts, so
+`run-ui` bounds it: `xcodebuild` fails a test after 3 minutes (5 at most)
+and still hands back the result bundle, and `allmyram run --time-limit 30m`
+stops the job, which `run-ui` then says. While the tests run, each test's
+start and end stream to the terminal (and so to Hoard and the sink);
+`xcodebuild`'s whole output is in the guest's `build/xcode.log`, handed
+back with the result bundle when the tests fail. A job stopped at its
+30 minutes may hand nothing back: what it printed is the record. `just app-e2e-local` sets no job limit of its own, only the per-test
+ones (CI's job has its own timeout), and a failure there prints the whole
+log, since nothing hands it back.
+
+A `fakeserve` route the app waits on must answer: give it a `delay_ms` (at
+most 5000), never a hold file nothing creates. An answer that never comes
+leaves a spinner turning, and XCUITest waits for the app to be idle before
+each look, so the test crawls; a failure message that lists every text in a
+long table makes that hours.
+
 ## Suites and recipes
 
-- **`HoardE2ETests`** (`just app-e2e-fast`): 4 fast `fakeserve` layout and
+- **`HoardE2ETests`** (`just app-e2e-fast`): 5 fast `fakeserve` layout and
   filter tests. `testTabSwitcherStaysPutAcrossTabs` exercises the real menu bar
   status item; the remaining tests pass `HOARD_E2E_OPEN_WINDOW=1` (a
   `#if DEBUG`-only hook guarded from Release builds by `../bundle.sh`) to open

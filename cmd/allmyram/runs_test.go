@@ -157,8 +157,10 @@ func TestRunsJSON(t *testing.T) {
 			t.Errorf("run %d state %q, want %q", i, r.State, state)
 		}
 	}
-	if list.Sink.Asked || list.Sink.Error != "" || list.Sink.Skipped != "not asked (--no-sink)" {
-		t.Errorf("sink %+v, want not asked (--no-sink)", list.Sink)
+	// This laptop has no sink, which the ledger's list says whatever
+	// --no-sink asks.
+	if list.Sink.Asked || list.Sink.Error != "" || list.Sink.Skipped != "the laptop has no sink" {
+		t.Errorf("sink %+v, want the laptop has no sink", list.Sink)
 	}
 }
 

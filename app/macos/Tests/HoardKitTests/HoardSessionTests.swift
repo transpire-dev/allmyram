@@ -16,6 +16,8 @@ import Testing
             "GET /v1/hoard": (200, Fixture.health(verdict: "ok", problems: [])),
             "GET /v1/runs": (200, Fixture.runList.replacingOccurrences(
                 of: #""answered":false,"day_key_busy":true"#, with: #""answered":true,"day_key_busy":false"#)),
+            // The ledger's list, asked first, at once.
+            "GET /v1/runs?sink=0": (200, Fixture.ledgerList(Fixture.endedRun)),
         ]
         sc.events = [Fixture.snapshot(Fixture.health(verdict: "ok", problems: []))]
         return sc
@@ -98,8 +100,10 @@ import Testing
         if case .sinkLost = session.store.freshness {} else { Issue.record("not sinkLost: \(session.store.freshness)") }
     }
 
+    /// How many run lists were asked of the sink too: each read asks the
+    /// ledger's list first.
     func listsAsked(_ control: FakeControl) async throws -> Int {
-        try await control.log().requests.filter { $0.path == "/v1/runs" }.count
+        try await control.log().requests.filter { $0.path == "/v1/runs" && !$0.query.contains("sink=0") }.count
     }
 
     @Test func refreshesThatComeTogetherShareAQueuedRead() async throws {
@@ -109,7 +113,7 @@ import Testing
         defer { Task { await session.stop() } }
         try await waitUntil("serve is ready") { session.client != nil }
         let control = FakeControl(ready: try #require(session.client).ready)
-        try await waitUntil("the first list is read") { !session.store.runs.isEmpty && session.runListWaiters == 0 }
+        try await waitUntil("the first list is read") { session.store.runsSink != nil && session.runListWaiters == 0 && session.runsSinkAwaitedSince == nil }
 
         // The next list is held until the test lets it go: the first
         // refresh's read is in flight while the other four come, so they
@@ -125,6 +129,314 @@ import Testing
         await first.value
         for t in rest { await t.value }
         #expect(try await listsAsked(control) - before == 2)
+    }
+
+    // MARK: the ledger's list, then the sink's
+
+    func runQueries(_ control: FakeControl) async throws -> [String] {
+        try await control.log().requests.filter { $0.path == "/v1/runs" }.map(\.query)
+    }
+
+    /// A session whose first list has been read, its clock at `now`.
+    func readSession(_ sc: Scenario, now: @escaping @MainActor () -> Date = Date.init) async throws -> (HoardSession, FakeControl) {
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options, now: now)
+        session.start()
+        try await waitUntil("serve is ready") { session.client != nil }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        // The ledger's list comes first, with nothing awaited until the
+        // stream's first event asks the sink's.
+        try await waitUntil("the first list is read") {
+            session.store.runsSink != nil && session.runListWaiters == 0 && session.runsSinkAwaitedSince == nil
+        }
+        return (session, control)
+    }
+
+    @Test func showsTheLedgersListThenWaitsForTheSinks() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        #expect(session.runsSinkTook == 0)
+
+        // The ledger knows k1 not yet started; the sink, held, knows it
+        // runs and a run from elsewhere. A second read queues behind.
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: Fixture.ledgerList(Fixture.ownRun(key: "k1", runId: "r-1", state: "started")))
+        let first = sc.holdFile("first"), second = sc.holdFile("second")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(
+            Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true), Fixture.runningElsewhere), hold: first)
+        now = Date(timeIntervalSince1970: 100)
+        let before = try await runQueries(control).count
+        let one = Task { await session.refreshRuns() }
+        try await eventually("the sink's list is asked") { try await runQueries(control).count == before + 2 }
+        #expect(try await runQueries(control).suffix(2) == ["sink=0", ""], "the ledger's list first")
+        #expect(session.store.runs.contains { $0.id == "k1" && $0.state == .started }, "shown before the sink answers")
+        #expect(session.runsSinkAwaitedSince == Date(timeIntervalSince1970: 100))
+        #expect(session.runsSinkTook == nil)
+
+        let two = Task { await session.refreshRuns() }
+        try await waitUntil("the second waits") { session.runListWaiters == 2 }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(
+            Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true), Fixture.runningElsewhere), hold: second)
+        now = Date(timeIntervalSince1970: 103)
+        try Data().write(to: first)
+        await one.value
+        #expect(session.store.runs.contains { $0.id == "k1" && $0.state == .running })
+        #expect(session.store.runs.contains { $0.elsewhere })
+        try await eventually("the second read waits for the sink") { try await runQueries(control).count == before + 4 }
+        // Waiting since the first began, through the second's ledger list.
+        #expect(session.runsSinkAwaitedSince == Date(timeIntervalSince1970: 100))
+        #expect(session.store.runs.contains { $0.id == "k1" && $0.state == .running }, "the ledger's list takes nothing the sink gave")
+        now = Date(timeIntervalSince1970: 112.8)
+        try Data().write(to: second)
+        await two.value
+        #expect(session.runsSinkAwaitedSince == nil)
+        // The same span the bar counted: from the first sink request
+        // through the read queued behind it.
+        #expect(abs((session.runsSinkTook ?? 0) - 12.8) < 1e-6)
+    }
+
+    @Test func aSinkThatDoesNotAnswerLeavesTheLedgersList() async throws {
+        let (session, control) = try await readSession(scenario())
+        defer { Task { await session.stop() } }
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: Fixture.ledgerList(Fixture.ownRun(key: "k1", runId: "r-1", state: "started")))
+        try await control.route("GET /v1/runs", status: 200, body: #"{"runs":[\#(Fixture.ownRun(key: "k1", runId: "r-1", state: "started"))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the sink did not answer within 30s"}}"#)
+        await session.refreshRuns()
+        #expect(session.runsError == nil)
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(session.runsSinkTook == nil)
+        #expect(session.store.runsSink?.error == "the sink did not answer within 30s")
+        #expect(session.store.runs.contains { $0.id == "k1" })
+
+        // serve itself failing the sink's request says the sink's list
+        // could not be read; the ledger's list was, and stays on show.
+        try await control.route("GET /v1/runs", status: 502, body: #"{"error":"serve broke"}"#)
+        await session.refreshRuns()
+        #expect(session.runsError == nil)
+        #expect(session.runsSinkError?.contains("serve broke") == true)
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(session.store.runs.contains { $0.id == "k1" })
+
+        // A sink list read again clears it.
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.ownRun(key: "k1", runId: "r-1", state: "running", live: true)))
+        await session.refreshRuns()
+        #expect(session.runsSinkError == nil)
+    }
+
+    @Test func aFailedLedgerListAsksNothingOfTheSink() async throws {
+        let (session, control) = try await readSession(scenario())
+        defer { Task { await session.stop() } }
+        try await control.route("GET /v1/runs?sink=0", status: 502, body: #"{"error":"the ledger could not be read"}"#)
+        let before = try await runQueries(control).count
+        await session.refreshRuns()
+        #expect(session.runsError != nil)
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(session.runsSinkTook == nil)
+        #expect(try await runQueries(control).count == before + 1)
+    }
+
+    @Test func aLaptopWithNoSinkIsAskedOnce() async throws {
+        let (session, control) = try await readSession(scenario())
+        defer { Task { await session.stop() } }
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        let before = try await runQueries(control).count
+        await session.refreshRuns()
+        #expect(try await runQueries(control).suffix(from: before) == ["sink=0"])
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(session.runsSinkTook == nil)
+        #expect(session.runsError == nil)
+    }
+
+    @Test func aSinkWhoseNameCannotBeReadIsAskedWhy() async throws {
+        let (session, control) = try await readSession(scenario())
+        defer { Task { await session.stop() } }
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#)
+        try await control.route("GET /v1/runs", status: 200, body: #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":true,"answered":false,"day_key_busy":false,"error":"owner.pub is missing"}}"#)
+        let before = try await runQueries(control).count
+        await session.refreshRuns()
+        #expect(try await runQueries(control).suffix(from: before) == ["sink=0", ""])
+        #expect(session.store.runsSink?.error == "owner.pub is missing")
+    }
+
+    @Test func anotherRangeChosenWhileTheLedgersListComesAsksTheSinkOnlyOfIt() async throws {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("ledger")
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: hold)
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun))
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        let before = try await runQueries(control).count
+        let day = Task { await session.refreshRuns() }
+        try await eventually("the day's ledger list is asked") { try await runQueries(control).count == before + 1 }
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await waitUntil("the week's read waits") { session.runListWaiters == 2 }
+        try Data().write(to: hold)
+        await day.value
+        await week.value
+        #expect(try await runQueries(control).suffix(from: before) == ["sink=0", "since=7d&sink=0", "since=7d"])
+        #expect(session.store.listedSince == "7d")
+        #expect(session.runsSinkAwaitedSince == nil)
+    }
+
+    @Test func anotherRangeDoesNotWaitForTheSinksListOfTheLast() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("never")
+        defer { try? Data().write(to: hold) } // so fakeserve's held answer ends
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
+        let before = try await runQueries(control).count
+        let day = Task { await session.refreshRuns() }
+        try await eventually("the sink's list is asked") { try await runQueries(control).count == before + 2 }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun))
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        now = Date(timeIntervalSince1970: 5)
+        // Never let go: the day's sink list is dropped for the week's.
+        await session.refreshRuns()
+        await day.value
+        #expect(try await runQueries(control).suffix(2) == ["since=7d&sink=0", "since=7d"])
+        #expect(session.store.listedSince == "7d")
+        #expect(session.store.runsSink?.answered == true)
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(session.runsError == nil)
+        // The week's sink answered at once: its clock started with its own
+        // request, not the day's.
+        #expect(session.runsSinkTook == 0)
+    }
+
+    /// A session whose last sink list serve failed to give.
+    func sinkListFailed() async throws -> (HoardSession, FakeControl, Scenario) {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        try await control.route("GET /v1/runs", status: 502, body: #"{"error":"serve broke"}"#)
+        await session.refreshRuns()
+        #expect(session.runsSinkError != nil)
+        return (session, control, sc)
+    }
+
+    @Test func anotherRangeForgetsTheLastRangesSinkFailure() async throws {
+        let (session, control, sc) = try await sinkListFailed()
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("week")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: hold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
+        #expect(session.runsSinkError == nil, "the day's failure is not the week's")
+        try Data().write(to: hold)
+        await week.value
+    }
+
+    @Test func anotherRangeForgetsTheLastRangesWait() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        // A slow day's list leaves a time; another day's list is awaited.
+        let slow = sc.holdFile("slow")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: slow)
+        let day = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited") { session.runsSinkAwaitedSince != nil }
+        now = Date(timeIntervalSince1970: 4)
+        try Data().write(to: slow)
+        await day.value
+        #expect(session.runsSinkTook == 4)
+        let never = sc.holdFile("never")
+        defer { try? Data().write(to: never) }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: never)
+        let again = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited again") { session.runsSinkAwaitedSince != nil }
+
+        let weekHold = sc.holdFile("week")
+        defer { try? Data().write(to: weekHold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: weekHold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
+        #expect(session.runsSinkAwaitedSince == nil, "the day's wait is not the week's")
+        try Data().write(to: weekHold)
+        await again.value
+        await week.value
+    }
+
+    @Test func anotherRangeForgetsTheLastRangesTime() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        let slow = sc.holdFile("slow")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: slow)
+        let day = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited") { session.runsSinkAwaitedSince != nil }
+        now = Date(timeIntervalSince1970: 4)
+        try Data().write(to: slow)
+        await day.value
+        #expect(session.runsSinkTook == 4)
+
+        let weekHold = sc.holdFile("week")
+        defer { try? Data().write(to: weekHold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: weekHold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await eventually("the week's ledger list is asked") { try await runQueries(control).last == "since=7d&sink=0" }
+        #expect(session.runsSinkTook == nil, "the day's time is not the week's")
+        try Data().write(to: weekHold)
+        await week.value
+    }
+
+    @Test func aNewServeForgetsTheLastServesSink() async throws {
+        let (session, _, _) = try await sinkListFailed()
+        defer { Task { await session.stop() } }
+        let old = try #require(session.client).ready
+        // A second start, as when the owner sets another allmyram, gives no
+        // exit for the first serve.
+        session.start()
+        try await waitUntil("the new serve is ready") { session.client != nil && session.client?.ready != old }
+        #expect(session.runsSinkError == nil)
+    }
+
+    @Test func aNewServeStartsWithNothingAwaited() async throws {
+        let sc = scenario()
+        var now = Date(timeIntervalSince1970: 0)
+        let (session, control) = try await readSession(sc, now: { now })
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("never")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
+        let read = Task { await session.refreshRuns() }
+        try await waitUntil("the sink is awaited") { session.runsSinkAwaitedSince != nil }
+        let old = try #require(session.client).ready
+        now = Date(timeIntervalSince1970: 50)
+        session.start()
+        try await waitUntil("the new serve is ready") { session.client != nil && session.client?.ready != old }
+        // The new serve may already be asking its own sink, from 50; the
+        // old serve's wait, from 0, is gone.
+        #expect(session.runsSinkAwaitedSince.map { $0 == now } ?? true)
+        await read.value
+    }
+
+    @Test func stoppingWhileTheSinkIsAwaitedLeavesNothingWaiting() async throws {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        let hold = sc.holdFile("never")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
+        let before = try await runQueries(control).count
+        let read = Task { await session.refreshRuns() }
+        try await eventually("the sink's list is asked") { try await runQueries(control).count == before + 2 }
+        let sink = session.store.runsSink
+        await session.stop()
+        await read.value
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(session.runsError == nil)
+        #expect(session.store.runsSink == sink)
     }
 
     @Test func stopWhileAStartIsOnItsWayLeavesNoServe() async throws {
@@ -164,6 +476,37 @@ import Testing
         try await eventually("the list is asked") { try await listsAsked(control) == 1 }
     }
 
+    @Test func showsTheLedgersListBeforeTheStreamsFirstEvent() async throws {
+        // A new serve's stream gives its first event once the sink has
+        // answered or failed, which on a slow link takes seconds; the
+        // ledger's list does not wait for it.
+        // Until then no sink request has been made, so nothing says the
+        // sink is awaited; the clock starts with the sink's request.
+        var sc = scenario()
+        sc.events = []
+        var now = Date(timeIntervalSince1970: 0)
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options, now: { now })
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the ledger's list") { session.store.ledger != nil }
+        #expect(session.store.runs.map(\.id) == ["k-ended"])
+        #expect(session.runsSinkAwaitedSince == nil, "no sink request is under way")
+        let control = FakeControl(ready: try #require(session.client).ready)
+        #expect(try await listsAsked(control) == 0)
+        let hold = sc.holdFile("sink")
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
+        now = Date(timeIntervalSince1970: 10)
+        try await control.send(Fixture.snapshot())
+        try await eventually("the list with the sink") { try await listsAsked(control) == 1 }
+        try await waitUntil("the sink is awaited") { session.runsSinkAwaitedSince != nil }
+        #expect(session.runsSinkAwaitedSince == Date(timeIntervalSince1970: 10))
+        now = Date(timeIntervalSince1970: 13.1)
+        try Data().write(to: hold)
+        try await waitUntil("the sink's list taken") { session.store.runsSink?.answered == true && session.runListWaiters == 0 }
+        #expect(session.runsSinkAwaitedSince == nil)
+        #expect(abs((session.runsSinkTook ?? 0) - 3.1) < 1e-6)
+    }
+
     @Test func readsTheRunListAgainWhenTheSinkComesBack() async throws {
         // The stream starts without the sink, and so does the first list.
         var sc = scenario()
@@ -197,7 +540,8 @@ import Testing
 
     @Test func aSnapshotDuringAReadThatLacksTheSinkReadsAgainAfterIt() async throws {
         let sc = scenario()
-        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        var now = Date(timeIntervalSince1970: 0)
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options, now: { now })
         session.start()
         defer { Task { await session.stop() } }
         try await waitUntil("serve is ready") { session.client != nil }
@@ -208,17 +552,22 @@ import Testing
         let hold = sc.holdFile("runs")
         try await control.route("GET /v1/runs", status: 200, body: Fixture.runList, hold: hold)
         let before = try await listsAsked(control)
+        now = Date(timeIntervalSince1970: 100)
         let read = Task { await session.refreshRuns() }
         try await eventually("the read is in flight") { try await listsAsked(control) == before + 1 }
         try await control.send(Fixture.snapshot())
         try await control.send(Fixture.runEvent(#"{"key":"marker","state":"no_reply"}"#))
         try await waitUntil("the snapshot is taken") { session.store.runs.contains { $0.id == "marker" } }
         try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun))
+        now = Date(timeIntervalSince1970: 103)
         try Data().write(to: hold)
         await read.value
         try await waitUntil("the list with the sink") { session.store.runsSink?.answered == true }
         try await waitUntil("no read under way") { session.runListWaiters == 0 }
         #expect(try await listsAsked(control) == before + 2)
+        // One wait from the first read's sink request through the read
+        // again, which the sink answered at once.
+        #expect(abs((session.runsSinkTook ?? 0) - 3) < 1e-6)
     }
 
     @Test func aSnapshotDuringAReadWithTheSinkReadsNoMore() async throws {
@@ -262,19 +611,20 @@ import Testing
         try await waitUntil("the first list") { session.store.runsSink?.answered == true && session.runListWaiters == 0 }
         try await control.route("GET /v1/runs", status: 500, body: #"{"error":"boom"}"#)
         await session.refreshRuns()
-        #expect(session.runsError != nil)
+        #expect(session.runsSinkError != nil)
         #expect(session.store.runsSink?.answered == true, "the held list still had the sink")
 
         try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.ownRun(key: "k-after", state: "no_reply")))
         try await control.send(Fixture.snapshot())
         try await waitUntil("the list is read") {
-            session.runsError == nil && session.store.runs.contains { $0.id == "k-after" }
+            session.runsSinkError == nil && session.store.runs.contains { $0.id == "k-after" }
         }
     }
 
     @Test func tellsOnceOfARunThatEndedWhileServeWasGone() async throws {
         var sc = scenario()
         sc.routes["GET /v1/runs"] = (200, Fixture.list(Fixture.ownRun(key: "k-1", runId: "r-1", state: "running")))
+        sc.routes["GET /v1/runs?sink=0"] = (200, Fixture.ledgerList(Fixture.ownRun(key: "k-1", runId: "r-1", state: "started")))
         let session = HoardSession(configuration: try sc.configuration(),
                                    store: HoardStore(notifyEndingsAfter: .distantPast), streamOptions: options)
         var notices: [Notice] = []
@@ -333,9 +683,11 @@ import Testing
         #expect(notices.count == 1, "after a restart: \(notices)")
     }
 
-    /// The `since` of each run list asked of this serve, in order.
+    /// The `since` of each run list asked of this serve with the sink, in
+    /// order.
     func sincesAsked(_ ready: Ready) async throws -> [String] {
-        try await FakeControl(ready: ready).log().requests.filter { $0.path == "/v1/runs" }.map(\.query)
+        try await FakeControl(ready: ready).log().requests
+            .filter { $0.path == "/v1/runs" && !$0.query.contains("sink=0") }.map(\.query)
     }
 
     @Test func everyRunListIsAskedForTheStoresRange() async throws {

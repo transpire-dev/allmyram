@@ -16,7 +16,7 @@ usage() {
     echo "       just app-e2e-local [XCODEBUILD_ARGS...]           (run-ui local)"
     echo "       just app-screenshots [SHOTS...] [--light|--dark]  (run-ui screenshots)"
     echo "app-e2e runs HoardE2ETests and HoardSetupE2ETests in an allmyram macOS guest."
-    echo "app-e2e-fast runs only the 4 fast fakeserve UI tests (HoardE2ETests)."
+    echo "app-e2e-fast runs only the fast fakeserve UI tests (HoardE2ETests)."
     echo "When tests fail, the result bundle is fetched to build/app-e2e/."
     echo "app-screenshots takes the docs' pictures in a guest, into build/app-screenshots/RUN/."
     echo "  Default shots: ${DEFAULT_SHOTS[*]} (plus optional: run-window)."
@@ -26,6 +26,37 @@ usage() {
     echo "Set ALLMYRAM_CLIENT or ALLMYRAM_CONFIG to override the client or config."
     echo "app-e2e-local runs the tests on this machine, from this checkout, and refuses"
     echo "unless it is a VM, such as GitHub's macOS runners. It needs Go and XcodeGen."
+}
+
+# A whole run takes 1 to 4 minutes, and a hung one holds the runner's Mac,
+# so each is bounded. A test gets 3 minutes (the slowest, setting a laptop
+# up, waits at most 2 for init), and none more than 5; one past it fails
+# and the result bundle still comes back. The job's 30 minutes are a
+# backstop for a hang outside any test, with room for a build in the guest
+# when its Xcode differs from this Mac's.
+test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowance 180
+    -maximum-test-execution-time-allowance 300)
+job_time_limit=30m
+
+# Whether a failure's build/xcode.log goes back as an artifact: only the
+# guest modes arrange that.
+log_is_handed_back=0
+
+# What of xcodebuild's output is shown as it comes: each test's start and
+# end, the counts, and errors. The rest is xcodebuild's and macOS's chatter,
+# kept whole in build/xcode.log and handed back when the tests fail.
+progress_lines="^Test (Case|Suite) '|Executed [0-9]+ tests?|^\*\* |error:"
+
+# Runs xcodebuild with these arguments, keeping all it says in
+# build/xcode.log and showing progress_lines as they come, so a run that
+# hangs says where. Returns xcodebuild's status.
+xcodebuild_streamed() {
+    local status
+    set +e
+    xcodebuild "$@" 2>&1 | tee build/xcode.log | grep --line-buffered -E "$progress_lines"
+    status=${PIPESTATUS[0]}
+    set -e
+    return "$status"
 }
 
 xcode_major_minor() {
@@ -202,25 +233,33 @@ EOF
         shopt -u nullglob
         local patched="build/e2e-products/.patched.xctestrun"
         python3 app/macos/UITests/patch-xctestrun.py --in "${runs[0]}" --out "$patched"
-        xcodebuild test-without-building -quiet -xctestrun "$patched" \
-            -destination 'platform=macOS,arch=arm64' \
+        xcodebuild_streamed test-without-building -xctestrun "$patched" \
+            -destination 'platform=macOS,arch=arm64' "${test_time_limit[@]}" \
             -resultBundlePath build/e2e-derived/Logs/Test/Hoard.xcresult \
-            "$@" > build/xcode.log 2>&1 || status=$?
+            "$@" || status=$?
         rm -f "$patched"
     else
-        xcodebuild "$action" -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived \
-            "$@" > build/xcode.log 2>&1 || status=$?
+        xcodebuild_streamed "$action" -project app/macos/Hoard.xcodeproj -scheme Hoard \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived "${test_time_limit[@]}" \
+            "$@" || status=$?
     fi
 
     if [[ $status != 0 ]]; then
-        cat build/xcode.log >&2
+        # The guest modes hand the whole log back with the result bundle
+        # (hand_back_failure); in local mode, as on CI, this is the only
+        # place it can be read.
+        if [[ $log_is_handed_back == 1 ]]; then
+            echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
+            tail -n 40 build/xcode.log >&2
+        else
+            echo "run-ui: xcodebuild exited with status $status; build/xcode.log:" >&2
+            cat build/xcode.log >&2
+        fi
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         rm -rf "$root"
         exit "$status"
     fi
     rm -rf "$root"
-    grep -Ev "IDELaunchParametersSnapshot: (debugger version lookup failed for path '<nil>': noURL|no debugger version)$|IDETestOperationsObserverDebug:|^Testing started$|^$" build/xcode.log || [[ $? == 1 ]]
     xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json
     passed=$(plutil -extract passedTests raw build/summary.json)
     total=$(plutil -extract totalTestCount raw build/summary.json)
@@ -233,6 +272,7 @@ EOF
 hand_back_failure() {
     [[ $1 != 0 ]] || return 0
     cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
+    cp build/xcode.log "$ALLMYRAM_ARTIFACTS/" 2>/dev/null || true
 }
 
 # Takes the pictures and hands them back under the names the tests gave them.
@@ -322,6 +362,7 @@ case $mode in
         [[ $(/usr/sbin/sysctl -n hw.model) == VirtualMac* ]] || { echo "Expected a macOS VM" >&2; exit 1; }
         shift
         trap 'hand_back_failure $?' EXIT
+        log_is_handed_back=1
         if [[ $mode == guest-screenshots ]]; then
             take_screenshots "$@"
         elif can_use_prebuilt; then
@@ -469,8 +510,13 @@ else
     guest_args=("$@")
 fi
 
-"$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos \
-    --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" ${guest_args[@]+"${guest_args[@]}"}
+status=0
+"$client" run ${config[@]+"${config[@]}"} --runner "$runner" --target macos --time-limit "$job_time_limit" \
+    --artifacts-dir "$fetched" -- /bin/bash app/macos/UITests/run-ui "$guest" ${guest_args[@]+"${guest_args[@]}"} || status=$?
+if [[ $status == 124 ]]; then
+    echo "run-ui: the job hit its $job_time_limit time limit and was stopped: a test hung, or the guest was slow. What it printed is above." >&2
+fi
+[[ $status == 0 ]] || exit "$status"
 if [[ $mode == screenshots ]]; then
     # A failed download is only a warning from allmyram run.
     for shot in "${shots[@]}"; do

@@ -57,6 +57,19 @@ with a Set Up button in place of the runs. Adding runners is done with the
     shows only while it runs, unless an `allmyram attach` on this laptop
     saw it end.
 
+    The list shows this laptop's own record of its runs at once; the
+    sink's figures, such as how each run ended, what runs now and runs
+    from elsewhere, follow when it answers. If they take more than a
+    moment, the end of the filter bar shows a spinner and **Waiting for
+    the sink…**, counting the seconds once one has passed; in a narrow
+    window it shows the spinner and the seconds alone. Once the figures
+    come, a wait of a second or more is said beside the count, as in
+    **84 runs · sink took 2.1s**, or in the count's tooltip where there
+    is no room. If the sink does not answer, a warning under the filters
+    says **Without the sink's figures** and why; if `allmyram serve`
+    itself fails to give the list with them, it says **The sink's figures
+    could not be read** and why. Either way the runs on show stay.
+
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you
     want a fresh day key now, as before leaving agents running overnight:

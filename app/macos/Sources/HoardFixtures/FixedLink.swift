@@ -14,6 +14,9 @@ public final class FixedLink: ServeLink {
     public var serve: ServeUpdate?
     public var client: APIClient? { nil }
     public var runsError: String?
+    public var runsSinkError: String?
+    public var runsSinkAwaitedSince: Date?
+    public var runsSinkTook: TimeInterval?
     /// How many times the run list was asked to be read again.
     public private(set) var refreshes = 0
 
