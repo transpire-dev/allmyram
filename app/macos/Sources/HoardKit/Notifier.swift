@@ -30,7 +30,7 @@ public struct NotifierState: Hashable, Sendable {
     /// The keys of runs told of as past their usual time, or settled
     /// without it, as one already past it when first seen.
     public var overdueKeys: Set<String> = []
-    /// The keys of the runs held this session.
+    /// The keys of runs seen with an `overdue_at` this session.
     public var seenKeys: Set<String> = []
 
     public init(notBefore: Date? = nil) {
@@ -67,15 +67,15 @@ public enum Notifier {
     /// outage that the run may have ended in.
     ///
     /// Call with every run held, after each change and when `overdue_at`
-    /// comes: a run is first seen at the first call that holds it. One
-    /// already past its `overdue_at` then, as when Hoard starts or a list
-    /// brings it, is settled and not told of: that is history, and its row
-    /// says it. Once a run has been seen, an `overdue_at` that comes or
-    /// moves later is news, judged at `now`; still told of once.
+    /// comes. A run already past its `overdue_at` at the first call that
+    /// holds it with one, as when Hoard starts, a list brings it, or its
+    /// usual time arrives mid-run, is settled and not told of: that is
+    /// history, and its row says it. After that an `overdue_at` that moves
+    /// is judged at `now`; still told of once.
     public static func notice(overdue run: Run, at now: Date, current: Bool, state: inout NotifierState) -> Notice? {
-        guard let key = run.key else { return nil }
+        guard let key = run.key, let due = run.overdueAt else { return nil }
         let firstSight = state.seenKeys.insert(key).inserted
-        guard let due = run.overdueAt, !state.overdueKeys.contains(key) else { return nil }
+        guard !state.overdueKeys.contains(key) else { return nil }
         if firstSight, isBefore(due, now) {
             state.overdueKeys.insert(key)
             return nil
@@ -84,6 +84,12 @@ public enum Notifier {
         state.overdueKeys.insert(key)
         return .runOverdue(run)
     }
+
+    /// How long, in seconds, word that a run runs stays fresh: two of a
+    /// runner's 30-second heartbeats (runner.DefaultHeartbeatInterval), as
+    /// a runner is up for that long after one (hoard.QuietAfter). A
+    /// notice due when no word is fresh waits for the next heartbeat.
+    public static let heardRunningFor: TimeInterval = 60
 
     /// When a run held may next be told of as past its usual time: just
     /// after the earliest `overdue_at` to come of a running run not yet

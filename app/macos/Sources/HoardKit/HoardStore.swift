@@ -68,20 +68,20 @@ public final class HoardStore {
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
-    /// The run IDs the sink has said are running since the stream was last
-    /// lost, either way: a row held from before is as it was then, and its
-    /// run may have ended meanwhile. Only what comes while the picture is
-    /// live counts, from a run event, an up runner's heartbeat or a fresh
-    /// snapshot, or a list asked of the sink since the loss and the last
-    /// snapshot.
-    @ObservationIgnored private var heardRunning: Set<String> = []
-    /// The next snapshot is the one serve held, which it sends first on a
-    /// new stream, before the `disconnected` it may also hold: what it
-    /// lists may be from before an outage. A snapshot after `connected`,
-    /// or after another snapshot, is fresh.
-    @ObservationIgnored private var heldSnapshotNext = false
-    /// The list awaited was asked since the stream was last lost.
-    @ObservationIgnored private var askedSinceLost = false
+    /// When, by `now`, an up runner's heartbeat listing each run ID last
+    /// reached the store since the stream was last lost: the word that
+    /// the run still runs. A row held as running can be from before an
+    /// outage or a sleep, its run ended since; only fresh word
+    /// (`Notifier.heardRunningFor`) counts. Snapshots, lists and run
+    /// events do not refresh it: serve sends the snapshot it held when a
+    /// stream opens, watch sends run events from the ledger with the last
+    /// reading it had, and a list may be read from the sink before an
+    /// ending reaches it. A runner event is a heartbeat as it arrives:
+    /// watch sends one for each (picture.heartbeat), and serve holds none
+    /// to send again.
+    @ObservationIgnored private var heardRunningAt: [String: Date] = [:]
+    /// The store's clock, for `heardRunningAt`.
+    @ObservationIgnored public let now: @MainActor () -> Date
     /// How many snapshots have come, so an answer to a GET asked before
     /// one is known to be older than it.
     @ObservationIgnored private var snapshots = 0
@@ -110,8 +110,10 @@ public final class HoardStore {
 
     /// Endings before `notifyEndingsAfter`, the time the session began, are
     /// shown but never told of, so a launch does not tell of old endings.
-    public init(notifyEndingsAfter: Date = Date()) {
+    /// `now` is the clock that times when a run was last heard running.
+    public init(notifyEndingsAfter: Date = Date(), now: @escaping @MainActor () -> Date = Date.init) {
         notifier = NotifierState(notBefore: notifyEndingsAfter)
+        self.now = now
     }
 
     /// Applies one event and returns what to tell the owner of.
@@ -122,23 +124,15 @@ public final class HoardStore {
             freshness = .live
             snapshotSinceServeLost = true
             snapshots += 1
-            let fresh = !heldSnapshotNext
-            heldSnapshotNext = false
-            // A snapshot says what runs now, in place of anything heard
-            // before it, as from a list read while the stream was closed
-            // or the sink lost; a list asked before it says no more.
-            // serve's held snapshot says nothing.
-            heardRunning = []
-            askedSinceLost = false
-            if fresh, h.sink.status.answered {
-                heardRunning = Set(h.runners.filter { $0.state == .up }.flatMap { $0.activeRuns.map(\.runId) })
-            }
             return takeHealth(h)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
             guard var h = health else { return [] }
-            if freshness == .live, r.state == .up { heardRunning.formUnion(r.activeRuns.map(\.runId)) }
+            if freshness == .live, r.state == .up {
+                let at = now()
+                for a in r.activeRuns { heardRunningAt[a.runId] = at }
+            }
             if let i = h.runners.firstIndex(where: { $0.name == r.name }) {
                 h.runners[i] = r
             } else {
@@ -150,14 +144,13 @@ public final class HoardStore {
             sortRuns()
             return []
         case .run(_, let r):
-            if freshness == .live, r.state == .running, let id = r.runId { heardRunning.insert(id) }
             sinceListAsked?.append(.run(r))
             put(r)
             sortRuns()
             return Notifier.notice(forRun: r, state: &notifier).map { [$0] } ?? []
         case .disconnected(_, let error, let sink):
             freshness = .sinkLost(error: error, sink: sink)
-            streamLost()
+            heardRunningAt = [:]
             if sink?.laptopHasNoSink == true {
                 // The sink was removed: what only it said is no longer part
                 // of the picture, so runs from elsewhere go, and so do
@@ -172,10 +165,7 @@ public final class HoardStore {
                 sortRuns()
             }
             return []
-        case .connected:
-            heldSnapshotNext = false
-            return []
-        case .unknown:
+        case .connected, .unknown:
             // After connected a snapshot follows at once; until then the
             // picture stays as stale as it was.
             return []
@@ -226,7 +216,6 @@ public final class HoardStore {
         sinceListAsked = []
         askedSince = runsSince
         askedSink = sink
-        askedSinceLost = true
         asks += 1
         return RunListAsk(query: RunsQuery(since: runsSince, sink: sink), number: asks)
     }
@@ -288,9 +277,6 @@ public final class HoardStore {
         let ids = Set(list.runs.map(\.id))
         let since = sinceListAsked != nil ? askedSince : runsSince
         let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
-        if withSink, sinceListAsked == nil || askedSinceLost {
-            heardRunning.formUnion(list.runs.filter { $0.state == .running }.compactMap(\.runId))
-        }
         if ledger == nil {
             prunedSince = since
         } else if since != prunedSince || !heldOnlyPrunedRange {
@@ -364,24 +350,21 @@ public final class HoardStore {
     public func serveLost(_ reason: String) {
         freshness = .serveLost(reason)
         snapshotSinceServeLost = false
-        heldSnapshotNext = true
-        streamLost()
-    }
-
-    /// Nothing the sink said of what runs is current any longer.
-    private func streamLost() {
-        heardRunning = []
-        askedSinceLost = false
+        heardRunningAt = [:]
     }
 
     /// What to tell the owner of at `now` of runs past their usual time
     /// (`Notifier.notice(overdue:)`): a run counts as current only while
-    /// the picture is live and the sink has said it runs since the stream
-    /// was last lost. Call after each change, and at `nextOverdue`.
+    /// the picture is live and an up runner's heartbeat listing it came
+    /// within `Notifier.heardRunningFor` of `now`. Call after each change,
+    /// and at `nextOverdue`.
     public func overdueNotices(at now: Date) -> [Notice] {
         let live = freshness == .live
+        // Word from after `now`, as when the clock is set back, is not
+        // taken as fresh either.
+        heardRunningAt = heardRunningAt.filter { (0...Notifier.heardRunningFor).contains(now.timeIntervalSince($0.value)) }
         return runs.compactMap { r in
-            let current = live && r.runId.map(heardRunning.contains) == true
+            let current = live && r.runId.flatMap { heardRunningAt[$0] } != nil
             return Notifier.notice(overdue: r, at: now, current: current, state: &notifier)
         }
     }

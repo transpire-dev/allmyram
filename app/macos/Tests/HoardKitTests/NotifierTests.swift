@@ -189,12 +189,20 @@ import Testing
         #expect(Notifier.notice(overdue: later, at: try time("2026-12-15T13:41:00Z"), current: true, state: &s) == nil)
     }
 
-    @Test func tellsOfARunWhoseUsualTimeCameAfterItWasFirstSeen() throws {
-        var s = NotifierState()
+    /// The first sight that carries an overdue_at is the first sight for
+    /// the rule: a usual time that arrives once the run is past it is
+    /// history; one that arrives before is told of when passed.
+    @Test func judgesARunByTheFirstSightThatCarriesItsUsualTime() throws {
         let none = try run(Fixture.ownRun(key: "k1", runId: "r-1", state: "running"))
-        #expect(Notifier.notice(overdue: none, at: try time("2026-12-15T13:01:00Z"), current: true, state: &s) == nil)
         let r = try long()
-        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:08:00Z"), current: true, state: &s) == .runOverdue(r))
+        var late = NotifierState()
+        #expect(Notifier.notice(overdue: none, at: try time("2026-12-15T13:01:00Z"), current: true, state: &late) == nil)
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:08:00Z"), current: true, state: &late) == nil)
+        #expect(late.overdueKeys == ["k1"], "settled")
+        var early = NotifierState()
+        #expect(Notifier.notice(overdue: none, at: try time("2026-12-15T13:01:00Z"), current: true, state: &early) == nil)
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:02:00Z"), current: true, state: &early) == nil)
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:08:00Z"), current: true, state: &early) == .runOverdue(r))
     }
 
     @Test func tellsOfARunWhoseUsualTimeMovedEarlierAfterItWasFirstSeen() throws {

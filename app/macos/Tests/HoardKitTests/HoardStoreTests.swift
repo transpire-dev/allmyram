@@ -9,7 +9,15 @@ import Testing
 @Suite struct HoardStoreTests {
     // The fixtures' runs end on 2026-12-15, before any session these tests
     // run in; the tests of that rule make their own store.
-    let store = HoardStore(notifyEndingsAfter: .distantPast)
+    let store: HoardStore
+    /// The store's clock, which times when a run was last heard running.
+    let clock: ManualClock
+
+    init() {
+        let c = ManualClock(Self.at("13:00:00"))
+        clock = c
+        store = HoardStore(notifyEndingsAfter: .distantPast, now: { c.now })
+    }
 
     static func runID(_ n: Notice) -> String {
         switch n {
@@ -776,41 +784,120 @@ import Testing
 
     static let sinkLost = Fixture.event("disconnected", #""error":"no route to host","sink":{"asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#)
 
+    /// alpha's heartbeat, listing these runs, reaches the store at hhmmss.
+    func hear(at hhmmss: String, running: [String] = ["r-1"]) throws {
+        clock.advance(to: Self.at(hhmmss))
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: running)))
+    }
+
     /// Holds the long run, live and heard running, first seen at 13:05.
     func holdLongRun() throws {
         try apply(Self.snapshot(running: ["r-1"]))
         try apply(Fixture.runEvent(Self.long))
+        try hear(at: "13:05:00")
         #expect(store.overdueNotices(at: Self.at("13:05:00")).isEmpty)
     }
 
     @Test func tellsOnceOfAHeldRunPastItsUsualTime() throws {
         try holdLongRun()
         #expect(store.nextOverdue(after: Self.at("13:05:00")).map { $0 > Self.at("13:07:10") } == true)
+        try hear(at: "13:07:00")
         let n = store.overdueNotices(at: Self.at("13:07:11"))
         #expect(n.map(Self.runID) == ["k1"])
         if case .runOverdue(let r) = n.first { #expect(r.runner == "alpha" && r.usualSeconds == 120) }
+        try hear(at: "13:07:30")
         #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
         #expect(store.nextOverdue(after: Self.at("13:08:00")) == nil)
         // A re-send for a moved usual time does not tell again.
         try apply(Fixture.runEvent(Self.long.replacingOccurrences(of: "13:07:10", with: "13:09:00")))
+        try hear(at: "13:09:30")
         #expect(store.overdueNotices(at: Self.at("13:10:00")).isEmpty)
+    }
+
+    /// Word that a run runs is fresh for Notifier.heardRunningFor, by the
+    /// store's clock: as after the laptop sleeps, a timer that fires
+    /// hours late finds only old word and tells of nothing.
+    @Test func wordThatARunRunsGoesStale() throws {
+        try holdLongRun()
+        try hear(at: "13:07:00")
+        clock.advance(to: Self.at("13:08:00"))
+        #expect(store.overdueNotices(at: Self.at("13:08:00")).map(Self.runID) == ["k1"], "60 seconds is fresh")
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k2", runId: "r-2", state: "running", usual: 120,
+                                                  overdueAt: "2026-12-15T13:09:00.000000000Z")))
+        try hear(at: "13:08:10", running: ["r-1", "r-2"])
+        #expect(store.overdueNotices(at: Self.at("13:08:10")).isEmpty)
+        #expect(store.overdueNotices(at: Self.at("13:09:11")).isEmpty, "61 seconds is stale")
+        try hear(at: "13:09:12", running: ["r-1", "r-2"])
+        #expect(store.overdueNotices(at: Self.at("13:09:12")).map(Self.runID) == ["k2"])
+    }
+
+    @Test(arguments: [true, false])
+    func afterHoursWithNothingHeardTellsOnlyOfARunHeardStillRunning(_ stillRuns: Bool) throws {
+        try holdLongRun()
+        try hear(at: "13:06:00")
+        // The laptop slept; its clock jumped hours past overdue_at.
+        clock.advance(to: Self.at("19:00:00"))
+        #expect(store.overdueNotices(at: Self.at("19:00:00")).isEmpty)
+        if stillRuns {
+            try hear(at: "19:00:05")
+            #expect(store.overdueNotices(at: Self.at("19:00:05")).map(Self.runID) == ["k1"])
+        } else {
+            try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed", usual: 120)))
+            try hear(at: "19:00:05", running: [])
+            #expect(store.overdueNotices(at: Self.at("19:00:05")).isEmpty)
+        }
+    }
+
+    /// Only an up runner's heartbeat says a run still runs: a snapshot,
+    /// a run event or a list may be old, as serve and watch send them.
+    @Test func onlyAHeartbeatSaysARunStillRuns() throws {
+        try apply(Self.snapshot(running: ["r-1"]))
+        try apply(Fixture.runEvent(Self.long))
+        _ = store.overdueNotices(at: Self.at("13:05:00"))
+        clock.advance(to: Self.at("13:07:11"))
+        try apply(Self.snapshot(running: ["r-1"]))
+        try apply(Fixture.runEvent(Self.long))
+        _ = try applyList(Fixture.list(Self.long))
+        #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty)
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "quiet", activeRunIds: ["r-1"])))
+        #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty, "a quiet runner says nothing runs")
+        try hear(at: "13:07:12")
+        #expect(store.overdueNotices(at: Self.at("13:07:12")).map(Self.runID) == ["k1"])
     }
 
     @Test func tellsOfNoRunAlreadyPastItsUsualTimeWhenTheListBringsIt() throws {
         try apply(Self.snapshot(running: ["r-1"]))
         #expect(try applyList(Fixture.list(Self.long)).isEmpty)
+        try hear(at: "13:20:00")
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try hear(at: "13:30:00")
         #expect(store.overdueNotices(at: Self.at("13:30:00")).isEmpty)
         #expect(store.nextOverdue(after: Self.at("13:30:00")) == nil)
+    }
+
+    /// The first sight that carries an overdue_at is the first sight: a
+    /// run whose usual time arrives when it is already past it is settled.
+    @Test func tellsOfNoRunAlreadyPastTheUsualTimeItGainsMidRun() throws {
+        try apply(Self.snapshot(running: ["r-1"]))
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "running")))
+        try hear(at: "13:05:00")
+        #expect(store.overdueNotices(at: Self.at("13:05:00")).isEmpty)
+        try apply(Fixture.runEvent(Self.long))
+        try hear(at: "13:20:00")
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try hear(at: "13:21:00")
+        #expect(store.overdueNotices(at: Self.at("13:21:00")).isEmpty)
     }
 
     @Test func tellsOfNoRunThatEndedOrIsOnlyStarted() throws {
         try holdLongRun()
         try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed", usual: 120)))
+        try hear(at: "13:07:30")
         #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
         try apply(Fixture.runEvent(Fixture.ownRun(key: "k2", runId: "r-2", state: "started", usual: 120,
                                                   overdueAt: "2026-12-15T13:07:10.000000000Z")))
         #expect(store.overdueNotices(at: Self.at("13:06:00")).isEmpty)
+        try hear(at: "13:07:40", running: ["r-2"])
         #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
     }
 
@@ -821,23 +908,22 @@ import Testing
         if how == "serve" { store.serveLost("the stream closed") } else { try apply(Self.sinkLost) }
     }
 
+    /// A loss forgets what was heard, however recent: only a heartbeat
+    /// since says the run still runs.
     @Test(arguments: ["serve", "sink"])
     func tellsOfNothingWhileTheStreamIsLostAndThenOnlyOfARunStillRunning(_ how: String) throws {
         try holdLongRun()
+        try hear(at: "13:07:00")
         try lose(how)
-        #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
+        #expect(store.overdueNotices(at: Self.at("13:07:30")).isEmpty)
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
-        if how == "sink" {
-            // The sink answers again: the snapshot after connected is fresh.
-            try apply(Fixture.connected)
-            try apply(Self.snapshot(running: ["r-1"]))
-        } else {
-            // A new stream opens with the snapshot serve held, which may be
-            // from before the outage; the list read on it says what runs.
-            try apply(Self.snapshot(running: ["r-1"]))
-            #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
-            _ = try applyList(Fixture.list(Self.long))
-        }
+        clock.advance(to: Self.at("13:20:01"))
+        if how == "sink" { try apply(Fixture.connected) }
+        // The snapshot after connected, or the one serve held, which may
+        // be from before the outage: neither says what runs.
+        try apply(Self.snapshot(running: ["r-1"]))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+        try hear(at: "13:20:02")
         #expect(store.overdueNotices(at: Self.at("13:20:02")).map(Self.runID) == ["k1"])
     }
 
@@ -883,19 +969,6 @@ import Testing
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
     }
 
-    @Test func aLostRunnersLastHeartbeatSaysNothingRuns() throws {
-        try holdLongRun()
-        try apply(Self.sinkLost)
-        try apply(Fixture.connected)
-        try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [],
-                                                  runners: [Fixture.runner("alpha", state: "lost", activeRunIds: ["r-1"])])))
-        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
-        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "lost", activeRunIds: ["r-1"])))
-        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
-        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])))
-        #expect(store.overdueNotices(at: Self.at("13:20:02")).map(Self.runID) == ["k1"])
-    }
-
     @Test func aRunEventWhileTheSinkIsLostSaysNothingRuns() throws {
         try holdLongRun()
         try apply(Self.sinkLost)
@@ -907,24 +980,7 @@ import Testing
     }
 
     @Test(arguments: ["serve", "sink"])
-    func tellsOfNoRunThatEndedWhileTheStreamWasLost(_ how: String) throws {
-        try holdLongRun()
-        try lose(how)
-        if how == "sink" { try apply(Fixture.connected) }
-        // The new snapshot no longer lists it; the row held still says
-        // running until watch settles it and the sink gives its ending.
-        try apply(Self.snapshot(running: []))
-        #expect(store.runs.first { $0.id == "k1" }?.state == .running)
-        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
-        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "started", usual: 120,
-                                                  overdueAt: "2026-12-15T13:07:10.000000000Z")))
-        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
-        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed", usual: 120)))
-        #expect(store.overdueNotices(at: Self.at("13:20:02")).isEmpty)
-    }
-
-    @Test(arguments: ["serve", "sink"])
-    func aListAskedBeforeTheStreamWasLostDoesNotSayTheRunStillRuns(_ how: String) throws {
+    func aListAfterALossDoesNotSayTheRunStillRuns(_ how: String) throws {
         try holdLongRun()
         store.beginRunList()
         try lose(how)
@@ -932,8 +988,42 @@ import Testing
         try apply(Self.snapshot(running: []))
         store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Self.long)))
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
-        // A list asked since says it does.
+        // Nor does a list asked since: only a heartbeat does.
         _ = try applyList(Fixture.list(Self.long))
-        #expect(store.overdueNotices(at: Self.at("13:20:01")).map(Self.runID) == ["k1"])
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+        try hear(at: "13:20:02")
+        #expect(store.overdueNotices(at: Self.at("13:20:02")).map(Self.runID) == ["k1"])
+    }
+
+    @Test func aLostRunnersLastHeartbeatSaysNothingRuns() throws {
+        try holdLongRun()
+        try apply(Self.sinkLost)
+        clock.advance(to: Self.at("13:20:00"))
+        try apply(Fixture.connected)
+        try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [],
+                                                  runners: [Fixture.runner("alpha", state: "lost", activeRunIds: ["r-1"])])))
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "lost", activeRunIds: ["r-1"])))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+        try hear(at: "13:20:02")
+        #expect(store.overdueNotices(at: Self.at("13:20:02")).map(Self.runID) == ["k1"])
+    }
+
+    @Test(arguments: ["serve", "sink"])
+    func tellsOfNoRunThatEndedWhileTheStreamWasLost(_ how: String) throws {
+        try holdLongRun()
+        try lose(how)
+        if how == "sink" { try apply(Fixture.connected) }
+        // The new snapshot no longer lists it; the row held still says
+        // running until watch settles it and the sink gives its ending.
+        try apply(Self.snapshot(running: []))
+        try hear(at: "13:20:00", running: [])
+        #expect(store.runs.first { $0.id == "k1" }?.state == .running)
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "started", usual: 120,
+                                                  overdueAt: "2026-12-15T13:07:10.000000000Z")))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed", usual: 120)))
+        #expect(store.overdueNotices(at: Self.at("13:20:02")).isEmpty)
     }
 }

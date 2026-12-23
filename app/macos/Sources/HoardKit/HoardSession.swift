@@ -70,15 +70,17 @@ public final class HoardSession {
     /// The store holds every run of its list (`GET /v1/runs` over the
     /// store's `runsSince`) and what the stream adds; views filter what
     /// they show, or ask the client for other lists.
-    /// `now` times the run list's reads and says when a run is past its
-    /// usual time; `waitUntil` returns once `now` has reached a time, or
-    /// throws when cancelled. nil waits on the system's clock.
+    /// The store's clock (`HoardStore.now`) times the run list's reads and
+    /// says when a run is past its usual time. `waitUntil` returns once
+    /// that clock has reached a time, or throws when cancelled; nil waits
+    /// on the system's clock.
     public init(configuration: ServeConfiguration, store: HoardStore = HoardStore(),
-                streamOptions: StreamOptions = StreamOptions(), now: @escaping @MainActor () -> Date = Date.init,
+                streamOptions: StreamOptions = StreamOptions(),
                 waitUntil: (@MainActor (Date) async throws -> Void)? = nil) {
         self.store = store
         self.process = ServeProcess(configuration)
         self.streamOptions = streamOptions
+        let now = store.now
         self.now = now
         self.waitUntil = waitUntil ?? { date in
             try await Task.sleep(for: .seconds(max(0, date.timeIntervalSince(now()))))
@@ -116,6 +118,9 @@ public final class HoardSession {
         await t?.value
         dropStream("stopped")
         await process.stop()
+        // A read that ended during the waits above may have set it again.
+        overdueTimer?.task.cancel()
+        overdueTimer = nil
     }
 
     /// Reads the run list again, as when the store's range changed.
@@ -372,6 +377,13 @@ public final class HoardSession {
     /// Tells of the runs past their usual time now, and sets the timer for
     /// the next `overdue_at` to come.
     private func tellOverdue() {
+        // With no serve there is nothing live to tell of, nor a timer to
+        // keep: the next serve's events set it again.
+        guard client != nil else {
+            overdueTimer?.task.cancel()
+            overdueTimer = nil
+            return
+        }
         // One reading of the clock for both, so a time passed between
         // them is not left with neither notice nor timer.
         let at = now()
