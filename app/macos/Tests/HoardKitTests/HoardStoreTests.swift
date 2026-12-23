@@ -614,6 +614,26 @@ import Testing
         #expect(store.runs.map(\.id) == ["k-recent"])
     }
 
+    @Test func aListWithSkippedLinesDropsNothing() throws {
+        let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")
+        let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
+        store.runsSince = "7d"
+        _ = try applyList(Fixture.list(older, recent))
+        store.runsSince = "24h"
+        // The line with the recent run's ending could not be read.
+        _ = try applyList(Fixture.list().replacingOccurrences(of: #""skipped_lines":0"#, with: #""skipped_lines":1"#))
+        #expect(Set(store.runs.map(\.id)) == ["k-older", "k-recent"])
+    }
+
+    @Test func anEndingLeftForTheSinkIsToldWhenTheSinkGivesItKeyless() throws {
+        // The sink's list could not read the week the run started in, and
+        // gives its ending under its run ID alone.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k6", runId: "r-k6", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k6"))).isEmpty)
+        let keyless = #"{"run_id":"r-k6","runner":"alpha","state":"ended","started":"2026-12-15T13:00:00.000000000Z","ended":"2026-12-15T13:09:00.000000000Z","duration_seconds":480,"end":{"reason":"Completed","exit_code":0,"from":"sink"}}"#
+        #expect(try applyList(Fixture.list(keyless)).map(Self.runID) == ["k6"])
+    }
+
     @Test func aWholeListCutsRunsAPartialListOfAnotherRangeAdded() throws {
         let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
         let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")

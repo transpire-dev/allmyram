@@ -30,10 +30,14 @@ public struct SinkWait: Sendable, Hashable {
     /// How long the sink took to answer the last list, in seconds; nil
     /// when it did not answer or was not asked.
     public var took: TimeInterval?
+    /// serve could not give the sink's list: nothing more is to come
+    /// until the list is read again.
+    public var failed: Bool
 
-    public init(since: Date? = nil, took: TimeInterval? = nil) {
+    public init(since: Date? = nil, took: TimeInterval? = nil, failed: Bool = false) {
         self.since = since
         self.took = took
+        self.failed = failed
     }
 
     public static let idle = SinkWait()
@@ -396,7 +400,8 @@ public final class RunsModel {
         // ledger's, and a run from another laptop may yet come.
         // A sink that did not answer gives nothing more until the list is
         // read again, so the count says "so far" only while one is to come.
-        let more = !store.listHasTheSinksRuns && (!store.sinkListTaken || sinkWait().since != nil)
+        let wait = sinkWait()
+        let more = !store.listHasTheSinksRuns && (wait.since != nil || (!store.sinkListTaken && !wait.failed))
         return more ? "\(count) so far" : count
     }
 }

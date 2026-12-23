@@ -268,7 +268,8 @@ public final class HoardStore {
         let withSink = ofSink && list.sink.answered
         let ids = Set(list.runs.map(\.id))
         let since = sinceListAsked != nil ? askedSince : runsSince
-        let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
+        // A line skipped may have been a run's: such a list prunes nothing.
+        let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty && list.ledger.skippedLines == 0
         if ledger == nil {
             prunedSince = since
         } else if since != prunedSince || !heldOnlyPrunedRange {
@@ -352,7 +353,13 @@ public final class HoardStore {
         if ofSink || list.sink.laptopHasNoSink {
             // One the list lacks, its ledger file unread, waits for a list
             // that has it.
-            let had = endingsForTheSink.filter { ids.contains($0) && runsByID[$0]?.state == .ended && !toTell.contains($0) }
+            // The sink may give an ending under its run ID alone, which
+            // put merges into the keyed row.
+            let listedRunIDs = Set(list.runs.compactMap(\.runId))
+            let had = endingsForTheSink.filter { id in
+                guard let held = runsByID[id], held.state == .ended, !toTell.contains(id) else { return false }
+                return ids.contains(id) || held.runId.map(listedRunIDs.contains) == true
+            }
             toTell += had
             endingsForTheSink.subtract(had)
             endingsForTheSink.subtract(toTell)

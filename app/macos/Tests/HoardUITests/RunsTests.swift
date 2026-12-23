@@ -288,6 +288,14 @@ import Testing
         #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
     }
 
+    @Test func aSinkListThatFailedLeavesNoSoFar() throws {
+        // serve failed the sink's request: nothing more comes.
+        let s = HoardStore()
+        let m = RunsModel(store: s, sinkWait: { SinkWait(failed: true) }, actions: { nil })
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([Fixtures.runPassed])), asked: s.beginRunList(sink: false))
+        #expect(m.countText == "1 run")
+    }
+
     @Test func aCountWithRunsFromElsewhereHeldSaysSoFar() throws {
         // Runs from elsewhere the sink gave stay through the ledger's list
         // of another range: the count is not the ledger's alone.
