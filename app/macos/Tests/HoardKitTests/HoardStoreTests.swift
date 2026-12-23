@@ -873,6 +873,16 @@ import Testing
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
     }
 
+    @Test func aListAskedBeforeASnapshotSaysNothingWhenItComesAfter() throws {
+        try holdLongRun()
+        try apply(Self.sinkLost)
+        let ask = store.beginRunList()
+        try apply(Fixture.connected)
+        try apply(Self.snapshot(running: []))
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Self.long)), asked: ask)
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+    }
+
     @Test func aLostRunnersLastHeartbeatSaysNothingRuns() throws {
         try holdLongRun()
         try apply(Self.sinkLost)
