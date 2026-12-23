@@ -241,11 +241,13 @@ public final class HoardSession {
     /// since overtakes this.
     private func readLedgerAtOnce(_ c: APIClient) async {
         let ask = store.beginRunList(sink: false)
-        guard let list = try? await c.runs(ask.query), client?.ready == c.ready, store.awaits(ask) else {
+        guard let list = try? await c.runs(ask.query), client?.ready == c.ready, store.awaits(ask),
+              store.runsSince == ask.query.since else {
             store.abandonRunList(ask)
             return
         }
         tell(store.applyRunList(list, asked: ask))
+        runsError = nil
     }
 
     /// The ledger's list, shown at once, then the same list with the
@@ -277,14 +279,16 @@ public final class HoardSession {
             ledgerList = try await c.runs(ledgerAsk.query)
         } catch {
             store.abandonRunList(ledgerAsk)
-            if client?.ready == c.ready {
+            if client?.ready == c.ready, store.runsSince == ledgerAsk.query.since {
                 runsError = error.description
                 runsSinkError = nil
                 runsSinkTook = nil
             }
             return
         }
-        guard client?.ready == c.ready else {
+        // A list of a range since left is not taken: it would drop runs
+        // of the range now chosen, whose read is queued behind this one.
+        guard client?.ready == c.ready, store.runsSince == ledgerAsk.query.since else {
             store.abandonRunList(ledgerAsk)
             return
         }
@@ -297,10 +301,6 @@ public final class HoardSession {
             runsSinkTook = nil
             return
         }
-        // The owner chose another range while this list came: the read
-        // queued for it asks the sink, and is not kept waiting behind it.
-        guard store.runsSince == ledgerAsk.query.since else { return }
-
         let sinkAsk = store.beginRunList()
         if runsSinkAwaitedSince == nil { runsSinkAwaitedSince = now() }
         runsSinkTook = nil

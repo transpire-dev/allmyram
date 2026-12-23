@@ -257,6 +257,40 @@ import Testing
         #expect(session.store.runsSink?.error == "owner.pub is missing")
     }
 
+    @Test func aLedgersListOfARangeLeftIsNotTaken() async throws {
+        // The week's list with the sink ends an older run with figures the
+        // ledger lacks. The day is chosen and, while its ledger list comes,
+        // the week again; the day's list would drop the older run, and the
+        // week's sink, failing now, could not give its ending back.
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        defer { Task { await session.stop() } }
+        let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Error", exitCode: 2, duration: 600)
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(
+            Fixture.ownRun(key: "k-older", runId: "r-older", state: "started")))
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(older))
+        session.store.runsSince = "7d"
+        await session.refreshRuns()
+        #expect(session.store.runs.first { $0.id == "k-older" }?.state == .ended)
+
+        let hold = sc.holdFile("day")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs?sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: hold)
+        session.store.runsSince = nil
+        let day = Task { await session.refreshRuns() }
+        try await eventually("the day's ledger list is asked") { try await runQueries(control).last == "sink=0" }
+        try await control.route("GET /v1/runs?since=7d", status: 502, body: #"{"error":"serve broke"}"#)
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await waitUntil("the week's read waits") { session.runListWaiters == 2 }
+        try Data().write(to: hold)
+        await day.value
+        await week.value
+        #expect(session.store.listedSince == "7d")
+        #expect(session.store.runs.first { $0.id == "k-older" }?.state == .ended, "the day's list was taken")
+        #expect(session.runsError == nil)
+    }
+
     @Test func anotherRangeChosenWhileTheLedgersListComesAsksTheSinkOnlyOfIt() async throws {
         let sc = scenario()
         let (session, control) = try await readSession(sc)
@@ -400,6 +434,30 @@ import Testing
         session.start()
         try await waitUntil("the new serve is ready") { session.client != nil && session.client?.ready != old }
         #expect(session.runsSinkError == nil)
+    }
+
+    @Test func aNewServesLedgerListClearsTheLastListsFailure() async throws {
+        // No stream event, so the ledger's list at serve ready is the only
+        // list the new serve gives.
+        var sc = scenario()
+        sc.events = []
+        sc.routes["GET /v1/runs?sink=0"] = (200, #"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":2,"unread_files":[]},"sink":{"name":"collector","asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#)
+        let session = HoardSession(configuration: try sc.configuration(), streamOptions: options)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the ledger's list") { session.store.ledger != nil }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        try await control.route("GET /v1/runs?sink=0", status: 502, body: #"{"error":"the ledger could not be read"}"#)
+        await session.refreshRuns()
+        #expect(session.runsError != nil)
+
+        let old = try #require(session.client).ready
+        session.start()
+        try await waitUntil("the new serve's ledger list") {
+            session.client != nil && session.client?.ready != old && session.runListWaiters == 0 && session.runsError == nil
+        }
+        // What the accepted list says of the ledger still shows.
+        #expect(session.store.ledger?.skippedLines == 2)
     }
 
     @Test func aNewServeStartsWithNothingAwaited() async throws {
