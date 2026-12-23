@@ -743,3 +743,42 @@ func TestListVersionsWarnsOfUnreadableSize(t *testing.T) {
 		t.Errorf("want two warnings naming %s and %s, got logs:\n%s", filepath.Base(bad), filepath.Base(missing), out)
 	}
 }
+
+// publish flushes the pads' filesystem before it moves the clone in, so a
+// version is never named by a pointer before its files are on disk, and a
+// flush that fails publishes nothing.
+func TestPublishFlushesBeforeMovingTheCloneIn(t *testing.T) {
+	t.Parallel()
+	p, _ := newTestPadStore(t)
+	ref := repoPad("main")
+	clone := stageClone(t, p, map[string]string{"who": "a"})
+	var flushed []string
+	p.flush = func(dir string) error {
+		if _, err := os.Stat(clone); err != nil {
+			t.Errorf("the clone was moved before the flush: %v", err)
+		}
+		if n := countVersions(t, p); n != 0 {
+			t.Errorf("%d versions before the flush, want none", n)
+		}
+		flushed = append(flushed, dir)
+		return nil
+	}
+	if _, _, err := p.publish(ref, clone, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(flushed) != 1 || flushed[0] != p.root {
+		t.Errorf("flushed %q, want the pads root %s once", flushed, p.root)
+	}
+
+	failing := stageClone(t, p, map[string]string{"who": "b"})
+	p.flush = func(string) error { return errors.New("disk gone") }
+	if _, _, err := p.publish(ref, failing, 0); err == nil || !strings.Contains(err.Error(), "disk gone") {
+		t.Errorf("publish with a failing flush = %v, want its error", err)
+	}
+	if got := cloneWho(t, p, ref, false); got != "a" {
+		t.Errorf("pad holds %q after the failed publish, want the first version's %q", got, "a")
+	}
+	if _, err := os.Stat(failing); err != nil {
+		t.Errorf("the clone of the failed publish was moved: %v", err)
+	}
+}
