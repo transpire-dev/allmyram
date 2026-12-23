@@ -496,6 +496,9 @@ import Testing
         let hold = sc.holdFile("sink")
         try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun), hold: hold)
         now = Date(timeIntervalSince1970: 10)
+        // The ledger's list can come before the stream is open; a snapshot
+        // sent with no viewer is dropped.
+        try await eventually("the stream is open") { try await control.log().viewers == 1 }
         try await control.send(Fixture.snapshot())
         try await eventually("the list with the sink") { try await listsAsked(control) == 1 }
         try await waitUntil("the sink is awaited") { session.runsSinkAwaitedSince != nil }
