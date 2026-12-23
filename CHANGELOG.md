@@ -210,17 +210,18 @@ number means anything else.
 ### Hoard, the Mac app
 
 - **Hoard says when a run is well past its usual time**, as `allmyram
-  runs` does: while the picture is live, the row's duration reads "36m
-  (usually 2m)" once the clock passes the run's `overdue_at`, and the
-  run's details end "; it usually takes 2m"; while it is not, a run is
-  judged by its last reading. The details give the usual time of any run
-  that has one. Hoard sends at most one notification for each such run,
-  in `allmyram hoard`'s words, with no window open. It sends none for a
-  run already past its usual time when Hoard first shows it, as when Hoard
-  starts, and none while the picture is not live: after the stream comes
-  back, only once the sink has said again that the run is running, so a
-  run that ended meanwhile gets none. The words are plain, with no
-  warning colour or mark.
+  runs` does: while the picture is live, the row's duration, and its
+  line under Running now in the menu, reads "36m (usually 2m)" once the
+  clock passes the run's `overdue_at`, and the run's details end "; it
+  usually takes 2m"; while it is not, a run is judged by its last
+  reading. The details give the usual time of any run that has one.
+  Hoard sends at most one notification for each such run, in `allmyram
+  hoard`'s words and with no sound, with no window open. It sends none
+  for a run already past its usual time when Hoard first shows it with
+  one, as when Hoard starts, and none unless its runner's heartbeat has
+  listed it within the last minute since Hoard last lost the stream, so
+  a run that ended while the laptop slept or the stream was lost gets
+  none. The words are plain, with no warning colour or mark.
 - **Hoard makes the laptop's owner key in the Secure Enclave and sets the
   laptop up.** A laptop with no `client.json` shows a setup screen in
   Hoard's window; its Set Up button makes the key, runs `allmyram init` and

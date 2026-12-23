@@ -192,6 +192,9 @@ struct Previews {
             menu("wrong", picture(wrong)),
             menu("wrong-los-angeles", picture(wrong), at: losAngeles),
             menu("stale", picture(stale), at: later),
+            // A run past its usual time: its line says both, the usual
+            // time in secondary text.
+            menu("past-usual-time", picture(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong))),
             menu("not-found", HoardPicture(health: nil, runs: [], freshness: .waiting,
                                            serve: .notFound(searched: "/usr/bin:/bin:/usr/sbin:/sbin"))),
             menu("translocated", HoardPicture(health: nil, runs: [], freshness: .waiting, serve: .translocated)),

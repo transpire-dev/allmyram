@@ -71,15 +71,17 @@ with a Set Up button in place of the runs. Adding runners is done with the
     could not be read** and why. Either way the runs on show stay.
 
     A run that has run well past the time the same command usually takes
-    on its runner says both, as `allmyram runs` does: its duration reads
-    **36m (usually 2m)**, and its details end **it usually takes 2m**.
-    While the list is not live, a run is judged by when it was last heard
-    from. Hoard also sends one notification for such a run, such as
-    **r-… on bravo has run 36m; it usually takes 2m**, whether or not its
-    window is open. It sends none for a run already past its usual time
-    when Hoard first showed it, and none while it is not following the
-    hoard live: once it is again, only for a run the sink says still runs.
-    This is for information: the run goes on. [Usual
+    on its runner says both, as `allmyram runs` does: its duration, in
+    the list and under **Running now** in the menu, reads **36m (usually
+    2m)**, and its details end **it usually takes 2m**. While the list is
+    not live, a run is judged by when it was last heard from. Hoard also
+    sends one notification for such a run, with no sound, such as **r-…
+    on bravo has run 36m; it usually takes 2m**, whether or not its window
+    is open. It sends none for a run already past its usual time when
+    Hoard first showed it, and none until its runner's heartbeat in the
+    last minute has listed it, so a run that ended while the laptop slept
+    or Hoard was not following the hoard gets none. This is for
+    information: the run goes on. [Usual
     time](../reference/hoard-json.md#usual-time) says how the usual time
     is worked out.
 

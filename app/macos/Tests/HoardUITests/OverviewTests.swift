@@ -127,41 +127,53 @@ import Testing
 @Suite struct NoticeContentTests {
     let clock = Fixtures.clock
 
-    @Test func aFailedRun() {
+    @Test func aFailedRun() throws {
         let r = Fixtures.decode(Run.self, Fixtures.runFailed)
-        let n = NoticeContent(.runFailed(r), clock)
+        let n = try #require(NoticeContent(.runFailed(r), clock))
         #expect(n.title == "Failed, exit 1: example · go test ./...")
         #expect(n.body == "On charlie, after 11m.")
         #expect(n.identifier == "run-k-fail")
-        let oom = NoticeContent(.runFailed(Fixtures.decode(Run.self, Fixtures.runOutOfMemory)), clock)
+        #expect(n.sound)
+        let oom = try #require(NoticeContent(.runFailed(Fixtures.decode(Run.self, Fixtures.runOutOfMemory)), clock))
         #expect(oom.title == "Out of memory, exit 137: toolkit · make all")
         #expect(oom.body == "On charlie, after 8m. the job used all 16 GiB it was given")
     }
 
-    @Test func aLongRunThatPassedOrWasCancelled() {
-        let n = NoticeContent(.longRunEnded(Fixtures.decode(Run.self, Fixtures.runPassed)), clock)
+    @Test func aLongRunThatPassedOrWasCancelled() throws {
+        let n = try #require(NoticeContent(.longRunEnded(Fixtures.decode(Run.self, Fixtures.runPassed)), clock))
         #expect(n.title == "Passed: webshop · npm test")
         #expect(n.body == "On alpha, after 8m.")
-        let c = NoticeContent(.longRunEnded(Fixtures.decode(Run.self, Fixtures.runCancelled)), clock)
+        let c = try #require(NoticeContent(.longRunEnded(Fixtures.decode(Run.self, Fixtures.runCancelled)), clock))
         #expect(c.title == "Cancelled: example · just bench --count 10")
     }
 
     /// In the words of `allmyram hoard`'s line for the run, so both say
     /// the same; titled as the other runs' notices.
-    @Test func aRunPastItsUsualTime() {
-        let n = NoticeContent(.runOverdue(Fixtures.decode(Run.self, Fixtures.runRunningLong)), clock)
+    @Test func aRunPastItsUsualTime() throws {
+        let n = try #require(NoticeContent(.runOverdue(Fixtures.decode(Run.self, Fixtures.runRunningLong)), clock))
         #expect(n.title == "Running: example · just app-e2e")
         #expect(n.body == "r-00000000000000a3 on bravo has run 36m; it usually takes 2m")
         #expect(n.identifier == "run-k-e2e")
+        #expect(!n.sound, "a remark, not an alarm")
     }
 
-    @Test func aChangeOfVerdict() {
-        let w = NoticeContent(.verdictChanged(.wrong, problems: [Problem(level: .wrong, text: "charlie is lost"),
-                                                                 Problem(level: .attention, text: "alpha's certificate expires in 3 days")]), clock)
+    /// With no true sentence to say, as of a run no longer past its usual
+    /// time by the clock, there is no notice, never one with no body.
+    @Test func noNoticeOfARunNotPastItsUsualTime() {
+        let early = ViewClock(now: try! APITime(parsing: "2026-12-15T13:35:00Z").date, timeZone: clock.timeZone)
+        #expect(NoticeContent(.runOverdue(Fixtures.decode(Run.self, Fixtures.runRunningLong)), early) == nil)
+        let ended = Fixtures.decode(Run.self, Fixtures.runPassed)
+        #expect(NoticeContent(.runOverdue(ended), clock) == nil)
+    }
+
+    @Test func aChangeOfVerdict() throws {
+        let w = try #require(NoticeContent(.verdictChanged(.wrong, problems: [Problem(level: .wrong, text: "charlie is lost"),
+                                                                              Problem(level: .attention, text: "alpha's certificate expires in 3 days")]), clock))
         #expect(w.title == "Something is wrong in the hoard")
         #expect(w.body == "charlie is lost\nalpha's certificate expires in 3 days")
         #expect(w.identifier == "verdict")
-        let a = NoticeContent(.verdictChanged(.attention, problems: []), clock)
+        #expect(w.sound)
+        let a = try #require(NoticeContent(.verdictChanged(.attention, problems: []), clock))
         #expect(a.title == "The hoard needs attention")
     }
 

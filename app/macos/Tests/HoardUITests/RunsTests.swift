@@ -690,9 +690,9 @@ import Testing
         #expect(d.groups[0].fields.first { $0.label == "Usual time" }?.value == "2m")
     }
 
-    @Test func noWordShownCallsItAWarning() {
-        let shown = [RunRow(long, clock).duration, RunDetail(long, clock).summary,
-                     NoticeContent(.runOverdue(long), clock).title, NoticeContent(.runOverdue(long), clock).body]
+    @Test func noWordShownCallsItAWarning() throws {
+        let notice = try #require(NoticeContent(.runOverdue(long), clock))
+        let shown = [RunRow(long, clock).duration, RunDetail(long, clock).summary, notice.title, notice.body]
         for text in shown {
             for word in ["overdue", "warning", "attention", "slow"] {
                 #expect(!text.lowercased().contains(word), "\(text)")

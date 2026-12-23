@@ -290,6 +290,21 @@ import Testing
         #expect(m.runningEmpty == nil)
     }
 
+    /// As the run list's Duration column says it; while the picture is not
+    /// live, by when the run was last heard from.
+    @Test func aRunPastItsUsualTimeSaysTheUsualTimeBesideItsDuration() {
+        let m = MenuContent(picture(Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong), clock)
+        let long = m.running.first { $0.id == "k-e2e" }
+        #expect(long?.duration == "36m")
+        #expect(long?.usual == "(usually 2m)")
+        #expect(long?.words == "example: just app-e2e, running on bravo, 36m (usually 2m)")
+        #expect(m.running.filter { $0.id != "k-e2e" }.allSatisfy { $0.usual == nil })
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong)
+        s.serveLost("gone")
+        let stale = MenuContent(HoardPicture(health: s.health, runs: s.runs, freshness: s.freshness, serve: ready), clock)
+        #expect(stale.running.first { $0.id == "k-e2e" }.map { "\($0.duration) \($0.usual ?? "")" } == "since 13:31 UTC (usually 2m)")
+    }
+
     @Test func aRunOfUnknownFateSaysSinceWhen() {
         let m = MenuContent(picture(Fixtures.healthWrong, runs: Fixtures.runsWrong), clock)
         let unknown = m.running.first { $0.id == "k-build" }

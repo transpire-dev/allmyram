@@ -61,6 +61,9 @@ public struct RunningLine: Sendable, Hashable, Identifiable {
     public var command: String
     /// "12m"; "since 13:58" for a run on a runner gone quiet.
     public var duration: String
+    /// "(usually 2m)" beside the duration of a run past its usual time,
+    /// as the run list's Duration column says it; nil otherwise.
+    public var usual: String?
     public var runner: String
     public var elsewhere: Bool
     /// The whole line in words, for VoiceOver and the tooltip.
@@ -178,9 +181,11 @@ public struct MenuContent: Sendable, Hashable {
             let runner = r.runner ?? "–"
             let state = RunPresentation.stateWords(r, clock)
             let what = repo.isEmpty ? command : "\(repo): \(command)"
+            let usual = duration == "–" ? nil : RunPresentation.usualTitle(r, clock, live: live).map { "(usually \($0))" }
+            let shown = ([duration] + (usual.map { [$0] } ?? [])).joined(separator: " ")
             return RunningLine(id: r.id, mark: RunOutcome(r).mark, repo: repo, command: command,
-                               duration: duration, runner: runner, elsewhere: r.elsewhere,
-                               words: "\(what), \(state) on \(runner)" + (duration == "–" ? "" : ", \(duration)"))
+                               duration: duration, usual: usual, runner: runner, elsewhere: r.elsewhere,
+                               words: "\(what), \(state) on \(runner)" + (duration == "–" ? "" : ", \(shown)"))
         }
     }
 }
