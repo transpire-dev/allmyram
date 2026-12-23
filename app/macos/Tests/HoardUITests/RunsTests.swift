@@ -171,7 +171,7 @@ import Testing
         #expect(RunsModel.waitShownAfter == 0.4)
         #expect(awaitedFor(0.3) == RunCountLine(text: "8 runs"))
         #expect(awaitedFor(0.41) == RunCountLine(text: "Waiting for the sink…", waiting: true, short: "",
-                                                  help: "The list is this laptop's own; the sink's figures follow.",
+                                                  help: "The sink's figures, and runs from other laptops, follow.",
                                                   accessibilityLabel: "Waiting for the sink's figures",
                                                   accessibilityValue: "0s"))
     }
@@ -276,6 +276,10 @@ import Testing
         let s = HoardStore()
         let m = RunsModel(store: s, actions: { nil })
         s.applyRunList(Fixtures.decode(RunList.self, #"{"runs":[],"ledger":{"skipped_lines":0,"unread_files":["2026-W51.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#),
+                       asked: s.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
+        // A line skipped may have been a run.
+        s.applyRunList(Fixtures.decode(RunList.self, #"{"runs":[],"ledger":{"skipped_lines":1,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#),
                        asked: s.beginRunList(sink: false))
         #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
     }

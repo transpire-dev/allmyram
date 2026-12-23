@@ -341,8 +341,12 @@ public final class HoardStore {
         sortRuns()
         var toTell = endedNow
         if ofSink {
-            toTell += endingsForTheSink.filter { ids.contains($0) && runsByID[$0]?.state == .ended && !toTell.contains($0) }
-            endingsForTheSink = []
+            // One the list lacks, its ledger file unread, waits for a list
+            // that has it.
+            let had = endingsForTheSink.filter { ids.contains($0) && runsByID[$0]?.state == .ended && !toTell.contains($0) }
+            toTell += had
+            endingsForTheSink.subtract(had)
+            endingsForTheSink.subtract(toTell)
         } else if !list.sink.laptopHasNoSink {
             let waiting = Set(endedNow.filter { id in runsByID[id]?.end.map { !Notifier.isFailure($0) } ?? false })
             endingsForTheSink.formUnion(waiting)

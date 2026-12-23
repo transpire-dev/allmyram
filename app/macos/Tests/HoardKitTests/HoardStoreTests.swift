@@ -347,6 +347,14 @@ import Testing
         #expect(try applyList(Fixture.list(Self.passedAfter(9, key: "k2", duration: 480))).map(Self.runID) == ["k2"])
     }
 
+    @Test func anEndingLeftForTheSinkWaitsForAListThatHasIt() throws {
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k3", runId: "r-k3", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k3"))).isEmpty)
+        // The sink's list could not read the run's ledger file.
+        #expect(try applyList(Fixture.list()).isEmpty)
+        #expect(try applyList(Fixture.list(Self.passedAfter(9, key: "k3", duration: 480))).map(Self.runID) == ["k3"])
+    }
+
     @Test func aLaptopWithNoSinkIsToldOfALongRunByItsLedger() throws {
         func noSink(_ row: String) -> String {
             #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#

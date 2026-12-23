@@ -110,7 +110,8 @@ public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The list is empty, and the ledger could not be read whole.
+    /// The list is empty, and the ledger could not be read whole: a file,
+    /// or a line, not read may have held a run.
     var noRunsReadFromTheLedger: String {
         switch self {
         case .day: "No runs could be read from this laptop's ledger for the last 24 hours."
@@ -303,7 +304,9 @@ public final class RunsModel {
         // nothing of it, filtered or not.
         if store.ledger == nil || listedRange != since { return "Run list not read yet" }
         if store.runs.isEmpty {
-            if let l = store.ledger, l.error != nil || !l.unreadFiles.isEmpty { return since.noRunsReadFromTheLedger }
+            if let l = store.ledger, l.error != nil || !l.unreadFiles.isEmpty || l.skippedLines > 0 {
+                return since.noRunsReadFromTheLedger
+            }
             return store.listHasTheSinksRuns ? since.noRuns : since.noRunsInTheLedger
         }
         return "No run matches these filters."
@@ -360,7 +363,7 @@ public final class RunsModel {
                 let time = elapsed < 1 ? "" : Self.seconds(elapsed)
                 let text = time.isEmpty ? "Waiting for the sink…" : "Waiting for the sink… \(time)"
                 return RunCountLine(text: text, waiting: true, short: time,
-                                    help: "The list is this laptop's own; the sink's figures follow.",
+                                    help: "The sink's figures, and runs from other laptops, follow.",
                                     accessibilityLabel: "Waiting for the sink's figures",
                                     accessibilityValue: Self.seconds(elapsed))
             }
