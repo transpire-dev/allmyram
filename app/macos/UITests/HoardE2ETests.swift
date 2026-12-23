@@ -138,13 +138,15 @@ class HoardUITestCase: XCTestCase {
         XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram init --owner-key")).firstMatch.exists,
                       "The setup screen does not show its command as code: \(said(window))")
         let setUp = window.buttons["Set Up"]
-        XCTAssertTrue(setUp.waitForExistence(timeout: 5))
+        XCTAssertTrue(setUp.waitForExistence(timeout: 5), "The setup screen has no Set Up button: \(said(window))")
         wait(for: [expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: setUp)], timeout: 15)
         setUp.click()
         let done = window.buttons["Done"]
         XCTAssertTrue(done.waitForExistence(timeout: 120), "Set Up did not finish: \(said(window))")
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("This laptop is set up")).firstMatch.exists)
-        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Next, add a runner")).firstMatch.exists)
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("This laptop is set up")).firstMatch.exists,
+                      "Set Up ended without saying the laptop is set up: \(said(window))")
+        XCTAssertTrue(window.descendants(matching: .any).matching(shows("Next, add a runner")).firstMatch.exists,
+                      "The setup result has no next step: \(said(window))")
         XCTAssertTrue(window.descendants(matching: .any).matching(shows("Run allmyram invite in a terminal")).firstMatch.exists,
                       "The next step does not show its commands as code: \(said(window))")
         XCTAssertFalse(window.descendants(matching: .any).matching(shows("`")).firstMatch.exists,
@@ -352,7 +354,7 @@ final class HoardSetupE2ETests: HoardUITestCase {
         defer { app.terminate() }
         _ = setUp(app, window)
         XCTAssertTrue(runsTable(window).waitForExistence(timeout: 10), "The runs did not appear after Done")
-        XCTAssertFalse(window.staticTexts["Set up this laptop"].exists)
+        XCTAssertFalse(window.staticTexts["Set up this laptop"].exists, "The setup screen stayed after Done: \(said(window))")
 
         // Renew Day Key runs the real renew-day-key on the scratch laptop.
         // The row's expiry is fakeserve's, so what is checked here is that
