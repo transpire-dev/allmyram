@@ -246,7 +246,8 @@ number means anything else.
 - **Hoard's Runs tab shows the list at once and the sink's figures as
   they come.** The list is this laptop's ledger first, read in
   milliseconds; endings, live readings and runs from elsewhere fill in
-  when the sink answers. If the sink takes longer than a moment, the
+  when the sink answers, and until then the count and an empty list
+  say they are the ledger's. If the sink takes longer than a moment, the
   filter bar shows a spinner and "Waiting for the sink…", with the
   seconds counting up once one has passed (where the window is narrow,
   the spinner and the seconds alone). The wait starts when Hoard asks
