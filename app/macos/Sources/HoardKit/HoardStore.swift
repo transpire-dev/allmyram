@@ -292,9 +292,10 @@ public final class HoardStore {
             }
         }
         for var r in list.runs {
-            // An ending held stands over the ledger's alone, which may lack
-            // the sink's figures when they could not be kept in it.
-            if !ofSink, let held = runsByID[r.id], held.state == .ended, held.end != nil { continue }
+            if !ofSink, let held = runsByID[r.id], held.state == .ended, held.end != nil {
+                put(Self.ledgerEnding(r, over: held))
+                continue
+            }
             if !withSink, r.state != .ended, let held = heldInFlight(r) {
                 // The newer reading wins, and with it its state.
                 if r.live == nil || (held.live != nil && held.live!.seen > r.live!.seen) {
@@ -333,6 +334,30 @@ public final class HoardStore {
         return endedNow.compactMap { id in
             runsByID[id].flatMap { Notifier.notice(forRun: $0, state: &notifier) }
         }
+    }
+
+    /// An ended run held, with what a ledger list newly says of it. The
+    /// sink's ending, when held, stands over the client's the ledger has,
+    /// taking only the artifacts attach recorded since; a client's ending
+    /// held is the ledger's own, so the ledger's newer one replaces it.
+    /// Either way timing and usage the ledger lacks stay as held, since
+    /// the sink's figures may not have been kept in it.
+    static func ledgerEnding(_ ledger: Run, over held: Run) -> Run {
+        if held.end?.from == "sink" {
+            var r = held
+            r.end?.artifacts = ledger.end?.artifacts ?? held.end?.artifacts
+            return r
+        }
+        var r = ledger
+        if r.state != .ended || r.end == nil {
+            r.state = held.state
+            r.end = held.end
+            r.ended = held.ended
+        }
+        r.durationSeconds = r.durationSeconds ?? held.durationSeconds
+        r.peakMemoryBytes = r.peakMemoryBytes ?? held.peakMemoryBytes
+        if r.end?.usage == nil { r.end?.usage = held.end?.usage }
+        return r
     }
 
     /// The app lost `serve` or its event stream.

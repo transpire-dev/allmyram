@@ -386,6 +386,37 @@ import Testing
         #expect(!store.listHasTheSinksRuns)
     }
 
+    /// An ended run of this laptop's with the given end, as JSON.
+    static func ended(_ end: String, duration: Double? = nil) -> String {
+        let d = duration.map { #","duration_seconds":\#($0)"# } ?? ""
+        return #"{"key":"k-art","run_id":"r-art","runner":"alpha","state":"ended","submitted":"2026-12-15T13:00:00.000000000Z","ended":"2026-12-15T13:10:00.000000000Z","end":\#(end)\#(d)}"#
+    }
+
+    @Test func aLaptopWithNoSinksLedgerListGivesAnEndingItsArtifacts() throws {
+        // attach recorded the artifacts while serve was down; the ledger's
+        // list after a restart has them.
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client"}"#)))
+        #expect(store.runs.first?.end?.artifacts == nil)
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client","artifacts":{"files":3,"bytes":2048}}"#)))
+        #expect(store.runs.first?.end?.artifacts?.files == 3)
+    }
+
+    @Test func aLedgerListGivesArtifactsAndKeepsTheSinksFigures() throws {
+        _ = try applyList(Fixture.list(Self.ended(
+            #"{"reason":"Error","exit_code":2,"from":"sink","usage":{"memory_peak_bytes":4096,"cpu_seconds":12.5}}"#, duration: 600)))
+        _ = try applyLedgerList(Fixture.ledgerList(Self.ended(
+            #"{"state":"exited","reason":"Error","exit_code":3,"from":"client","artifacts":{"files":1,"bytes":10}}"#)))
+        let r = try #require(store.runs.first)
+        #expect(r.end?.artifacts?.files == 1, "the ledger's artifacts are taken")
+        #expect(r.end?.from == "sink", "the sink's ending stands")
+        #expect(r.end?.exitCode == 2)
+        #expect(r.end?.usage?.cpuSeconds == 12.5)
+        #expect(r.durationSeconds == 600)
+    }
+
     @Test func aListAskedBeforeANewerOneIsDropped() throws {
         let sinkAsk = store.beginRunList()
         store.runsSince = "24h"
