@@ -72,7 +72,8 @@ public final class HoardStore {
     /// lost, either way: a row held from before is as it was then, and its
     /// run may have ended meanwhile. Only what comes while the picture is
     /// live counts, from a run event, an up runner's heartbeat or a fresh
-    /// snapshot, or a list asked of the sink since the loss.
+    /// snapshot, or a list asked of the sink since the loss and the last
+    /// snapshot.
     @ObservationIgnored private var heardRunning: Set<String> = []
     /// The next snapshot is the one serve held, which it sends first on a
     /// new stream, before the `disconnected` it may also hold: what it
@@ -123,10 +124,16 @@ public final class HoardStore {
             snapshots += 1
             let fresh = !heldSnapshotNext
             heldSnapshotNext = false
-            // The new stream starts here: what was heard while it was
-            // closed, as from a list read then, may be older than this.
-            if !fresh { streamLost() }
-            return takeHealth(h, saysWhatRuns: fresh)
+            // A snapshot says what runs now, in place of anything heard
+            // before it, as from a list read while the stream was closed
+            // or the sink lost; a list asked before it says no more.
+            // serve's held snapshot says nothing.
+            heardRunning = []
+            askedSinceLost = false
+            if fresh, h.sink.status.answered {
+                heardRunning = Set(h.runners.filter { $0.state == .up }.flatMap { $0.activeRuns.map(\.runId) })
+            }
+            return takeHealth(h)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
@@ -191,20 +198,16 @@ public final class HoardStore {
     @discardableResult
     public func applyHealth(_ h: Health, asked: HealthAsk) -> [Notice] {
         guard !snapshotSinceServeLost, asked.snapshots == snapshots else { return [] }
-        return takeHealth(h, saysWhatRuns: false)
+        return takeHealth(h)
     }
 
     /// Rule 2, and the verdict's notice. A `Health` whose sink did not
     /// answer lists no active run, which does not mean none runs, so it
-    /// drops nothing. `saysWhatRuns`: a fresh snapshot, whose up runners'
-    /// active runs count as heard running.
-    private func takeHealth(_ h: Health, saysWhatRuns: Bool) -> [Notice] {
+    /// drops nothing.
+    private func takeHealth(_ h: Health) -> [Notice] {
         health = h
         if h.sink.status.answered {
             let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
-            if saysWhatRuns {
-                heardRunning.formUnion(h.runners.filter { $0.state == .up }.flatMap { $0.activeRuns.map(\.runId) })
-            }
             sinceListAsked?.append(.prune(listed: listed))
             prune(listed: listed)
         }

@@ -861,6 +861,18 @@ import Testing
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
     }
 
+    @Test func aSnapshotSaysWhatRunsInPlaceOfAListReadBeforeIt() throws {
+        // A new serve whose sink is not followed yet: disconnected first.
+        try holdLongRun()
+        store.serveLost("a new serve")
+        try apply(Self.sinkLost)
+        // The sink answers a list, then the run ends unseen.
+        _ = try applyList(Fixture.list(Self.long))
+        try apply(Fixture.connected)
+        try apply(Self.snapshot(running: []))
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+    }
+
     @Test func aLostRunnersLastHeartbeatSaysNothingRuns() throws {
         try holdLongRun()
         try apply(Self.sinkLost)
