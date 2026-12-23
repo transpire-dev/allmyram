@@ -123,6 +123,9 @@ public final class HoardStore {
             snapshots += 1
             let fresh = !heldSnapshotNext
             heldSnapshotNext = false
+            // The new stream starts here: what was heard while it was
+            // closed, as from a list read then, may be older than this.
+            if !fresh { streamLost() }
             return takeHealth(h, saysWhatRuns: fresh)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a

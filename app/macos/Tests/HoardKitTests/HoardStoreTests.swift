@@ -851,6 +851,16 @@ import Testing
         #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
     }
 
+    @Test func aListReadWhileTheStreamWasClosedSaysNothingOnceItOpens() throws {
+        try holdLongRun()
+        store.serveLost("the stream closed")
+        // The owner changes the range meanwhile; serve answers with the sink.
+        _ = try applyList(Fixture.list(Self.long))
+        // The run ends unseen; the new stream opens with serve's snapshot.
+        try apply(Self.snapshot(running: []))
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+    }
+
     @Test func aLostRunnersLastHeartbeatSaysNothingRuns() throws {
         try holdLongRun()
         try apply(Self.sinkLost)

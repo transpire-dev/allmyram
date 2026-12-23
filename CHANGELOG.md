@@ -198,13 +198,13 @@ number means anything else.
   than the median. While the sink says such a run is running, the TIME
   column of `runs` reads `36m (usually 2m)`. `hoard` prints
   `r-… on alpha has run 36m; it usually takes 2m` under the runners for
-  such a run of this laptop's on an up runner, when it could read the
-  ledger to compare; when it could not, it says so in a line of its
-  own. It is information only: the
-  verdict, the problems and the exit status are what they would be
-  without it, and nothing stops the run. `runs --json` and `serve`'s runs
-  and run events carry `usual_seconds` and `overdue_at`; `hoard --json`
-  carries the lines in `notes`. See
+  such a run of this laptop's, sent in the last 8 days, on an up runner,
+  when it could read the ledger to compare; when it could not, it says so
+  in a line of its own. It is information only: the verdict, the problems
+  and the exit status are what they would be without it, and nothing
+  stops the run. `runs --json` and `serve`'s runs and run events carry
+  `usual_seconds` and `overdue_at`; `hoard --json` carries the lines in
+  `notes`. See
   [Usual time](docs/reference/hoard-json.md#usual-time).
 
 ### Hoard, the Mac app
