@@ -228,6 +228,36 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
     public var live: Live?
     public var durationSeconds: Double?
     public var peakMemoryBytes: Int64?
+    /// How long the same command usually takes on the same runner, in
+    /// seconds: the median of its history (docs/reference/hoard-json.md,
+    /// "Usual time"). nil when it has too little history.
+    public var usualSeconds: Double?
+    /// When the run, if still running, has run well past its usual time;
+    /// nil with `usualSeconds`, and once the run has ended.
+    public var overdueAt: APITime?
+
+    /// Whether the run has run well past its usual time at `now`: the sink
+    /// says it is running, and `now` is after `overdueAt`, to the
+    /// nanosecond. Never for a `started` run, which may have ended without
+    /// this laptop seeing it, nor an `unknown` one, nor a run from
+    /// elsewhere. The one rule the Runs tab and the notices go by.
+    public func isOverdue(at now: Date) -> Bool {
+        guard let due = dueWhileRunning else { return false }
+        return Notifier.isBefore(due, now)
+    }
+
+    /// Whether the run had run well past its usual time at `time`, as a
+    /// reading's time, to the nanosecond: as `isOverdue(at:)`.
+    public func isOverdue(at time: APITime) -> Bool {
+        guard let due = dueWhileRunning else { return false }
+        return due < time
+    }
+
+    /// `overdueAt`, for a run the sink says is running that is this
+    /// laptop's own.
+    private var dueWhileRunning: APITime? {
+        state == .running && !elsewhere ? overdueAt : nil
+    }
 
     /// The run's identity: its `key` when it has one (every run this laptop
     /// sent), else its `run_id` (a run from elsewhere). "" for neither,

@@ -165,6 +165,15 @@ public enum Fixtures {
      "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":536870912,"cpu_seconds":95},"duration_seconds":120}
     """#
 
+    /// Running for 36m, on a command that usually takes 2m on bravo: past
+    /// its usual time since 13:38, its start plus the 5-minute floor.
+    public static let runRunningLong = #"""
+    {"key":"k-e2e","run_id":"r-00000000000000a3","runner":"bravo","state":"running",
+     "submitted":"\#(t("13:30:58"))","started":"\#(t("13:31"))","submit":\#(submit(repo: "example", command: ["just", "app-e2e"])),
+     "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":1073741824,"cpu_seconds":410},"duration_seconds":2160,
+     "usual_seconds":124.5,"overdue_at":"\#(t("13:38:04"))"}
+    """#
+
     public static let runElsewhere = #"""
     {"run_id":"r-00000000000000e1","runner":"charlie","state":"running","elsewhere":true,
      "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":2147483648,"cpu_seconds":610}}
@@ -221,6 +230,15 @@ public enum Fixtures {
         """#
     }
 
+    /// The ledger's runs alone, as asked with sink=0: the sink not asked,
+    /// or, with `noSink`, a laptop that has none.
+    public static func ledgerRunList(_ runs: [String], noSink: Bool = false) -> String {
+        let sink = noSink
+            ? #"{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#
+            : #"{"name":"collector","asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}"#
+        return #"{"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":\#(sink)}"#
+    }
+
     /// The ledger's runs, without the sink's figures: the day key ended.
     public static func runListDayKeyEnded(_ runs: [String]) -> String {
         #"""
@@ -233,6 +251,8 @@ public enum Fixtures {
     /// The runs of every state but wrong.
     public static let runsAllWell = [runRunningCheck, runRunningTest, runElsewhere, runFailed, runPassed,
                                      runCancelled, runOutOfMemory, runNoReply]
+    /// Those runs and one past its usual time.
+    public static let runsWithOneLong = [runRunningLong] + runsAllWell
     /// The runs of the wrong state: charlie's are unknown, not running.
     public static let runsWrong = [runRunningCheck, runRunningTest, runUnknown, runFailed, runPassed,
                                    runCancelled, runOutOfMemory, runNoReply]

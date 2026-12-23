@@ -189,9 +189,39 @@ number means anything else.
   its output, fetches its artifacts and exits with its status; `status`
   and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
   [Detached runs](docs/reference/cli.md#detached-runs).
+- **`allmyram runs` and `allmyram hoard` say when a run is well past its
+  usual time.** The usual time is the median duration of the newest ten
+  runs of the same command, in the same repository, on the same runner and
+  target, that were submitted in the 30 days before it and passed; a
+  command with fewer than five has none. A run is well past it after
+  Q3 + 1.5 × (Q3 − Q1) of those durations, and at least five minutes more
+  than the median. While the sink says such a run is running, the TIME
+  column of `runs` reads `36m (usually 2m)`. `hoard` prints
+  `r-… on alpha has run 36m; it usually takes 2m` under the runners for
+  such a run of this laptop's, sent in the last 8 days, on an up runner,
+  when it could read the ledger to compare; when it could not, it says so
+  in a line of its own. It is information only: the verdict, the problems
+  and the exit status are what they would be without it, and nothing
+  stops the run. `runs --json` and `serve`'s runs and run events carry
+  `usual_seconds` and `overdue_at`; `hoard --json` carries the lines in
+  `notes`. See
+  [Usual time](docs/reference/hoard-json.md#usual-time).
 
 ### Hoard, the Mac app
 
+- **Hoard says when a run is well past its usual time**, as `allmyram
+  runs` does: while the picture is live, the row's duration, and its
+  line under Running now in the menu, reads "36m (usually 2m)" once the
+  clock passes the run's `overdue_at`, and the run's details end "; it
+  usually takes 2m"; while it is not, a run is judged by its last
+  reading. The details give the usual time of any run that has one.
+  Hoard sends at most one notification for each such run, in `allmyram
+  hoard`'s words and with no sound, with no window open. It sends none
+  for a run already past its usual time when Hoard first shows it with
+  one, as when Hoard starts, and none unless its runner's heartbeat has
+  listed it within the last minute since Hoard last lost the stream, so
+  a run that ended while the laptop slept or the stream was lost gets
+  none. The words are plain, with no warning colour or mark.
 - **Hoard makes the laptop's owner key in the Secure Enclave and sets the
   laptop up.** A laptop with no `client.json` shows a setup screen in
   Hoard's window; its Set Up button makes the key, runs `allmyram init` and
@@ -246,7 +276,8 @@ number means anything else.
 - **Hoard's Runs tab shows the list at once and the sink's figures as
   they come.** The list is this laptop's ledger first, read in
   milliseconds; endings, live readings and runs from elsewhere fill in
-  when the sink answers. If the sink takes longer than a moment, the
+  when the sink answers. Until then the count says "so far", and a list
+  with no runs at all says it is the ledger that has none. If the sink takes longer than a moment, the
   filter bar shows a spinner and "Waiting for the sink…", with the
   seconds counting up once one has passed (where the window is narrow,
   the spinner and the seconds alone). The wait starts when Hoard asks

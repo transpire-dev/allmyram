@@ -68,6 +68,9 @@ enum GoBuild {
 /// directory to run it in.
 struct Scenario {
     var routes: [String: (Int, String)] = [:]
+    /// Routes held from the start until their file (`holdFile`) exists,
+    /// as for a request asked as soon as serve is ready.
+    var holds: [String: URL] = [:]
     var events: [String] = []
     var pingIntervalMS = 0
     var pingTimeoutMS = 0
@@ -113,7 +116,8 @@ struct Scenario {
                        readyTimeout: Duration = .seconds(10)) throws -> ServeConfiguration {
         var routesJSON: [String] = []
         for (k, (status, body)) in routes.sorted(by: { $0.key < $1.key }) {
-            routesJSON.append("\(quote(k)):{\"status\":\(status),\"body\":\(body)}")
+            let hold = holds[k].map { ",\"hold_file\":\(quote($0.path))" } ?? ""
+            routesJSON.append("\(quote(k)):{\"status\":\(status),\"body\":\(body)\(hold)}")
         }
         var fields = [
             "\"routes\":{\(routesJSON.joined(separator: ","))}",

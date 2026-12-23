@@ -1610,3 +1610,23 @@ func TestWatchRereadResendsRunsOnARunnerTheLaptopLacks(t *testing.T) {
 	}
 	w.quiet(t, 100*time.Millisecond)
 }
+
+func TestWatchFindsHistoryOlderThanItsPicture(t *testing.T) {
+	// The five runs that make the usual time are older than the picture's
+	// lines; Watch's first read of the ledger finds them.
+	f := &fakeLaptop{expiries: pictureEx()}
+	h := watchHoard(t, f)
+	for n := 1; n <= 5; n++ {
+		appendLines(t, h, pastRun(n, testNow.Add(-pictureSpan-time.Duration(n)*24*time.Hour), 2*time.Minute)...)
+	}
+	w := startWatch(t, h)
+	if e := w.next(t); e.Type != EventDisconnected {
+		t.Fatalf("first event = %q; want disconnected", eventsOf([]Event{e}))
+	}
+	started := testNow.Add(-36 * time.Minute)
+	appendLines(t, h, currentRun(100, started)...)
+	e := w.until(t, isRun("h100", ledger.StateStarted))
+	if got, want := usualText(*e[len(e)-1].Run), usualAt2m(started); got != want {
+		t.Errorf("%s; want %s", got, want)
+	}
+}

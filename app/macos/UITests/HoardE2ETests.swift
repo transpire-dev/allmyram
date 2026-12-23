@@ -321,7 +321,11 @@ final class HoardE2ETests: HoardUITestCase {
     func testASlowSinksAnswerJoinsTheList() {
         let (app, window) = launchAndOpenWindow()
         defer { app.terminate() }
-        XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
+        // The count's own words, cheap to read where the whole window's
+        // texts, with 82 rows, take minutes.
+        let shownCount = window.staticTexts["runsCount"].firstMatch
+        XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10),
+                      "The day's runs did not load; the count says \(shownCount.exists ? shownCount.label : "nothing")")
 
         // The month's list with the sink comes two seconds late, adding a
         // run sent from elsewhere (84 runs, where the ledger has 83); this

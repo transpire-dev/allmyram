@@ -8,12 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/owner"
 	"allmyram.org/internal/sinkquery"
 )
@@ -580,5 +583,197 @@ func TestHealthReadsTheSinkCertAfterTheSink(t *testing.T) {
 	}
 	if c := hl.Sink.HostCert; c.Expires == nil || !c.Expires.Equal(ended) {
 		t.Errorf("the sink's host certificate = %+v; want the first read's %v", c, ended)
+	}
+}
+
+func TestHealthNotesARunPastItsUsualTime(t *testing.T) {
+	// alpha, up, runs rid(100), 36m in, and rid(101), 5m in; their usual
+	// time is 2m, so rid(100) is past its 7m. rid(103), past it too by the
+	// ledger, is one the sink does not list: it may have ended unseen.
+	runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}}
+	active := []sinkquery.ActiveRun{activeRow("alpha", rid(100), 10, 1), activeRow("alpha", rid(101), 10, 1)}
+	health := func(lines ...ledger.Line) (Health, string) {
+		t.Helper()
+		f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+		h := newTestHoard(t, f, testNow)
+		appendLines(t, h, lines...)
+		hl, err := h.Health(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return hl, mustJSON(t, hl)
+	}
+	lines := append(fiveAt2mLines(), currentRun(100, testNow.Add(-36*time.Minute))...)
+	lines = append(lines, currentRun(101, testNow.Add(-5*time.Minute))...)
+	lines = append(lines, currentRun(103, testNow.Add(-36*time.Minute))...)
+	hl, doc := health(lines...)
+	want := `"notes":[{"run_id":"r-0000000000000064","runner":"alpha","text":"r-0000000000000064 on alpha has run 36m; it usually takes 2m"}]`
+	if !strings.Contains(doc, want) {
+		t.Errorf("health %s; want %s in it", doc, want)
+	}
+
+	// The note is advisory: without it, the verdict and problems are the
+	// same.
+	plain, plainDoc := health()
+	if hl.Verdict != VerdictOK || hl.Verdict != plain.Verdict || mustJSON(t, hl.Problems) != mustJSON(t, plain.Problems) {
+		t.Errorf("verdict %s, problems %s; want ok and %s, as without the note", hl.Verdict, mustJSON(t, hl.Problems), mustJSON(t, plain.Problems))
+	}
+	if !strings.Contains(plainDoc, `"notes":[]`) {
+		t.Errorf("health %s; want notes [] when there are none", plainDoc)
+	}
+}
+
+func TestHealthNotesNothingWithoutTheSink(t *testing.T) {
+	// The sink did not answer, so which runs are running is not known:
+	// notes are left out, not [], which would say none is past its time.
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: func(context.Context, sinkquery.Request) ([]byte, error) {
+		return nil, errors.New("connection refused")
+	}}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, append(fiveAt2mLines(), currentRun(100, testNow.Add(-36*time.Minute))...)...)
+	hl, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) || hl.NotesLedgerUnread {
+		t.Errorf("health %s, NotesLedgerUnread %v; want no notes, and not for the ledger", got, hl.NotesLedgerUnread)
+	}
+}
+
+// overdueHealth is Health with alpha up and running rid(100), 36m into a
+// run whose usual time is 2m, and rid(102), 3h in, over a ledger that
+// change, when not nil, then spoils.
+func overdueHealth(t *testing.T, change func(h *Hoard)) Health {
+	t.Helper()
+	return overdueHealthOver(t, fiveAt2mLines(), change)
+}
+
+// overdueHealthOver is overdueHealth with the history in history.
+func overdueHealthOver(t *testing.T, history []ledger.Line, change func(h *Hoard)) Health {
+	t.Helper()
+	runners := []sinkquery.Runner{{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}}
+	active := []sinkquery.ActiveRun{activeRow("alpha", rid(100), 10, 1), activeRow("alpha", rid(102), 10, 1)}
+	f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}), answer: sinkAnswers(t, runners, active)}
+	h := newTestHoard(t, f, testNow)
+	appendLines(t, h, history...)
+	appendLines(t, h, currentRun(102, testNow.Add(-3*time.Hour))...)
+	appendLines(t, h, currentRun(100, testNow.Add(-36*time.Minute))...)
+	if change != nil {
+		change(h)
+	}
+	hl, err := h.Health(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hl
+}
+
+func TestHealthNotesNewestFirst(t *testing.T) {
+	hl := overdueHealth(t, nil)
+	want := `[{"run_id":"r-0000000000000064","runner":"alpha","text":"r-0000000000000064 on alpha has run 36m; it usually takes 2m"},` +
+		`{"run_id":"r-0000000000000066","runner":"alpha","text":"r-0000000000000066 on alpha has run 3h00m; it usually takes 2m"}]`
+	if got := mustJSON(t, hl.Notes); got != want {
+		t.Errorf("notes %s; want %s", got, want)
+	}
+	if hl.NotesLedgerUnread {
+		t.Error("NotesLedgerUnread with the ledger read whole")
+	}
+}
+
+func TestHealthNotesDespiteASkippedLineInAHistoryWeek(t *testing.T) {
+	// A line that is not a ledger line in a week read only for history
+	// costs at most one run of history; the notes are still given, and the
+	// fifth run, in that week beside the line, is still history.
+	history := append(fiveAt2mLines()[:12], pastRun(5, testNow.Add(-24*24*time.Hour), 2*time.Minute)...)
+	hl := overdueHealthOver(t, history, func(h *Hoard) {
+		f, err := os.OpenFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), os.O_WRONLY|os.O_APPEND, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("not json\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if got := len(hl.Notes); got != 2 || hl.NotesLedgerUnread {
+		t.Errorf("%d notes, NotesLedgerUnread %v; want 2, false", got, hl.NotesLedgerUnread)
+	}
+}
+
+func TestHealthNotesAbsentWhenTheLedgerCannotBeRead(t *testing.T) {
+	skipAsRoot(t)
+	for name, spoil := range map[string]func(h *Hoard){
+		// The week of the runs cannot be read.
+		"unread file": func(h *Hoard) {
+			if err := os.Chmod(h.dir.File(filepath.Join("ledger", "2026-W51.jsonl")), 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// A line of it is not a ledger line: it may have been a run's.
+		"skipped line": func(h *Hoard) {
+			f, err := os.OpenFile(h.dir.File(filepath.Join("ledger", "2026-W51.jsonl")), os.O_WRONLY|os.O_APPEND, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.WriteString("not json\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.Close(); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// A week before them that their history reaches cannot be read.
+		"unread history week": func(h *Hoard) {
+			if err := os.WriteFile(h.dir.File(filepath.Join("ledger", "2026-W47.jsonl")), nil, 0); err != nil {
+				t.Fatal(err)
+			}
+		},
+		// The ledger's directory cannot be listed.
+		"unlistable": func(h *Hoard) {
+			dir := h.dir.File("ledger")
+			if err := os.Chmod(dir, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(dir, 0o700) })
+		},
+	} {
+		hl := overdueHealth(t, spoil)
+		if got := mustJSON(t, hl); strings.Contains(got, `"notes"`) || hl.Verdict != VerdictOK || !hl.NotesLedgerUnread {
+			t.Errorf("%s: health %s, NotesLedgerUnread %v; want no notes for the ledger, and verdict ok", name, got, hl.NotesLedgerUnread)
+		}
+	}
+}
+
+func TestPictureHealthHasNoNotes(t *testing.T) {
+	// The event stream's runs carry overdue_at, which a viewer compares
+	// with its clock; its health gives no notes, which would go stale.
+	hl := newTestPicture().health(testNow)
+	if got := mustJSON(t, hl); strings.Contains(got, "notes") {
+		t.Errorf("picture health %s; want no notes", got)
+	}
+}
+
+func TestHealthNotesOnlyRunsOnRunnersItShowsUp(t *testing.T) {
+	// The runners query found alpha's heartbeat stale, so Health shows
+	// alpha lost, though the active query, asked after, has a fresh row;
+	// and echo is no runner of client.json. Neither run gets a note.
+	for name, runners := range map[string][]sinkquery.Runner{
+		"lost":     {{Runner: "alpha", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Minute)}, AgeSeconds: 600}},
+		"stranger": {{Runner: "echo", LastHeartbeat: sinkquery.Time{Time: testNow.Add(-10 * time.Second)}, AgeSeconds: 10}},
+	} {
+		runner := runners[0].Runner
+		f := &fakeLaptop{sink: "collector", expiries: healthInfo(nil, time.Time{}, time.Time{}),
+			answer: sinkAnswers(t, runners, []sinkquery.ActiveRun{activeRow(runner, rid(100), 10, 1)})}
+		h := newTestHoard(t, f, testNow)
+		appendLines(t, h, onRunner(append(fiveAt2mLines(), currentRun(100, testNow.Add(-36*time.Minute))...), runner)...)
+		hl, err := h.Health(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := mustJSON(t, hl.Notes); got != "[]" {
+			t.Errorf("%s: notes %s; want []", name, got)
+		}
 	}
 }

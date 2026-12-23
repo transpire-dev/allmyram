@@ -192,6 +192,9 @@ struct Previews {
             menu("wrong", picture(wrong)),
             menu("wrong-los-angeles", picture(wrong), at: losAngeles),
             menu("stale", picture(stale), at: later),
+            // A run past its usual time: its line says both, the usual
+            // time in secondary text.
+            menu("past-usual-time", picture(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong))),
             menu("not-found", HoardPicture(health: nil, runs: [], freshness: .waiting,
                                            serve: .notFound(searched: "/usr/bin:/bin:/usr/sbin:/sbin"))),
             menu("translocated", HoardPicture(health: nil, runs: [], freshness: .waiting, serve: .translocated)),
@@ -292,6 +295,17 @@ struct Previews {
         scenes.append(Scene(name: "runs-running-run", size: windowSize,
                             view: AnyView(HoardWindow(model: running, clock: clock))))
 
+        // Runs, with a run past its usual time selected: its row and its
+        // details say both times, as plain secondary text. Also on a small
+        // screen, where the list's pane is narrow.
+        let long = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong))
+        long.runs.select("k-e2e")
+        long.runs.detail?.take(Fixtures.decode(OutputAnswer.self, Fixtures.outputRunningPage))
+        scenes.append(Scene(name: "runs-past-usual-time", size: windowSize,
+                            view: AnyView(HoardWindow(model: long, clock: clock))))
+        scenes.append(Scene(name: "runs-past-usual-time-narrow", size: CGSize(width: 1024, height: 680),
+                            view: AnyView(HoardWindow(model: long, clock: clock))))
+
         // Runs, filtered to failures, nothing selected.
         let filtered = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
         filtered.runs.outcome = .failed
@@ -309,6 +323,17 @@ struct Previews {
         noneInRange.store.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])))
         scenes.append(Scene(name: "runs-none-in-range", size: windowSize,
                             view: AnyView(HoardWindow(model: noneInRange, clock: clock))))
+
+        // No run in the ledger, the sink's list still awaited: the empty
+        // list speaks of the ledger alone.
+        let ledgerEmpty = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: []))
+        ledgerEmpty.store.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])),
+                                       asked: ledgerEmpty.store.beginRunList(sink: false))
+        let awaitingLink = FixedLink.ready
+        awaitingLink.runsSinkAwaitedSince = clock.now.addingTimeInterval(-3.2)
+        ledgerEmpty.link = awaitingLink
+        scenes.append(Scene(name: "runs-none-in-ledger-sink-awaited", size: windowSize,
+                            view: AnyView(HoardWindow(model: ledgerEmpty, clock: clock))))
 
         // The week's runs on show after the day's list failed to come.
         let failedRange = Fixtures.store(health: Fixtures.healthAllWell, runs: [])

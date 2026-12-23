@@ -171,7 +171,7 @@ import Testing
         #expect(RunsModel.waitShownAfter == 0.4)
         #expect(awaitedFor(0.3) == RunCountLine(text: "8 runs"))
         #expect(awaitedFor(0.41) == RunCountLine(text: "Waiting for the sink…", waiting: true, short: "",
-                                                  help: "The list is this laptop's own; the sink's figures follow.",
+                                                  help: "The sink's figures, and runs from other laptops, follow.",
                                                   accessibilityLabel: "Waiting for the sink's figures",
                                                   accessibilityValue: "0s"))
     }
@@ -235,17 +235,75 @@ import Testing
         #expect(app.runsWarnings == ["The sink's figures could not be read: serve answered 502: serve broke. Only this laptop's ledger was read."])
     }
 
-    @Test func onlyTheBarSaysTheSinkIsAwaited() throws {
-        // The empty list's words would show at once, where the bar waits
-        // a moment so a quick answer flashes nothing.
+    @Test func anEmptyLedgerListSaysOnlyWhatTheLedgerKnows() throws {
+        // Until the sink has answered for the range, a run from another
+        // laptop may yet come: the empty list speaks of the ledger alone.
         let none = HoardStore()
+        // Before the stream's first event the sink has not been asked.
+        let before = RunsModel(store: none, actions: { nil })
         let waiting = RunsModel(store: none, sinkWait: { SinkWait(since: Fixtures.clock.now) }, actions: { nil })
         #expect(waiting.emptyText == "Run list not read yet")
-        let ask = none.beginRunList(sink: false)
-        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: ask)
-        #expect(waiting.emptyText == "No runs in the last 24 hours.")
-        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs")
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: none.beginRunList(sink: false))
+        #expect(before.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        #expect(before.countText == "0 runs so far")
+        // While the sink is awaited.
+        #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs so far")
         #expect(waiting.countLine(clock.now.addingTimeInterval(2)).text == "Waiting for the sink… 2s")
+        // The sink's answer confirms there are none.
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: none.beginRunList())
+        #expect(waiting.emptyText == "No runs in the last 24 hours.")
+        #expect(before.countText == "0 runs")
+        // A sink that did not answer confirms nothing.
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([], sinkAnswered: false)), asked: none.beginRunList())
+        #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        // Nothing more comes from it until the list is read again, when
+        // the sink is awaited once more.
+        #expect(before.countText == "0 runs")
+        #expect(waiting.countText == "0 runs so far")
+        // A laptop with no sink has only its ledger.
+        let alone = HoardStore()
+        let m = RunsModel(store: alone, actions: { nil })
+        alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([], noSink: true)), asked: alone.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs in the last 24 hours.")
+        #expect(m.countText == "0 runs")
+        // A sink added since: the same range's ledger list names it, and
+        // the list waits for it.
+        alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: alone.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        m.since = .all
+        alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: alone.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs in this laptop's ledger yet.")
+    }
+
+    @Test func anEmptyListOfALedgerNotReadWholeSaysSo() throws {
+        let s = HoardStore()
+        let m = RunsModel(store: s, actions: { nil })
+        s.applyRunList(Fixtures.decode(RunList.self, #"{"runs":[],"ledger":{"skipped_lines":0,"unread_files":["2026-W51.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#),
+                       asked: s.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
+        // A line skipped may have been a run.
+        s.applyRunList(Fixtures.decode(RunList.self, #"{"runs":[],"ledger":{"skipped_lines":1,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#),
+                       asked: s.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
+    }
+
+    @Test func aSinkListThatFailedLeavesNoSoFar() throws {
+        // serve failed the sink's request: nothing more comes.
+        let s = HoardStore()
+        let m = RunsModel(store: s, sinkWait: { SinkWait(failed: true) }, actions: { nil })
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([Fixtures.runPassed])), asked: s.beginRunList(sink: false))
+        #expect(m.countText == "1 run")
+    }
+
+    @Test func aCountWithRunsFromElsewhereHeldSaysSoFar() throws {
+        // Runs from elsewhere the sink gave stay through the ledger's list
+        // of another range: the count is not the ledger's alone.
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: [Fixtures.runPassed, Fixtures.runElsewhere])
+        let m = RunsModel(store: s, actions: { nil })
+        m.since = .week
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([Fixtures.runPassed])), asked: s.beginRunList(sink: false))
+        #expect(m.countText == "2 runs so far")
     }
 
     @Test func filterChoicesComeFromTheRunsAndTheHoard() {
@@ -603,6 +661,102 @@ import Testing
         let live = RunDetail(r, later)
         #expect(live.summary == "running on alpha, for 1h12m so far")
         #expect(live.groups[0].fields.first { $0.label == "Duration" }?.value == "1h12m")
+    }
+
+    // MARK: a run past its usual time
+
+    /// The fixture's run past its usual time: started 13:31, usually 2m
+    /// (124.5s), past it from 13:38:04.
+    var long: Run { run(Fixtures.runRunningLong) }
+
+    func at(_ hhmmss: String) -> ViewClock {
+        ViewClock(now: Fixtures.decode(APITime.self, "\"\(Fixtures.t(hhmmss))\"").date, timeZone: clock.timeZone)
+    }
+
+    @Test func aRowSaysTheUsualTimeOnceTheClockPassesOverdueAt() {
+        // The row turns over with the clock alone: no new run is given.
+        #expect(RunRow(long, at("13:38:04")).duration == "7m")
+        #expect(RunRow(long, at("13:38:05")).duration == "7m (usually 2m)")
+        #expect(RunRow(long, clock).duration == "36m (usually 2m)")
+        // The column sets the usual time apart, in secondary text.
+        #expect(RunRow(long, clock).elapsed == "36m")
+        #expect(RunRow(long, clock).usual == "(usually 2m)")
+        #expect(RunRow(long, at("13:35")).usual == nil)
+        #expect(RunRow(long, clock).state == "running")
+        #expect(RunRow(long, clock).mark == Mark(Symbols.running, .active))
+        let rows = Dictionary(uniqueKeysWithValues: RunsModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong),
+                                                              actions: { nil }).rows(clock).map { ($0.id, $0) })
+        #expect(rows["k-e2e"]?.duration == "36m (usually 2m)")
+        // Runs with no usual time are as they were.
+        #expect(rows["k-check"]?.duration == "12m")
+    }
+
+    @Test func onlyARunningRunIsMarkedWhateverItCarries() {
+        for state in ["started", "unknown", "no_reply"] {
+            var r = long
+            r.state = RunState(rawValue: state)
+            #expect(!RunRow(r, clock).duration.contains("usually"), "\(state)")
+            #expect(!RunDetail(r, clock).summary.contains("usually"), "\(state)")
+        }
+        var elsewhere = long
+        elsewhere.elsewhere = true
+        #expect(RunRow(elsewhere, clock).duration == "36m")
+    }
+
+    @Test func detailsOfARunPastItsUsualTime() {
+        let d = RunDetail(long, clock)
+        #expect(d.summary == "running on bravo, for 36m so far; it usually takes 2m")
+        #expect(d.mark == Mark(Symbols.running, .active))
+        let fields = Dictionary(uniqueKeysWithValues: d.groups[0].fields.map { ($0.label, $0.value) })
+        #expect(fields["Duration"] == "36m")
+        #expect(fields["Usual time"] == "2m")
+        // Before overdue_at: the usual time in the fields, not the summary.
+        let early = RunDetail(long, at("13:35"))
+        #expect(early.summary == "running on bravo, for 4m so far")
+        #expect(early.groups[0].fields.first { $0.label == "Usual time" }?.value == "2m")
+    }
+
+    /// While the picture is not live, a run is marked by when it was last
+    /// heard from, the moment its duration is of.
+    @Test func aRunPastItsUsualTimeWhileThePictureIsNotLive() {
+        let later = ViewClock(now: clock.now.addingTimeInterval(3600), timeZone: clock.timeZone)
+        #expect(RunRow(long, later, live: false).duration == "35m+ (usually 2m)")
+        #expect(RunDetail(long, later, live: false).summary
+            == "running on bravo, for 35m+ when last heard from; it usually takes 2m")
+        var heardEarly = long
+        heardEarly.live?.seen = Fixtures.decode(APITime.self, "\"\(Fixtures.t("13:35"))\"")
+        #expect(RunRow(heardEarly, later, live: false).duration == "4m+")
+        // Judged by the reading's own time, to the nanosecond: overdue_at
+        // is 13:38:04 whole.
+        heardEarly.live?.seen = Fixtures.decode(APITime.self, #""2026-12-15T13:38:04.000000001Z""#)
+        #expect(RunRow(heardEarly, later, live: false).duration == "7m+ (usually 2m)")
+        heardEarly.live?.seen = Fixtures.decode(APITime.self, #""2026-12-15T13:38:04.000000000Z""#)
+        #expect(RunRow(heardEarly, later, live: false).duration == "7m+")
+    }
+
+    @Test func anEndedRunShowsItsUsualTimeInItsDetailsOnly() {
+        let ended = run(#"""
+        {"key":"k-e2e","run_id":"r-00000000000000a3","runner":"bravo","state":"ended",
+         "submitted":"\#(Fixtures.t("13:30:58"))","started":"\#(Fixtures.t("13:31"))","ended":"\#(Fixtures.t("14:07"))",
+         "submit":\#(Fixtures.submit(repo: "example", command: ["just", "app-e2e"])),
+         "end":\#(Fixtures.end(reason: "Completed", exitCode: 0, peak: 1, cpu: 1)),
+         "duration_seconds":2160,"usual_seconds":124.5}
+        """#)
+        #expect(RunRow(ended, clock).duration == "36m")
+        let d = RunDetail(ended, clock)
+        #expect(d.summary == "passed on bravo, after 36m")
+        #expect(d.groups[0].fields.first { $0.label == "Usual time" }?.value == "2m")
+    }
+
+    @Test func noWordShownCallsItAWarning() throws {
+        let notice = try #require(NoticeContent(.runOverdue(long), clock))
+        let shown = [RunRow(long, clock).duration, RunDetail(long, clock).summary, notice.title, notice.body]
+        for text in shown {
+            for word in ["overdue", "warning", "attention", "slow"] {
+                #expect(!text.lowercased().contains(word), "\(text)")
+            }
+        }
+        #expect(RunDetail(long, clock).mark == RunOutcome.running.mark)
     }
 
     @Test func detailsOfARunningRunAndOneFromElsewhere() {

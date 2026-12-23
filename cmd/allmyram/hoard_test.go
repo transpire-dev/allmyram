@@ -307,3 +307,83 @@ func TestHoardSaysWhenItCannotWrite(t *testing.T) {
 		}
 	}
 }
+
+// A run past its usual time is a line under the table, apart from the
+// verdict and its problems, which it does not change.
+func TestPrintHoardNotes(t *testing.T) {
+	t.Parallel()
+	h := testHealth()
+	h.Verdict, h.Problems = hoard.VerdictOK, []hoard.Problem{}
+	var plain bytes.Buffer
+	if code := printHoard(&plain, h, false, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	text := "r-00000000000000a1 on alpha has run 36m; it usually takes 2m"
+	h.Notes = []hoard.Note{{RunID: "r-00000000000000a1", Runner: "alpha", Text: text}}
+	var out bytes.Buffer
+	if code := printHoard(&out, h, false, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if !strings.HasPrefix(out.String(), "hoard: ok\nRUNNER") {
+		t.Errorf("output starts\n%s\nwant hoard: ok, then the table", out.String())
+	}
+	table, rest, _ := strings.Cut(plain.String(), "sink ")
+	if want := table + text + "\nsink " + rest; out.String() != want {
+		t.Errorf("output\n%s\nwant\n%s", out.String(), want)
+	}
+	for _, word := range []string{"overdue", "warning", "attention", "slow"} {
+		if strings.Contains(out.String(), word) {
+			t.Errorf("output says %q:\n%s", word, out.String())
+		}
+	}
+
+	out.Reset()
+	if code := printHoard(&out, h, true, hoardNow); code != 0 {
+		t.Fatalf("code %d", code)
+	}
+	if want := `"problems":[],"notes":[{"run_id":"r-00000000000000a1","runner":"alpha","text":"` + text + `"}]`; !strings.Contains(out.String(), want) {
+		t.Errorf("JSON %s lacks %s", out.String(), want)
+	}
+}
+
+// When the ledger could not be read whole, hoard says the run times were
+// not compared, where the notes would be; in no other case.
+func TestPrintHoardNotesLedgerUnread(t *testing.T) {
+	t.Parallel()
+	const line = "run times not compared with the usual: the laptop's ledger could not be read whole\n"
+	print := func(h hoard.Health) string {
+		t.Helper()
+		var out bytes.Buffer
+		if code := printHoard(&out, h, false, hoardNow); code != 0 {
+			t.Fatalf("code %d", code)
+		}
+		return out.String()
+	}
+	h := testHealth()
+	h.Verdict, h.Problems = hoard.VerdictOK, []hoard.Problem{}
+	plain := print(h)
+
+	unread := h
+	unread.NotesLedgerUnread = true
+	table, rest, _ := strings.Cut(plain, "sink ")
+	if got, want := print(unread), table+line+"sink "+rest; got != want {
+		t.Errorf("output\n%s\nwant\n%s", got, want)
+	}
+	var js bytes.Buffer
+	if code := printHoard(&js, unread, true, hoardNow); code != 0 || strings.Contains(js.String(), "notes") || strings.Contains(js.String(), "unread") {
+		t.Errorf("code %d, JSON %s; want no notes and nothing new", code, js.String())
+	}
+
+	// The sink did not answer: its own line says so.
+	sinkDown := h
+	sinkDown.Sink.Answered, sinkDown.Sink.Error = false, "connection refused"
+	// Notes given, or none: nothing to say.
+	given, none := h, h
+	given.Notes = []hoard.Note{{RunID: "r-00000000000000a1", Runner: "alpha", Text: "r-00000000000000a1 on alpha has run 36m; it usually takes 2m"}}
+	none.Notes = []hoard.Note{}
+	for name, h := range map[string]hoard.Health{"sink down": sinkDown, "notes": given, "no notes": none} {
+		if strings.Contains(print(h), "not compared") {
+			t.Errorf("%s: says the run times were not compared", name)
+		}
+	}
+}

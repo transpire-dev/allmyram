@@ -83,13 +83,19 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 	now := h.now()
 	lines, skipped, unread, rerr := l.Read(time.Time{})
 	known := map[string]bool{}
-	var recent []ledger.Line
+	// older are the lines before the picture's that a run it sends can
+	// have history in, with a week more for the sink's endings, as Runs
+	// reads.
+	var recent, older []ledger.Line
 	for _, ln := range lines {
 		if ln.RunID != "" {
 			known[ln.RunID] = true
 		}
-		if !ln.Time.Before(now.Add(-pictureSpan)) {
+		switch {
+		case !ln.Time.Before(now.Add(-pictureSpan)):
 			recent = append(recent, ln)
+		case !ln.Time.Before(now.Add(-pictureSpan - HistoryWindow - 7*24*time.Hour)):
+			older = append(older, ln)
 		}
 	}
 	switch {
@@ -107,6 +113,8 @@ func (h *Hoard) Watch(ctx context.Context, out func(Event) error, warn io.Writer
 	name, _ := h.currentSink()
 	p := newPicture(ex, name, recent, known, rerr == nil && skipped == 0 && len(unread) == 0)
 	p.clock = h.now
+	// Folded with the recent lines, so a run that spans the two is whole.
+	p.addHistory(ledger.Runs(append(older, recent...)))
 
 	stream := make(chan streamItem)
 	wg.Go(func() { h.followSink(ctx, stream) })

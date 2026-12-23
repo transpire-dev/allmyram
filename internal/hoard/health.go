@@ -6,6 +6,7 @@ package hoard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"time"
 
@@ -26,11 +27,22 @@ type Health struct {
 	// Verdict is VerdictOK, VerdictAttention or VerdictWrong: the worst
 	// level of Problems, or VerdictOK when there are none. Problems say why,
 	// worst first; [] when there are none. See judge.
-	Verdict  string         `json:"verdict"`
-	Problems []Problem      `json:"problems"`
-	Runners  []RunnerHealth `json:"runners"` // every runner in client.json, by name
-	Sink     SinkHealth     `json:"sink"`
-	Laptop   LaptopHealth   `json:"laptop"`
+	Verdict  string    `json:"verdict"`
+	Problems []Problem `json:"problems"`
+	// Notes say what is worth knowing and is not a problem: each run the
+	// sink says is running that has run past its usual time (see
+	// Run.Overdue), newest first. They change no verdict. [] when there are
+	// none; absent when they could not be checked (see notes), and from the
+	// event stream's health, whose runs carry overdue_at for a viewer to
+	// compare with its own clock.
+	Notes []Note `json:"notes,omitzero"`
+	// NotesLedgerUnread is set when Notes is nil because the ledger could
+	// not be read whole, so a reader can say so; the sink not answering
+	// is in Sink. It is no part of the JSON.
+	NotesLedgerUnread bool           `json:"-"`
+	Runners           []RunnerHealth `json:"runners"` // every runner in client.json, by name
+	Sink              SinkHealth     `json:"sink"`
+	Laptop            LaptopHealth   `json:"laptop"`
 }
 
 // RunnerState is a runner's state: RunnerUp, RunnerQuiet, RunnerLost, or
@@ -65,6 +77,13 @@ type RunnerHealth struct {
 	// unknown since then, not running.
 	ActiveRuns []ActiveRun `json:"active_runs"` // [] when none
 	HostCert   Cert        `json:"host_cert"`
+}
+
+// Note is a run that has run past its usual time.
+type Note struct {
+	RunID  string `json:"run_id"`
+	Runner string `json:"runner"`
+	Text   string `json:"text"` // a sentence for a person; never parse it
 }
 
 type ActiveRun struct {
@@ -115,7 +134,66 @@ func (h *Hoard) Health(ctx context.Context) (Health, error) {
 			ex.Sinks = again.Sinks
 		}
 	}
-	return healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet), nil
+	hl := healthOf(ex, now, sink, sinkHostCert(ex, name, now), rows, active, RunnerQuiet)
+	hl.Notes, hl.NotesLedgerUnread = h.notes(hl, active, now)
+	return hl, nil
+}
+
+// notes is hl's notes at now from the sink's active runs: each of this
+// laptop's runs that hl shows in flight on an up runner, and that has run
+// past its usual time. Only when there is such a run does it read the
+// ledger: the weeks of the runs a watch shows, the last pictureSpan, and
+// once the weeks before them that their history reaches. It is nil when
+// they could not be checked: the sink was asked and did not answer, so
+// which runs are running is not known; or, with ledgerUnread, those weeks
+// of the ledger could not be read whole (a skipped line among them may be
+// a run's own), or a week before them that their history needs could not
+// be read. [] would say no run is past its usual time.
+func (h *Hoard) notes(hl Health, active []sinkquery.ActiveRun, now time.Time) (notes []Note, ledgerUnread bool) {
+	if hl.Sink.Asked && !hl.Sink.Answered {
+		return nil, false
+	}
+	notes = []Note{}
+	shown := map[string]bool{} // runner and run ID
+	for _, r := range hl.Runners {
+		for _, a := range r.ActiveRuns {
+			shown[r.Name+" "+a.RunID] = r.State == RunnerUp
+		}
+	}
+	up := map[string]*sinkquery.ActiveRun{}
+	for i, a := range active {
+		if shown[a.Runner+" "+a.RunID] && a.AgeSeconds <= QuietAfter.Seconds() {
+			up[a.RunID] = &active[i]
+		}
+	}
+	if len(up) == 0 {
+		return notes, false
+	}
+	q := h.newRunsQuery(RunsFilter{Since: now.Add(-pictureSpan)})
+	q.now = now
+	q.read(q.f.Since)
+	if l := q.list.Ledger; l.Error != "" || len(l.UnreadFiles) > 0 || l.SkippedLines > 0 {
+		return nil, true
+	}
+	var runs []Run
+	for _, r := range q.selectRuns() {
+		if a := up[r.RunID]; a != nil && r.RunID != "" && a.Runner == r.Runner {
+			runs = append(runs, liveRun(r, a))
+		}
+	}
+	hs := q.history(runs)
+	if q.historyPartial {
+		return nil, true
+	}
+	for _, r := range runs {
+		fillFigures(&r, now)
+		hs.fill(&r)
+		if r.Overdue(now) {
+			notes = append(notes, Note{RunID: r.RunID, Runner: r.Runner, Text: fmt.Sprintf("%s on %s has run %s; it usually takes %s",
+				r.RunID, r.Runner, DurationText(now.Sub(*r.Started)), DurationText(time.Duration(*r.UsualSeconds*float64(time.Second))))})
+		}
+	}
+	return notes, false
 }
 
 // healthOf is the hoard's health at the laptop's now, from the laptop's

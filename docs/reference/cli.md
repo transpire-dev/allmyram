@@ -466,7 +466,7 @@ The table has these columns:
 | `RUNNER` | the runner, or `-` when none is known |
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
-| `TIME` | how long the run took, or has run so far, as `45s`, `12m` or `1h04m`; `-` when not known |
+| `TIME` | how long the run took, or has run so far, as `45s`, `12m` or `1h04m`; `-` when not known. A `running` run well past the same command's [usual time](hoard-json.md#usual-time) shows that time too, as `36m (usually 2m)` |
 | `MEMORY` | the run's peak memory, or for a `running` or `unknown` run its memory at its runner's latest heartbeat, as `31.8 MiB`; `-` when not known |
 | `ARTIFACTS` | the artifacts the runner kept when the run ended, as `3 files, 2.0 KiB, until 2006-01-02 15:04`: the archive's size and when the runner deletes it unfetched, in local time. It shows what was kept, also after a fetch has deleted them. `none kept` when the runner kept none, and `-` when this laptop recorded none, as for a job that wrote no files |
 | `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit |
@@ -574,7 +574,8 @@ allmyram hoard [--json]
 Shows the health of the hoard: first its verdict, `ok`, `attention` or
 `wrong`, with a line for each problem, worst first, starting with its level (see
 [Verdict](hoard-json.md#verdict)); then each runner's state as the sink
-knows it, the sink, and this laptop's keys. It gives the sink 10 seconds in all and
+knows it, a line for each run well past its usual time, the sink, and
+this laptop's keys. It gives the sink 10 seconds in all and
 never asks the owner key for anything. With `--json` it prints one `Health` object and
 a newline (see [Runs and hoard JSON](hoard-json.md)).
 
@@ -586,6 +587,7 @@ alpha    up     11:59:50                           12.0 GiB   41.2 GiB  2 runnin
 bravo    quiet  asleep or off, last seen 10:30     -          -         -                      ends 2027-01-13 12:00 PST (29d0h left)
 charlie  quiet  asleep or off, not seen in 7 days  -          -         -                      not seen yet
 delta    lost   last seen 11:40                    -          -         1 unknown since 11:40  ends 2027-01-12 12:00 PST (28d0h left)
+r-0000000000006510 on alpha has run 36m; it usually takes 2m
 sink collector: answered; host certificate ends 2027-03-05 14:00 PST (80d2h left)
 laptop: day key ends 2026-12-15 21:12 PST (9h12m left); client certificate ends 2026-12-15 21:12 PST (9h12m left)
 ```
@@ -614,6 +616,21 @@ prints `sink collector: did not answer:` and the reason (the same reasons
 as [`runs`](#when-the-sink-cannot-answer)), or `sink collector: could not
 be asked:` and the reason when another `allmyram` process held the day key,
 and the certificates still print; a laptop with no sink prints `sink: none`.
+
+A run of this laptop's that the sink lists as running on an up runner, and
+that has run well past the same command's [usual
+time](hoard-json.md#usual-time), gets a line under the table, as `RUN on
+RUNNER has run 36m; it usually takes 2m`, newest run first. The line is for
+information: it is not a problem, and the verdict and the exit status are
+what they would be without it. `hoard` reads the ledger for these lines
+only when an up runner lists a run, and judges only runs sent in the last
+8 days. When the sink did not answer, it prints no such lines; the sink's
+own line says why. When those days of the ledger could not be read whole
+(it could not be listed, a file could not be read, or a line was
+skipped), or a file of the weeks before them that the runs' history
+reaches could not be read, it prints `run times not compared with the
+usual: the laptop's ledger could not be read whole` in their place. Either
+way, in JSON, `notes` is left out.
 
 | Exit | Meaning |
 |---|---|

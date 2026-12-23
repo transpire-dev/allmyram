@@ -33,6 +33,14 @@ public final class HoardStore {
     public private(set) var ledger: LedgerStatus?
     /// The last run list's sink status; nil before the first list.
     public private(set) var runsSink: SinkStatus?
+    /// Whether the list on show has the sink's runs for its range: the
+    /// sink answered a list of that range, or the laptop has no sink. Until
+    /// then a run from another laptop may yet come.
+    public private(set) var listHasTheSinksRuns = false
+    /// Whether a list of the range asked of the sink has been taken,
+    /// answered or not: after one the sink did not answer, nothing more
+    /// comes until the list is read again.
+    public private(set) var sinkListTaken = false
     public private(set) var freshness: Freshness = .waiting
     /// How far back each run list is asked for, as `GET /v1/runs` takes
     /// `since`; nil for serve's default, the last 24 hours. The next list
@@ -50,6 +58,11 @@ public final class HoardStore {
 
     @ObservationIgnored private var runsByID: [String: Run] = [:]
     @ObservationIgnored private var notifier = NotifierState()
+    /// Runs a ledger list ended, without a failure, while the sink's list
+    /// was still to come: told of by that list, whose figures say how long
+    /// they took. The ledger's own times may be when the laptop learned
+    /// of the ending, minutes after it.
+    @ObservationIgnored private var endingsForTheSink: Set<String> = []
     /// What the stream changed since `beginRunList`, in order, done again
     /// over the list when it comes, since the list was asked for before.
     @ObservationIgnored private var sinceListAsked: [StreamStep]?
@@ -68,6 +81,20 @@ public final class HoardStore {
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
+    /// When, by `now`, an up runner's heartbeat listing each run ID last
+    /// reached the store since the stream was last lost: the word that
+    /// the run still runs. A row held as running can be from before an
+    /// outage or a sleep, its run ended since; only fresh word
+    /// (`Notifier.heardRunningFor`) counts. Snapshots, lists and run
+    /// events do not refresh it: serve sends the snapshot it held when a
+    /// stream opens, watch sends run events from the ledger with the last
+    /// reading it had, and a list may be read from the sink before an
+    /// ending reaches it. A runner event with a heartbeat other than the
+    /// one held is a heartbeat as it arrives: watch sends one for each
+    /// (picture.heartbeat), and serve holds none to send again.
+    @ObservationIgnored private var heardRunningAt: [String: Date] = [:]
+    /// The store's clock, for `heardRunningAt`.
+    @ObservationIgnored public let now: @MainActor () -> Date
     /// How many snapshots have come, so an answer to a GET asked before
     /// one is known to be older than it.
     @ObservationIgnored private var snapshots = 0
@@ -96,8 +123,10 @@ public final class HoardStore {
 
     /// Endings before `notifyEndingsAfter`, the time the session began, are
     /// shown but never told of, so a launch does not tell of old endings.
-    public init(notifyEndingsAfter: Date = Date()) {
+    /// `now` is the clock that times when a run was last heard running.
+    public init(notifyEndingsAfter: Date = Date(), now: @escaping @MainActor () -> Date = Date.init) {
         notifier = NotifierState(notBefore: notifyEndingsAfter)
+        self.now = now
     }
 
     /// Applies one event and returns what to tell the owner of.
@@ -113,6 +142,14 @@ public final class HoardStore {
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
             guard var h = health else { return [] }
+            let held = h.runners.first { $0.name == r.name }
+            // watch also sends a runner event, with the heartbeat it last
+            // had, when a run ends or a runner settles: only one with a
+            // heartbeat other than the one held is new word.
+            if freshness == .live, r.state == .up, let beat = r.lastHeartbeat, held?.lastHeartbeat != beat {
+                let at = now()
+                for a in r.activeRuns { heardRunningAt[a.runId] = at }
+            }
             if let i = h.runners.firstIndex(where: { $0.name == r.name }) {
                 h.runners[i] = r
             } else {
@@ -130,6 +167,7 @@ public final class HoardStore {
             return Notifier.notice(forRun: r, state: &notifier).map { [$0] } ?? []
         case .disconnected(_, let error, let sink):
             freshness = .sinkLost(error: error, sink: sink)
+            heardRunningAt = [:]
             if sink?.laptopHasNoSink == true {
                 // The sink was removed: what only it said is no longer part
                 // of the picture, so runs from elsewhere go, and so do
@@ -255,7 +293,8 @@ public final class HoardStore {
         let withSink = ofSink && list.sink.answered
         let ids = Set(list.runs.map(\.id))
         let since = sinceListAsked != nil ? askedSince : runsSince
-        let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
+        // A line skipped may have been a run's: such a list prunes nothing.
+        let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty && list.ledger.skippedLines == 0
         if ledger == nil {
             prunedSince = since
         } else if since != prunedSince || !heldOnlyPrunedRange {
@@ -269,8 +308,13 @@ public final class HoardStore {
                 heldOnlyPrunedRange = false
             }
         }
-        // The sink's word on another range is not this one's.
-        if !ofSink, since != listedSince { runsSink = nil }
+        // The sink's word on another range is not this one's, nor is a
+        // word that the laptop had no sink once a ledger list names one.
+        if !ofSink, since != listedSince || (runsSink?.laptopHasNoSink == true && !list.sink.laptopHasNoSink) {
+            runsSink = nil
+            listHasTheSinksRuns = false
+            sinkListTaken = false
+        }
         listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat
         // before the ledger gave the key, as put merges them.
@@ -285,9 +329,13 @@ public final class HoardStore {
             }
         }
         for var r in list.runs {
-            // An ending held stands over the ledger's alone, which may lack
-            // the sink's figures when they could not be kept in it.
-            if !ofSink, let held = runsByID[r.id], held.state == .ended, held.end != nil { continue }
+            // attach's keyless ending, when its keyed lines could not be
+            // read, is the keyed run's, as put takes it.
+            if !ofSink, let held = runsByID[r.id] ?? keyedRun(runId: r.key == nil ? r.runId : nil),
+               held.state == .ended, held.end != nil {
+                put(Self.ledgerEnding(r, over: held))
+                continue
+            }
             if !withSink, r.state != .ended, let held = heldInFlight(r) {
                 // The newer reading wins, and with it its state.
                 if r.live == nil || (held.live != nil && held.live!.seen > r.live!.seen) {
@@ -315,20 +363,102 @@ public final class HoardStore {
         ledger = list.ledger
         if forgotSink {
             runsSink = nil
-        } else if ofSink {
+            listHasTheSinksRuns = false
+            sinkListTaken = false
+        } else if ofSink || list.sink.laptopHasNoSink {
+            // A laptop with no sink, now: a retired sink's last word goes.
             runsSink = list.sink
+            listHasTheSinksRuns = list.sink.answered || list.sink.laptopHasNoSink
+            sinkListTaken = ofSink
         }
         sortRuns()
+        var toTell = endedNow
+        // A sink's list, or a ledger's that says the laptop has no sink
+        // now, so none will come: what was left for the sink is told.
+        if ofSink || list.sink.laptopHasNoSink {
+            // One the list lacks, its ledger file unread, waits for a list
+            // that has it.
+            // The sink may give an ending under its run ID alone, which
+            // put merges into the keyed row.
+            let listedRunIDs = Set(list.runs.compactMap(\.runId))
+            let had = endingsForTheSink.filter { id in
+                guard let held = runsByID[id], held.state == .ended, !toTell.contains(id) else { return false }
+                return ids.contains(id) || held.runId.map(listedRunIDs.contains) == true
+            }
+            toTell += had
+            endingsForTheSink.subtract(had)
+            endingsForTheSink.subtract(toTell)
+        } else {
+            let waiting = Set(endedNow.filter { id in runsByID[id]?.end.map { !Notifier.isFailure($0) } ?? false })
+            endingsForTheSink.formUnion(waiting)
+            toTell.removeAll { waiting.contains($0) }
+        }
         // Told of as the store now holds it, so the notice and the row agree.
-        return endedNow.compactMap { id in
+        return toTell.compactMap { id in
             runsByID[id].flatMap { Notifier.notice(forRun: $0, state: &notifier) }
         }
+    }
+
+    /// An ended run held, with what a ledger list newly says of it. The
+    /// sink's ending, when held, stands over the client's the ledger has,
+    /// taking only the artifacts attach recorded since; a client's ending
+    /// held is the ledger's own, so the ledger's newer one replaces it.
+    /// Either way timing and usage the ledger lacks stay as held, since
+    /// the sink's figures may not have been kept in it.
+    static func ledgerEnding(_ ledger: Run, over held: Run) -> Run {
+        if held.end?.from == "sink" {
+            var r = held
+            r.end?.artifacts = ledger.end?.artifacts ?? held.end?.artifacts
+            return r
+        }
+        // A row without its ending, a ledger file not read, is left to
+        // put, which keeps a known ending.
+        var r = ledger
+        // A ledger file not read leaves fields the store held.
+        r.key = r.key ?? held.key
+        r.runner = r.runner ?? held.runner
+        r.submitted = r.submitted ?? held.submitted
+        r.started = r.started ?? held.started
+        r.submit = r.submit ?? held.submit
+        r.durationSeconds = r.durationSeconds ?? held.durationSeconds
+        r.peakMemoryBytes = r.peakMemoryBytes ?? held.peakMemoryBytes
+        if r.end?.usage == nil { r.end?.usage = held.end?.usage }
+        return r
     }
 
     /// The app lost `serve` or its event stream.
     public func serveLost(_ reason: String) {
         freshness = .serveLost(reason)
         snapshotSinceServeLost = false
+        heardRunningAt = [:]
+    }
+
+    /// What to tell the owner of at `now` of runs past their usual time
+    /// (`Notifier.notice(overdue:)`): a run counts as current only while
+    /// the picture is live and an up runner's heartbeat listing it came
+    /// within `Notifier.heardRunningFor` of `now`. Call after each change,
+    /// and at `nextOverdue`.
+    public func overdueNotices(at now: Date) -> [Notice] {
+        let live = freshness == .live
+        // Word from after `now`, as when the clock is set back, is not
+        // taken as fresh either.
+        heardRunningAt = heardRunningAt.filter { (0...Notifier.heardRunningFor).contains(now.timeIntervalSince($0.value)) }
+        return runs.compactMap { r in
+            let current = live && r.runId.flatMap { heardRunningAt[$0] } != nil
+            return Notifier.notice(overdue: r, at: now, current: current, state: &notifier)
+        }
+    }
+
+    /// When `overdueNotices` may next have a notice with nothing else
+    /// changed; nil for no such time.
+    public func nextOverdue(after now: Date) -> Date? {
+        Notifier.nextOverdue(runs, after: now, state: notifier)
+    }
+
+    /// The run held under its key with this run ID.
+    private func keyedRun(runId: String?) -> Run? {
+        guard let runId else { return nil }
+        return runsByID.values.first { $0.key != nil && $0.runId == runId }
     }
 
     /// The row held for `r`, by its identity or by its run ID alone, that

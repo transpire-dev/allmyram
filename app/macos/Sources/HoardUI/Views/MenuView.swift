@@ -113,6 +113,13 @@ public struct MenuView: View {
                                         .monospacedDigit()
                                         .lineLimit(1)
                                         .fixedSize()
+                                    if let usual = r.usual {
+                                        Text(usual)
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .fixedSize()
+                                    }
                                     Text(r.runner)
                                         .lineLimit(1)
                                         .frame(width: 58, alignment: .leading)

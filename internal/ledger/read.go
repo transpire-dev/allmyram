@@ -103,13 +103,24 @@ func (l *Ledger) Stamps() ([]FileStamp, error) {
 // could not be opened, decompressed or read to the end; the lines they gave
 // before failing are kept. err is only a failure to list the directory.
 func (l *Ledger) Read(since time.Time) (lines []Line, skipped int, unread []string, err error) {
+	return l.readWeeks(weekOf(weekFile(since)), "")
+}
+
+// ReadBefore is Read of the weeks from since's up to, and not including,
+// before's: the weeks a Read(before) leaves out.
+func (l *Ledger) ReadBefore(since, before time.Time) (lines []Line, skipped int, unread []string, err error) {
+	return l.readWeeks(weekOf(weekFile(since)), weekOf(weekFile(before)))
+}
+
+// readWeeks is Read of the weeks from first on and, unless end is "",
+// before end.
+func (l *Ledger) readWeeks(first, end string) (lines []Line, skipped int, unread []string, err error) {
 	weeks, err := l.weekNames()
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	first := weekOf(weekFile(since))
 	for _, w := range weeks {
-		if w < first {
+		if w < first || end != "" && w >= end {
 			continue
 		}
 		// The compressed part of a week holds the older lines, so it is

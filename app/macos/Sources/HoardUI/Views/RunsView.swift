@@ -207,6 +207,7 @@ struct RunCount: View {
             Text(text(l)).fixedSize()
                 .accessibilityLabel(Text(l.accessibilityLabel ?? text(l)))
                 .accessibilityValue(Text(l.accessibilityValue ?? ""))
+                .accessibilityIdentifier("runsCount")
         }
         .foregroundStyle(.secondary)
         .monospacedDigit()
@@ -260,12 +261,23 @@ struct RunsTable: View {
             }
             .width(min: 96, ideal: 120, max: 280)
             TableColumn("Duration") { r in
-                Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
-                    .help(r.duration)
+                Group {
+                    if let usual = r.usual {
+                        Text(r.elapsed) + Text(" " + usual).foregroundStyle(.secondary)
+                    } else {
+                        Text(r.elapsed)
+                    }
+                }
+                .monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                .help(r.duration)
             }
-            // "since 13:55 UTC", while not live, is cut short at the
-            // window's default width; its tooltip has it whole.
-            .width(64)
+            // Wide enough for "36m (usually 2m)", a run past its usual
+            // time, and "since 13:55 UTC", while not live. A Table gives a
+            // column less than its ideal width when the others' ideals
+            // fill the pane, so the minimum is what holds it. Longer text,
+            // as "1h04m (usually 12m)", is cut short; its tooltip has it
+            // whole.
+            .width(min: 116, ideal: 116, max: 160)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }

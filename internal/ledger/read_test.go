@@ -117,6 +117,30 @@ func TestReadSinceSkipsOlderWeeks(t *testing.T) {
 	}
 }
 
+func TestReadBeforeReadsOnlyTheWeeksBetween(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week49, jsonLine(t, KindSubmit, week49, "w49"))
+	writeWeek(t, l, week50, "not json\n"+jsonLine(t, KindSubmit, week50, "w50"))
+	writeWeek(t, l, week51, "not json\n"+jsonLine(t, KindSubmit, week51, "w51"))
+	for _, c := range []struct {
+		since, before time.Time
+		want          string
+		skipped       int
+	}{
+		// Weeks from since's up to, not including, before's.
+		{week49.Add(48 * time.Hour), week51, "w49,w50", 1},
+		{time.Time{}, week50, "w49", 0},
+		{week50, week50.Add(24 * time.Hour), "", 0},
+		{week51, week49, "", 0},
+	} {
+		lines, skipped, unread, err := l.ReadBefore(c.since, c.before)
+		if err != nil || len(unread) != 0 || keys(lines) != c.want || skipped != c.skipped {
+			t.Errorf("ReadBefore(%v, %v) = %q, %d skipped, %v unread, %v; want %q, %d skipped",
+				c.since, c.before, keys(lines), skipped, unread, err, c.want, c.skipped)
+		}
+	}
+}
+
 func TestReadIgnoresOtherFiles(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))

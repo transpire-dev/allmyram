@@ -12,6 +12,10 @@ public enum Notice: Hashable, Sendable {
     case longRunEnded(Run)
     /// `serve`'s verdict changed to `attention` or `wrong`.
     case verdictChanged(Verdict, problems: [Problem])
+    /// A run of this laptop's that Hoard was showing has run well past the
+    /// time it usually takes (`Run.isOverdue(at:)`). For information: it
+    /// says what is so and asks nothing.
+    case runOverdue(Run)
 }
 
 /// What the notifier remembers between events.
@@ -23,6 +27,11 @@ public struct NotifierState: Hashable, Sendable {
     /// Endings before this time are not told of: they happened before the
     /// session began, and are shown in the run list only. Nil for none.
     public var notBefore: Date?
+    /// The keys of runs told of as past their usual time, or settled
+    /// without it, as one already past it when first seen.
+    public var overdueKeys: Set<String> = []
+    /// The keys of runs seen with an `overdue_at` this session.
+    public var seenKeys: Set<String> = []
 
     public init(notBefore: Date? = nil) {
         self.notBefore = notBefore
@@ -49,6 +58,48 @@ public enum Notifier {
         if isFailure(end) { return .runFailed(run) }
         if let d = duration(of: run), d > longRunSeconds { return .longRunEnded(run) }
         return nil
+    }
+
+    /// The notice for a run held at `now` that has run past its usual
+    /// time: once for each run, and only while `current`, which is that
+    /// the stream is live and the sink has said the run is running since
+    /// the stream was last lost, so the row is not one held from before an
+    /// outage that the run may have ended in.
+    ///
+    /// Call with every run held, after each change and when `overdue_at`
+    /// comes. A run already past its `overdue_at` at the first call that
+    /// holds it with one, as when Hoard starts, a list brings it, or its
+    /// usual time arrives mid-run, is settled and not told of: that is
+    /// history, and its row says it. After that an `overdue_at` that moves
+    /// is judged at `now`; still told of once.
+    public static func notice(overdue run: Run, at now: Date, current: Bool, state: inout NotifierState) -> Notice? {
+        guard let key = run.key, let due = run.overdueAt else { return nil }
+        let firstSight = state.seenKeys.insert(key).inserted
+        guard !state.overdueKeys.contains(key) else { return nil }
+        if firstSight, isBefore(due, now) {
+            state.overdueKeys.insert(key)
+            return nil
+        }
+        guard current, run.isOverdue(at: now) else { return nil }
+        state.overdueKeys.insert(key)
+        return .runOverdue(run)
+    }
+
+    /// How long, in seconds, word that a run runs stays fresh: two of a
+    /// runner's 30-second heartbeats (runner.DefaultHeartbeatInterval), as
+    /// a runner is up for that long after one (hoard.QuietAfter). A
+    /// notice due when no word is fresh waits for the next heartbeat.
+    public static let heardRunningFor: TimeInterval = 60
+
+    /// When a run held may next be told of as past its usual time: just
+    /// after the earliest `overdue_at` to come of a running run not yet
+    /// settled. A Date cannot hold the nanoseconds, so a millisecond after.
+    public static func nextOverdue(_ runs: [Run], after now: Date, state: NotifierState) -> Date? {
+        runs.compactMap { r -> Date? in
+            guard r.state == .running, !r.elsewhere, let key = r.key, !state.overdueKeys.contains(key),
+                  let due = r.overdueAt, !isBefore(due, now) else { return nil }
+            return due.date.addingTimeInterval(0.001)
+        }.min()
     }
 
     /// The notice for a `Health`, from a snapshot or `GET /v1/hoard`: a

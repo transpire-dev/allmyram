@@ -244,6 +244,45 @@ import Testing
         #expect(e == .unknown(type: "weather"))
     }
 
+    @Test func decodesARunsUsualTimeAndWhenItIsPastIt() throws {
+        let r = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", runId: "r-1", state: "running",
+                                                            usual: 330.5, overdueAt: "2026-12-15T13:10:40.000000001Z"))
+        #expect(r.usualSeconds == 330.5)
+        #expect(r.overdueAt?.text == "2026-12-15T13:10:40.000000001Z")
+        #expect(r.overdueAt?.nanoseconds == 1)
+
+        let none = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", runId: "r-1", state: "running"))
+        #expect(none.usualSeconds == nil && none.overdueAt == nil)
+        #expect(!none.isOverdue(at: .distantFuture))
+        // An ended run keeps its usual time and has no overdue_at.
+        let ended = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", state: "ended", reason: "Completed", usual: 120))
+        #expect(ended.usualSeconds == 120 && ended.overdueAt == nil)
+        #expect(!ended.isOverdue(at: .distantFuture))
+    }
+
+    @Test func aRunIsOverdueOnlyWhileTheSinkSaysItRunsAndOnlyAfterItsTime() throws {
+        // overdue_at is 13:10:40 and one nanosecond.
+        let due = try APITime(parsing: "2026-12-15T13:10:40.000000001Z")
+        func run(_ state: String, elsewhere: Bool = false) throws -> Run {
+            var r = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", runId: "r-1", state: state,
+                                                                usual: 120, overdueAt: due.text))
+            r.elsewhere = elsewhere
+            return r
+        }
+        let at = Date(timeIntervalSince1970: TimeInterval(due.seconds))
+        let after = at.addingTimeInterval(0.001)
+        let running = try run("running")
+        // At the whole second it is a nanosecond short, and at overdue_at
+        // itself it is not yet after it.
+        #expect(!running.isOverdue(at: at))
+        #expect(!running.isOverdue(at: due.date.addingTimeInterval(-1e-6)))
+        #expect(running.isOverdue(at: after))
+        for state in ["started", "unknown", "no_reply", "ended"] {
+            #expect(try !run(state).isOverdue(at: .distantFuture), "\(state)")
+        }
+        #expect(try !run("running", elsewhere: true).isOverdue(at: .distantFuture))
+    }
+
     @Test func refusesAnEventThatIsNotJSON() {
         #expect(throws: (any Error).self) { try Event(json: Data("not json".utf8)) }
     }

@@ -42,12 +42,13 @@ enum Fixture {
              "error":"the day key is in use by another allmyram process, which may be waiting for you to approve a signature"}}
     """
 
-    static func runner(_ name: String, state: String?, activeRunIds: [String] = [], age: Double = 0.4) -> String {
+    static func runner(_ name: String, state: String?, activeRunIds: [String] = [], age: Double = 0.4,
+                       heartbeat: String = "2026-12-15T14:06:59.850000000Z") -> String {
         let st = state.map { "\"\($0)\"" } ?? "null"
         let active = activeRunIds.map { #"{"run_id":"\#($0)","memory_bytes":1048576,"cpu_seconds":12.5}"# }
             .joined(separator: ",")
         return #"""
-        {"name":"\#(name)","state":\#(st),"last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":\#(age),
+        {"name":"\#(name)","state":\#(st),"last_heartbeat":"\#(heartbeat)","age_seconds":\#(age),
          "hoardable_bytes":8589934592,"active_runs":[\#(active)],
          "host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}
         """#
@@ -81,11 +82,16 @@ enum Fixture {
 
     /// A run of this laptop's, in the given state, with an ending when
     /// `reason` is given.
+    /// `usual` and `overdueAt` give its usual time, with a start at
+    /// 13:00:10.
     static func ownRun(key: String, runId: String? = nil, state: String, reason: String? = nil, exitCode: Int = 0,
-                       duration: Double? = nil, live: Bool = false) -> String {
+                       duration: Double? = nil, live: Bool = false, usual: Double? = nil, overdueAt: String? = nil) -> String {
         var fields = [#""key":"\#(key)""#, #""runner":"alpha""#, #""state":"\#(state)""#,
                       #""submitted":"2026-12-15T13:00:00.000000000Z""#]
         if let runId { fields.append(#""run_id":"\#(runId)""#) }
+        if usual != nil || overdueAt != nil { fields.append(#""started":"2026-12-15T13:00:10.000000000Z""#) }
+        if let usual { fields.append(#""usual_seconds":\#(usual)"#) }
+        if let overdueAt { fields.append(#""overdue_at":"\#(overdueAt)""#) }
         if let reason {
             fields.append(#""end":{"state":"exited","reason":"\#(reason)","exit_code":\#(exitCode),"from":"client"}"#)
             fields.append(#""ended":"2026-12-15T13:10:00.000000000Z""#)
