@@ -41,8 +41,11 @@ job_time_limit=30m
 # Where xcodebuild's whole output is kept. The guest modes keep it among
 # the job's artifacts from the start, so that it comes back with a failure
 # and also when the job is stopped at its time limit, before anything
-# could copy it there; a run that passes removes it.
+# could copy it there; a run that passes removes it, on its way out and
+# not from the exit trap, which a stopped job can reach with any status.
+# build_log is the same for a build in the guest that runs no tests.
 xcode_log=build/xcode.log
+build_log=build/xcode-build.log
 log_is_handed_back=0
 
 # What of xcodebuild's output is shown as it comes: each test's start and
@@ -285,10 +288,7 @@ EOF
 # Hands the result bundle back as the job's artifact when the guest's tests
 # did not pass, whatever stopped them.
 hand_back_failure() {
-    if [[ $1 == 0 ]]; then
-        rm -f "$xcode_log"
-        return 0
-    fi
+    [[ $1 != 0 ]] || return 0
     cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
 }
 
@@ -332,8 +332,8 @@ take_screenshots() {
         test_ui prebuilt "${test_args[@]}"
     else
         xcodebuild build-for-testing -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > build/xcode-build.log 2>&1 || {
-            cat build/xcode-build.log >&2
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > "$build_log" 2>&1 || {
+            cat "$build_log" >&2
             return 1
         }
         rm -rf /Applications/Hoard.app
@@ -381,6 +381,7 @@ case $mode in
         trap 'hand_back_failure $?' EXIT
         log_is_handed_back=1
         xcode_log=$ALLMYRAM_ARTIFACTS/xcode.log
+        build_log=$ALLMYRAM_ARTIFACTS/xcode-build.log
         if [[ $mode == guest-screenshots ]]; then
             take_screenshots "$@"
         elif can_use_prebuilt; then
@@ -388,6 +389,7 @@ case $mode in
         else
             test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"
         fi
+        rm -f "$xcode_log" "$build_log"
         exit ;;
     local)
         shift
