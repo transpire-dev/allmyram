@@ -355,6 +355,39 @@ import Testing
         #expect(try applyList(Fixture.list(Self.passedAfter(9, key: "k3", duration: 480))).map(Self.runID) == ["k3"])
     }
 
+    @Test func anEndingLeftForTheSinkIsToldOnceTheLaptopHasNoSink() throws {
+        // The sink was dropped from the config and serve restarted: no
+        // sink list will come.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k4", runId: "r-k4", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k4"))).isEmpty)
+        let told = try applyLedgerList(#"{"runs":[\#(Self.passedAfter(9, key: "k4"))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        #expect(told.map(Self.runID) == ["k4"])
+    }
+
+    @Test func aPartLedgerRowLeavesARunHeldEndedEnded() throws {
+        // A ledger file not read leaves only the start of a run whose
+        // ending, attach's, was held.
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":["2026-W51.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Self.passedAfter(2, key: "k5")))
+        _ = try applyLedgerList(noSink(Fixture.ownRun(key: "k5", runId: "r-k5", state: "started", duration: nil)))
+        let r = try #require(store.runs.first { $0.id == "k5" })
+        #expect(r.state == .ended)
+        #expect(r.end?.reason == "Completed")
+    }
+
+    @Test func aLedgerEndingWithoutUsageKeepsTheUsageHeld() throws {
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client","usage":{"memory_peak_bytes":4096,"cpu_seconds":7.5}}"#)))
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client","artifacts":{"files":1,"bytes":1}}"#)))
+        let r = try #require(store.runs.first)
+        #expect(r.end?.usage?.cpuSeconds == 7.5)
+        #expect(r.end?.artifacts?.files == 1)
+    }
+
     @Test func aLaptopWithNoSinkIsToldOfALongRunByItsLedger() throws {
         func noSink(_ row: String) -> String {
             #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#

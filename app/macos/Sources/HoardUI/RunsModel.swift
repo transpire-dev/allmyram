@@ -383,7 +383,7 @@ public final class RunsModel {
     }
 
     /// The count under the list: "8 runs", "3 of 8 runs", or "8 runs so
-    /// far" until the sink has answered for the range.
+    /// far" while the sink's answer for the range is still to come.
     public var countText: String {
         // Nothing is counted before a list was read: the stream's runs
         // alone are not all of them.
@@ -394,6 +394,9 @@ public final class RunsModel {
         let count = filtering ? "\(shown) of \(all) \(noun)" : "\(all) \(noun)"
         // Until the sink has answered for the range, the list is the
         // ledger's, and a run from another laptop may yet come.
-        return store.listHasTheSinksRuns ? count : "\(count) so far"
+        // A sink that did not answer gives nothing more until the list is
+        // read again, so the count says "so far" only while one is to come.
+        let more = !store.listHasTheSinksRuns && (!store.sinkListTaken || sinkWait().since != nil)
+        return more ? "\(count) so far" : count
     }
 }

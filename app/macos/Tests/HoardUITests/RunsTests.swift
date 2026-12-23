@@ -257,6 +257,10 @@ import Testing
         // A sink that did not answer confirms nothing.
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([], sinkAnswered: false)), asked: none.beginRunList())
         #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        // Nothing more comes from it until the list is read again, when
+        // the sink is awaited once more.
+        #expect(before.countText == "0 runs")
+        #expect(waiting.countText == "0 runs so far")
         // A laptop with no sink has only its ledger.
         let alone = HoardStore()
         let m = RunsModel(store: alone, actions: { nil })

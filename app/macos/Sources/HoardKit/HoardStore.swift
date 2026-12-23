@@ -37,6 +37,10 @@ public final class HoardStore {
     /// sink answered a list of that range, or the laptop has no sink. Until
     /// then a run from another laptop may yet come.
     public private(set) var listHasTheSinksRuns = false
+    /// Whether a list of the range asked of the sink has been taken,
+    /// answered or not: after one the sink did not answer, nothing more
+    /// comes until the list is read again.
+    public private(set) var sinkListTaken = false
     public private(set) var freshness: Freshness = .waiting
     /// How far back each run list is asked for, as `GET /v1/runs` takes
     /// `since`; nil for serve's default, the last 24 hours. The next list
@@ -283,6 +287,7 @@ public final class HoardStore {
         if !ofSink, since != listedSince || (runsSink?.laptopHasNoSink == true && !list.sink.laptopHasNoSink) {
             runsSink = nil
             listHasTheSinksRuns = false
+            sinkListTaken = false
         }
         listedSince = since
         // Held unended by its key, or by its run ID alone from a heartbeat
@@ -333,21 +338,25 @@ public final class HoardStore {
         if forgotSink {
             runsSink = nil
             listHasTheSinksRuns = false
+            sinkListTaken = false
         } else if ofSink || list.sink.laptopHasNoSink {
             // A laptop with no sink, now: a retired sink's last word goes.
             runsSink = list.sink
             listHasTheSinksRuns = list.sink.answered || list.sink.laptopHasNoSink
+            sinkListTaken = ofSink
         }
         sortRuns()
         var toTell = endedNow
-        if ofSink {
+        // A sink's list, or a ledger's that says the laptop has no sink
+        // now, so none will come: what was left for the sink is told.
+        if ofSink || list.sink.laptopHasNoSink {
             // One the list lacks, its ledger file unread, waits for a list
             // that has it.
             let had = endingsForTheSink.filter { ids.contains($0) && runsByID[$0]?.state == .ended && !toTell.contains($0) }
             toTell += had
             endingsForTheSink.subtract(had)
             endingsForTheSink.subtract(toTell)
-        } else if !list.sink.laptopHasNoSink {
+        } else {
             let waiting = Set(endedNow.filter { id in runsByID[id]?.end.map { !Notifier.isFailure($0) } ?? false })
             endingsForTheSink.formUnion(waiting)
             toTell.removeAll { waiting.contains($0) }
@@ -370,12 +379,9 @@ public final class HoardStore {
             r.end?.artifacts = ledger.end?.artifacts ?? held.end?.artifacts
             return r
         }
+        // A row without its ending, a ledger file not read, is left to
+        // put, which keeps a known ending.
         var r = ledger
-        if r.state != .ended || r.end == nil {
-            r.state = held.state
-            r.end = held.end
-            r.ended = held.ended
-        }
         // A ledger file not read leaves fields the store held.
         r.key = r.key ?? held.key
         r.runner = r.runner ?? held.runner
