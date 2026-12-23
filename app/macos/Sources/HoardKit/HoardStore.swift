@@ -70,8 +70,15 @@ public final class HoardStore {
     @ObservationIgnored private var snapshotSinceServeLost = false
     /// The run IDs the sink has said are running since the stream was last
     /// lost, either way: a row held from before is as it was then, and its
-    /// run may have ended meanwhile.
+    /// run may have ended meanwhile. Only what comes while the picture is
+    /// live counts, from a run event, an up runner's heartbeat or a fresh
+    /// snapshot, or a list asked of the sink since the loss.
     @ObservationIgnored private var heardRunning: Set<String> = []
+    /// The next snapshot is the one serve held, which it sends first on a
+    /// new stream, before the `disconnected` it may also hold: what it
+    /// lists may be from before an outage. A snapshot after `connected`,
+    /// or after another snapshot, is fresh.
+    @ObservationIgnored private var heldSnapshotNext = false
     /// The list awaited was asked since the stream was last lost.
     @ObservationIgnored private var askedSinceLost = false
     /// How many snapshots have come, so an answer to a GET asked before
@@ -114,12 +121,14 @@ public final class HoardStore {
             freshness = .live
             snapshotSinceServeLost = true
             snapshots += 1
-            return takeHealth(h)
+            let fresh = !heldSnapshotNext
+            heldSnapshotNext = false
+            return takeHealth(h, saysWhatRuns: fresh)
         case .runner(_, let r):
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
             guard var h = health else { return [] }
-            heardRunning.formUnion(r.activeRuns.map(\.runId))
+            if freshness == .live, r.state == .up { heardRunning.formUnion(r.activeRuns.map(\.runId)) }
             if let i = h.runners.firstIndex(where: { $0.name == r.name }) {
                 h.runners[i] = r
             } else {
@@ -131,7 +140,7 @@ public final class HoardStore {
             sortRuns()
             return []
         case .run(_, let r):
-            if r.state == .running, let id = r.runId { heardRunning.insert(id) }
+            if freshness == .live, r.state == .running, let id = r.runId { heardRunning.insert(id) }
             sinceListAsked?.append(.run(r))
             put(r)
             sortRuns()
@@ -153,7 +162,10 @@ public final class HoardStore {
                 sortRuns()
             }
             return []
-        case .connected, .unknown:
+        case .connected:
+            heldSnapshotNext = false
+            return []
+        case .unknown:
             // After connected a snapshot follows at once; until then the
             // picture stays as stale as it was.
             return []
@@ -176,17 +188,20 @@ public final class HoardStore {
     @discardableResult
     public func applyHealth(_ h: Health, asked: HealthAsk) -> [Notice] {
         guard !snapshotSinceServeLost, asked.snapshots == snapshots else { return [] }
-        return takeHealth(h)
+        return takeHealth(h, saysWhatRuns: false)
     }
 
     /// Rule 2, and the verdict's notice. A `Health` whose sink did not
     /// answer lists no active run, which does not mean none runs, so it
-    /// drops nothing.
-    private func takeHealth(_ h: Health) -> [Notice] {
+    /// drops nothing. `saysWhatRuns`: a fresh snapshot, whose up runners'
+    /// active runs count as heard running.
+    private func takeHealth(_ h: Health, saysWhatRuns: Bool) -> [Notice] {
         health = h
         if h.sink.status.answered {
             let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
-            heardRunning.formUnion(listed)
+            if saysWhatRuns {
+                heardRunning.formUnion(h.runners.filter { $0.state == .up }.flatMap { $0.activeRuns.map(\.runId) })
+            }
             sinceListAsked?.append(.prune(listed: listed))
             prune(listed: listed)
         }
@@ -343,6 +358,7 @@ public final class HoardStore {
     public func serveLost(_ reason: String) {
         freshness = .serveLost(reason)
         snapshotSinceServeLost = false
+        heldSnapshotNext = true
         streamLost()
     }
 

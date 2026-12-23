@@ -73,10 +73,13 @@ with a Set Up button in place of the runs. Adding runners is done with the
     A run that has run well past the time the same command usually takes
     on its runner says both, as `allmyram runs` does: its duration reads
     **36m (usually 2m)**, and its details end **it usually takes 2m**.
-    Hoard also sends one notification for it, such as **r-… on bravo has
-    run 36m; it usually takes 2m**, whether or not its window is open,
-    unless the run was already past its usual time when Hoard first
-    showed it. This is for information: the run goes on. [Usual
+    While the list is not live, a run is judged by when it was last heard
+    from. Hoard also sends one notification for such a run, such as
+    **r-… on bravo has run 36m; it usually takes 2m**, whether or not its
+    window is open. It sends none for a run already past its usual time
+    when Hoard first showed it, and none while it is not following the
+    hoard live: once it is again, only for a run the sink says still runs.
+    This is for information: the run goes on. [Usual
     time](../reference/hoard-json.md#usual-time) says how the usual time
     is worked out.
 

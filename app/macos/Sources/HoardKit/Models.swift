@@ -242,8 +242,21 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
     /// this laptop seeing it, nor an `unknown` one, nor a run from
     /// elsewhere. The one rule the Runs tab and the notices go by.
     public func isOverdue(at now: Date) -> Bool {
-        guard state == .running, !elsewhere, let due = overdueAt else { return false }
+        guard let due = dueWhileRunning else { return false }
         return Notifier.isBefore(due, now)
+    }
+
+    /// Whether the run had run well past its usual time at `time`, as a
+    /// reading's time, to the nanosecond: as `isOverdue(at:)`.
+    public func isOverdue(at time: APITime) -> Bool {
+        guard let due = dueWhileRunning else { return false }
+        return due < time
+    }
+
+    /// `overdueAt`, for a run the sink says is running that is this
+    /// laptop's own.
+    private var dueWhileRunning: APITime? {
+        state == .running && !elsewhere ? overdueAt : nil
     }
 
     /// The run's identity: its `key` when it has one (every run this laptop

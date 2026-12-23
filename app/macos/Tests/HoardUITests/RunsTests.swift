@@ -620,6 +620,10 @@ import Testing
         #expect(RunRow(long, at("13:38:04")).duration == "7m")
         #expect(RunRow(long, at("13:38:05")).duration == "7m (usually 2m)")
         #expect(RunRow(long, clock).duration == "36m (usually 2m)")
+        // The column sets the usual time apart, in secondary text.
+        #expect(RunRow(long, clock).elapsed == "36m")
+        #expect(RunRow(long, clock).usual == "(usually 2m)")
+        #expect(RunRow(long, at("13:35")).usual == nil)
         #expect(RunRow(long, clock).state == "running")
         #expect(RunRow(long, clock).mark == Mark(Symbols.running, .active))
         let rows = Dictionary(uniqueKeysWithValues: RunsModel(store: Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong),
@@ -664,6 +668,12 @@ import Testing
         var heardEarly = long
         heardEarly.live?.seen = Fixtures.decode(APITime.self, "\"\(Fixtures.t("13:35"))\"")
         #expect(RunRow(heardEarly, later, live: false).duration == "4m+")
+        // Judged by the reading's own time, to the nanosecond: overdue_at
+        // is 13:38:04 whole.
+        heardEarly.live?.seen = Fixtures.decode(APITime.self, #""2026-12-15T13:38:04.000000001Z""#)
+        #expect(RunRow(heardEarly, later, live: false).duration == "7m+ (usually 2m)")
+        heardEarly.live?.seen = Fixtures.decode(APITime.self, #""2026-12-15T13:38:04.000000000Z""#)
+        #expect(RunRow(heardEarly, later, live: false).duration == "7m+")
     }
 
     @Test func anEndedRunShowsItsUsualTimeInItsDetailsOnly() {

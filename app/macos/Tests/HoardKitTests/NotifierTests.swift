@@ -197,6 +197,15 @@ import Testing
         #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:08:00Z"), current: true, state: &s) == .runOverdue(r))
     }
 
+    @Test func tellsOfARunWhoseUsualTimeMovedEarlierAfterItWasFirstSeen() throws {
+        var s = NotifierState()
+        let r = try long(due: "2026-12-15T13:20:00.000000000Z")
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:10:00Z"), current: true, state: &s) == nil)
+        // A run that passed since makes its usual time shorter.
+        let moved = try long(due: "2026-12-15T13:08:00.000000000Z")
+        #expect(Notifier.notice(overdue: moved, at: try time("2026-12-15T13:12:00Z"), current: true, state: &s) == .runOverdue(moved))
+    }
+
     @Test func tellsOnlyOfARunningRunAndOnlyWhileWhatIsHeldIsCurrent() throws {
         let past = try time("2026-12-15T13:08:00Z")
         for state in ["started", "unknown", "no_reply", "ended"] {

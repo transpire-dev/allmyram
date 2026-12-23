@@ -260,8 +260,15 @@ struct RunsTable: View {
             }
             .width(min: 96, ideal: 120, max: 280)
             TableColumn("Duration") { r in
-                Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
-                    .help(r.duration)
+                Group {
+                    if let usual = r.usual {
+                        Text(r.elapsed) + Text(" " + usual).foregroundStyle(.secondary)
+                    } else {
+                        Text(r.elapsed)
+                    }
+                }
+                .monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                .help(r.duration)
             }
             // Wide enough for "36m (usually 2m)", a run past its usual
             // time, and "since 13:55 UTC", while not live. A Table gives a

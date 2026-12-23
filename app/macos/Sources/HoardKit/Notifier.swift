@@ -30,8 +30,8 @@ public struct NotifierState: Hashable, Sendable {
     /// The keys of runs told of as past their usual time, or settled
     /// without it, as one already past it when first seen.
     public var overdueKeys: Set<String> = []
-    /// When each run, by key, was first held this session.
-    public var firstSeen: [String: Date] = [:]
+    /// The keys of the runs held this session.
+    public var seenKeys: Set<String> = []
 
     public init(notBefore: Date? = nil) {
         self.notBefore = notBefore
@@ -70,13 +70,13 @@ public enum Notifier {
     /// comes: a run is first seen at the first call that holds it. One
     /// already past its `overdue_at` then, as when Hoard starts or a list
     /// brings it, is settled and not told of: that is history, and its row
-    /// says it. A run whose `overdue_at` moves is still told of once.
+    /// says it. Once a run has been seen, an `overdue_at` that comes or
+    /// moves later is news, judged at `now`; still told of once.
     public static func notice(overdue run: Run, at now: Date, current: Bool, state: inout NotifierState) -> Notice? {
         guard let key = run.key else { return nil }
-        let first = state.firstSeen[key] ?? now
-        state.firstSeen[key] = first
+        let firstSight = state.seenKeys.insert(key).inserted
         guard let due = run.overdueAt, !state.overdueKeys.contains(key) else { return nil }
-        if isBefore(due, first) {
+        if firstSight, isBefore(due, now) {
             state.overdueKeys.insert(key)
             return nil
         }

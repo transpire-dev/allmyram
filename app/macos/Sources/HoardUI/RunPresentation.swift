@@ -145,17 +145,8 @@ public enum RunPresentation {
     /// otherwise.
     public static func usualTitle(_ run: Run, _ clock: ViewClock, live: Bool) -> String? {
         guard let usual = run.usualSeconds else { return nil }
-        let moment = live ? clock.now : run.live?.seen.date
-        guard let moment, run.isOverdue(at: moment) else { return nil }
-        return Format.duration(usual)
-    }
-
-    /// The duration column: "36m", or "36m (usually 2m)" for a run past its
-    /// usual time, as the command line's TIME column says it.
-    public static func durationColumn(_ run: Run, _ clock: ViewClock, live: Bool) -> String {
-        guard let shown = shownDuration(run, clock, live: live) else { return "–" }
-        let d = durationTitle(shown)
-        return usualTitle(run, clock, live: live).map { "\(d) (usually \($0))" } ?? d
+        let past = live ? run.isOverdue(at: clock.now) : run.live.map { run.isOverdue(at: $0.seen) } ?? false
+        return past ? Format.duration(usual) : nil
     }
 
     /// What `allmyram hoard` says of a run past its usual time:
@@ -231,7 +222,13 @@ public struct RunRow: Sendable, Hashable, Identifiable {
     public var runner: String
     public var mark: Mark
     public var state: String
+    /// The duration column whole: "36m", or "36m (usually 2m)" for a run
+    /// past its usual time, as the command line's TIME column says it.
     public var duration: String
+    /// Its two parts: "36m", and "(usually 2m)" or nil, which the column
+    /// sets in secondary text.
+    public var elapsed: String
+    public var usual: String?
     public var memory: String
     /// A run sent from another machine: its repo and command are not known.
     public var elsewhere: Bool
@@ -247,7 +244,11 @@ public struct RunRow: Sendable, Hashable, Identifiable {
         runner = run.runner ?? "–"
         mark = RunOutcome(run).mark
         state = RunPresentation.stateWords(run, clock)
-        duration = RunPresentation.durationColumn(run, clock, live: live)
+        let elapsed = RunPresentation.shownDuration(run, clock, live: live).map(RunPresentation.durationTitle) ?? "–"
+        let usual = elapsed == "–" ? nil : RunPresentation.usualTitle(run, clock, live: live).map { "(usually \($0))" }
+        self.elapsed = elapsed
+        self.usual = usual
+        duration = usual.map { "\(elapsed) \($0)" } ?? elapsed
         memory = RunPresentation.memoryTitle(run)
         elsewhere = run.elsewhere
     }

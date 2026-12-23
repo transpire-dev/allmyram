@@ -827,10 +827,51 @@ import Testing
         try lose(how)
         #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
         #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
-        if how == "sink" { try apply(Fixture.connected) }
-        // The snapshot that opens the stream again lists the run running.
+        if how == "sink" {
+            // The sink answers again: the snapshot after connected is fresh.
+            try apply(Fixture.connected)
+            try apply(Self.snapshot(running: ["r-1"]))
+        } else {
+            // A new stream opens with the snapshot serve held, which may be
+            // from before the outage; the list read on it says what runs.
+            try apply(Self.snapshot(running: ["r-1"]))
+            #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+            _ = try applyList(Fixture.list(Self.long))
+        }
+        #expect(store.overdueNotices(at: Self.at("13:20:02")).map(Self.runID) == ["k1"])
+    }
+
+    @Test func theSnapshotServeHeldThroughASinkOutageSaysNothingRuns() throws {
+        try holdLongRun()
+        store.serveLost("the stream closed")
+        // serve sends the snapshot it held, then the disconnected it holds.
         try apply(Self.snapshot(running: ["r-1"]))
-        #expect(store.overdueNotices(at: Self.at("13:20:01")).map(Self.runID) == ["k1"])
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try apply(Self.sinkLost)
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+    }
+
+    @Test func aLostRunnersLastHeartbeatSaysNothingRuns() throws {
+        try holdLongRun()
+        try apply(Self.sinkLost)
+        try apply(Fixture.connected)
+        try apply(Fixture.snapshot(Fixture.health(verdict: "ok", problems: [],
+                                                  runners: [Fixture.runner("alpha", state: "lost", activeRunIds: ["r-1"])])))
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "lost", activeRunIds: ["r-1"])))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+        try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])))
+        #expect(store.overdueNotices(at: Self.at("13:20:02")).map(Self.runID) == ["k1"])
+    }
+
+    @Test func aRunEventWhileTheSinkIsLostSaysNothingRuns() throws {
+        try holdLongRun()
+        try apply(Self.sinkLost)
+        // As watch sends from the ledger, its last reading from before.
+        try apply(Fixture.runEvent(Self.long.replacingOccurrences(of: "13:07:10", with: "13:07:30")))
+        try apply(Fixture.connected)
+        try apply(Self.snapshot(running: []))
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
     }
 
     @Test(arguments: ["serve", "sink"])

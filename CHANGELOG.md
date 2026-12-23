@@ -190,14 +190,17 @@ number means anything else.
   and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
   [Detached runs](docs/reference/cli.md#detached-runs).
 - **`allmyram runs` and `allmyram hoard` say when a run is well past its
-  usual time.** The usual time is the median of the newest ten runs of the
-  same command, in the same repository, on the same runner and target,
-  that passed in the 30 days before it; a command with fewer than five has
-  none. A run is well past it after Q3 + 1.5 × (Q3 − Q1) of those
-  durations, and at least five minutes more than the median. While the
-  sink says such a run is running, the TIME column of `runs` reads
-  `36m (usually 2m)`, and `hoard` prints `r-… on alpha has run 36m; it
-  usually takes 2m` under the runners. It is information only: the
+  usual time.** The usual time is the median duration of the newest ten
+  runs of the same command, in the same repository, on the same runner and
+  target, that were submitted in the 30 days before it and passed; a
+  command with fewer than five has none. A run is well past it after
+  Q3 + 1.5 × (Q3 − Q1) of those durations, and at least five minutes more
+  than the median. While the sink says such a run is running, the TIME
+  column of `runs` reads `36m (usually 2m)`. `hoard` prints
+  `r-… on alpha has run 36m; it usually takes 2m` under the runners for
+  such a run of this laptop's on an up runner, when it could read the
+  ledger to compare; when it could not, it says so in a line of its
+  own. It is information only: the
   verdict, the problems and the exit status are what they would be
   without it, and nothing stops the run. `runs --json` and `serve`'s runs
   and run events carry `usual_seconds` and `overdue_at`; `hoard --json`
@@ -207,14 +210,16 @@ number means anything else.
 ### Hoard, the Mac app
 
 - **Hoard says when a run is well past its usual time**, as `allmyram
-  runs` does: the row's duration reads "36m (usually 2m)" once the clock
-  passes the run's `overdue_at`, the run's details end "; it usually takes
-  2m", and the details give the usual time of any run that has one. Hoard
-  sends one notification for each such run, in `allmyram hoard`'s words,
-  with no window open. It sends none for a run already past its usual time
-  when Hoard first shows it, as when Hoard starts, and none while the
-  picture is not live: after the stream comes back, only once the sink has
-  said again that the run is running. The words are plain, with no
+  runs` does: while the picture is live, the row's duration reads "36m
+  (usually 2m)" once the clock passes the run's `overdue_at`, and the
+  run's details end "; it usually takes 2m"; while it is not, a run is
+  judged by its last reading. The details give the usual time of any run
+  that has one. Hoard sends at most one notification for each such run,
+  in `allmyram hoard`'s words, with no window open. It sends none for a
+  run already past its usual time when Hoard first shows it, as when Hoard
+  starts, and none while the picture is not live: after the stream comes
+  back, only once the sink has said again that the run is running, so a
+  run that ended meanwhile gets none. The words are plain, with no
   warning colour or mark.
 - **Hoard makes the laptop's owner key in the Secure Enclave and sets the
   laptop up.** A laptop with no `client.json` shows a setup screen in

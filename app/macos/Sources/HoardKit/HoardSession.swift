@@ -372,8 +372,11 @@ public final class HoardSession {
     /// Tells of the runs past their usual time now, and sets the timer for
     /// the next `overdue_at` to come.
     private func tellOverdue() {
-        for n in store.overdueNotices(at: now()) { onNotice?(n) }
-        let next = store.nextOverdue(after: now())
+        // One reading of the clock for both, so a time passed between
+        // them is not left with neither notice nor timer.
+        let at = now()
+        for n in store.overdueNotices(at: at) { onNotice?(n) }
+        let next = store.nextOverdue(after: at)
         guard next != overdueTimer?.due else { return }
         overdueTimer?.task.cancel()
         overdueTimer = nil
