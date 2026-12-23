@@ -876,11 +876,13 @@ import Testing
         try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"],
                                                      heartbeat: "2026-12-15T13:05:00.000000000Z")))
         #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty)
-        // After a reconnect, the snapshot's heartbeat repeated is not new.
+        // After a reconnect, another run's ending takes it out of the
+        // snapshot's heartbeat: the runner changes, its heartbeat does not.
         try lose("sink")
         try apply(Fixture.connected)
-        try apply(Self.snapshot(running: ["r-1"]))
+        try apply(Self.snapshot(running: ["r-1", "r-2"]))
         try apply(Fixture.runnerEvent(Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])))
+        #expect(store.health?.runners.first?.activeRuns.map(\.runId) == ["r-1"])
         #expect(store.overdueNotices(at: Self.at("13:07:11")).isEmpty)
         try hear(at: "13:07:12")
         #expect(store.overdueNotices(at: Self.at("13:07:12")).map(Self.runID) == ["k1"])
