@@ -38,38 +38,41 @@ test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowan
     -maximum-test-execution-time-allowance 300)
 job_time_limit=30m
 
-# Whether a failure's build/xcode.log goes back as an artifact: only the
-# guest modes arrange that.
+# Where xcodebuild's whole output is kept. The guest modes keep it among
+# the job's artifacts from the start, so that it comes back with a failure
+# and also when the job is stopped at its time limit, before anything
+# could copy it there; a run that passes removes it.
+xcode_log=build/xcode.log
 log_is_handed_back=0
 
 # What of xcodebuild's output is shown as it comes: each test's start and
 # end, the counts, and errors. The rest is xcodebuild's and macOS's chatter,
-# kept whole in build/xcode.log and handed back when the tests fail.
+# kept whole in $xcode_log and handed back when the tests fail.
 progress_lines="^Test (Case|Suite) '|Executed [0-9]+ tests?|^\*\* |error:"
 
 # Runs xcodebuild with these arguments, keeping all it says in
-# build/xcode.log and showing progress_lines as they come, so a run that
+# $xcode_log and showing progress_lines as they come, so a run that
 # hangs says where. Returns xcodebuild's status.
 xcodebuild_streamed() {
     local status
     set +e
-    xcodebuild "$@" 2>&1 | tee build/xcode.log | grep --line-buffered -E "$progress_lines"
+    xcodebuild "$@" 2>&1 | tee "$xcode_log" | grep --line-buffered -E "$progress_lines"
     status=${PIPESTATUS[0]}
     set -e
     return "$status"
 }
 
-# Shows build/xcode.log after a failure, which the first argument names.
+# Shows xcodebuild's log after a failure, which the first argument names.
 # The guest modes hand the whole log back with the result bundle
 # (hand_back_failure), so they show its end; in local mode, as on CI, this
 # is the only place it can be read, so it is shown whole.
 show_log() {
     if [[ $log_is_handed_back == 1 ]]; then
-        echo "run-ui: $1; the end of build/xcode.log:" >&2
-        tail -n 40 build/xcode.log >&2
+        echo "run-ui: $1; the end of xcodebuild's log (handed back whole as xcode.log):" >&2
+        tail -n 40 "$xcode_log" >&2
     else
-        echo "run-ui: $1; build/xcode.log:" >&2
-        cat build/xcode.log >&2
+        echo "run-ui: $1; xcodebuild's log:" >&2
+        cat "$xcode_log" >&2
     fi
 }
 
@@ -282,9 +285,11 @@ EOF
 # Hands the result bundle back as the job's artifact when the guest's tests
 # did not pass, whatever stopped them.
 hand_back_failure() {
-    [[ $1 != 0 ]] || return 0
+    if [[ $1 == 0 ]]; then
+        rm -f "$xcode_log"
+        return 0
+    fi
     cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
-    cp build/xcode.log "$ALLMYRAM_ARTIFACTS/" 2>/dev/null || true
 }
 
 # Takes the pictures and hands them back under the names the tests gave them.
@@ -375,6 +380,7 @@ case $mode in
         shift
         trap 'hand_back_failure $?' EXIT
         log_is_handed_back=1
+        xcode_log=$ALLMYRAM_ARTIFACTS/xcode.log
         if [[ $mode == guest-screenshots ]]; then
             take_screenshots "$@"
         elif can_use_prebuilt; then

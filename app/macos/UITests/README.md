@@ -27,9 +27,10 @@ A run takes 1 to 4 minutes and holds the runner's Mac while it lasts, so
 and still hands back the result bundle, and `allmyram run --time-limit 30m`
 stops the job, which `run-ui` then says. While the tests run, each test's
 start and end stream to the terminal (and so to Hoard and the sink);
-`xcodebuild`'s whole output is in the guest's `build/xcode.log`, handed
-back with the result bundle when the tests fail. A job stopped at its
-30 minutes may hand nothing back: what it printed is the record. `just app-e2e-local` sets no job limit of its own, only the per-test
+`xcodebuild`'s whole output is written among the job's artifacts as it
+comes (`xcode.log`), so it comes back with the result bundle when the
+tests fail and with whatever the runner keeps of a job stopped at its
+30 minutes; a run that passes removes it. `just app-e2e-local` sets no job limit of its own, only the per-test
 ones (CI's job has its own timeout), and a failure there prints the whole
 log, since nothing hands it back.
 
