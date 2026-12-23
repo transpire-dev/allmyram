@@ -13,7 +13,7 @@ import Testing
 
     static func runID(_ n: Notice) -> String {
         switch n {
-        case .runFailed(let r), .longRunEnded(let r): r.id
+        case .runFailed(let r), .longRunEnded(let r), .runOverdue(let r): r.id
         case .verdictChanged: "verdict"
         }
     }
@@ -758,5 +758,109 @@ import Testing
         #expect(n == [.verdictChanged(.wrong, problems: wrongs("charlie is lost"))])
         #expect(store.verdict == .wrong)
         #expect(store.problems.map(\.text) == ["charlie is lost"])
+    }
+
+    // MARK: runs past their usual time
+
+    /// Started 13:00:10; past its usual time after 13:07:10.
+    static let long = Fixture.ownRun(key: "k1", runId: "r-1", state: "running", usual: 120,
+                                     overdueAt: "2026-12-15T13:07:10.000000000Z")
+
+    static func at(_ hhmmss: String) -> Date { try! APITime(parsing: "2026-12-15T\(hhmmss)Z").date }
+
+    /// A snapshot whose sink lists these runs as running on alpha.
+    static func snapshot(running: [String]) -> String {
+        Fixture.snapshot(Fixture.health(verdict: "ok", problems: [],
+                                        runners: [Fixture.runner("alpha", state: "up", activeRunIds: running)]))
+    }
+
+    static let sinkLost = Fixture.event("disconnected", #""error":"no route to host","sink":{"asked":true,"answered":false,"day_key_busy":false,"error":"no route to host"}"#)
+
+    /// Holds the long run, live and heard running, first seen at 13:05.
+    func holdLongRun() throws {
+        try apply(Self.snapshot(running: ["r-1"]))
+        try apply(Fixture.runEvent(Self.long))
+        #expect(store.overdueNotices(at: Self.at("13:05:00")).isEmpty)
+    }
+
+    @Test func tellsOnceOfAHeldRunPastItsUsualTime() throws {
+        try holdLongRun()
+        #expect(store.nextOverdue(after: Self.at("13:05:00")).map { $0 > Self.at("13:07:10") } == true)
+        let n = store.overdueNotices(at: Self.at("13:07:11"))
+        #expect(n.map(Self.runID) == ["k1"])
+        if case .runOverdue(let r) = n.first { #expect(r.runner == "alpha" && r.usualSeconds == 120) }
+        #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
+        #expect(store.nextOverdue(after: Self.at("13:08:00")) == nil)
+        // A re-send for a moved usual time does not tell again.
+        try apply(Fixture.runEvent(Self.long.replacingOccurrences(of: "13:07:10", with: "13:09:00")))
+        #expect(store.overdueNotices(at: Self.at("13:10:00")).isEmpty)
+    }
+
+    @Test func tellsOfNoRunAlreadyPastItsUsualTimeWhenTheListBringsIt() throws {
+        try apply(Self.snapshot(running: ["r-1"]))
+        #expect(try applyList(Fixture.list(Self.long)).isEmpty)
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        #expect(store.overdueNotices(at: Self.at("13:30:00")).isEmpty)
+        #expect(store.nextOverdue(after: Self.at("13:30:00")) == nil)
+    }
+
+    @Test func tellsOfNoRunThatEndedOrIsOnlyStarted() throws {
+        try holdLongRun()
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed", usual: 120)))
+        #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k2", runId: "r-2", state: "started", usual: 120,
+                                                  overdueAt: "2026-12-15T13:07:10.000000000Z")))
+        #expect(store.overdueNotices(at: Self.at("13:06:00")).isEmpty)
+        #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
+    }
+
+    /// The two ways the stream is lost, as the tests' arguments name
+    /// them: serve or its stream gone, and the sink lost on a stream still
+    /// open.
+    func lose(_ how: String) throws {
+        if how == "serve" { store.serveLost("the stream closed") } else { try apply(Self.sinkLost) }
+    }
+
+    @Test(arguments: ["serve", "sink"])
+    func tellsOfNothingWhileTheStreamIsLostAndThenOnlyOfARunStillRunning(_ how: String) throws {
+        try holdLongRun()
+        try lose(how)
+        #expect(store.overdueNotices(at: Self.at("13:08:00")).isEmpty)
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        if how == "sink" { try apply(Fixture.connected) }
+        // The snapshot that opens the stream again lists the run running.
+        try apply(Self.snapshot(running: ["r-1"]))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).map(Self.runID) == ["k1"])
+    }
+
+    @Test(arguments: ["serve", "sink"])
+    func tellsOfNoRunThatEndedWhileTheStreamWasLost(_ how: String) throws {
+        try holdLongRun()
+        try lose(how)
+        if how == "sink" { try apply(Fixture.connected) }
+        // The new snapshot no longer lists it; the row held still says
+        // running until watch settles it and the sink gives its ending.
+        try apply(Self.snapshot(running: []))
+        #expect(store.runs.first { $0.id == "k1" }?.state == .running)
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "started", usual: 120,
+                                                  overdueAt: "2026-12-15T13:07:10.000000000Z")))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).isEmpty)
+        try apply(Fixture.runEvent(Fixture.ownRun(key: "k1", runId: "r-1", state: "ended", reason: "Completed", usual: 120)))
+        #expect(store.overdueNotices(at: Self.at("13:20:02")).isEmpty)
+    }
+
+    @Test(arguments: ["serve", "sink"])
+    func aListAskedBeforeTheStreamWasLostDoesNotSayTheRunStillRuns(_ how: String) throws {
+        try holdLongRun()
+        store.beginRunList()
+        try lose(how)
+        if how == "sink" { try apply(Fixture.connected) }
+        try apply(Self.snapshot(running: []))
+        store.applyRunList(try Fixture.decode(RunList.self, Fixture.list(Self.long)))
+        #expect(store.overdueNotices(at: Self.at("13:20:00")).isEmpty)
+        // A list asked since says it does.
+        _ = try applyList(Fixture.list(Self.long))
+        #expect(store.overdueNotices(at: Self.at("13:20:01")).map(Self.runID) == ["k1"])
     }
 }

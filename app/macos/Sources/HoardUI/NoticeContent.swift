@@ -24,6 +24,12 @@ public struct NoticeContent: Sendable, Hashable {
             if let detail = run.end?.detail { body += " " + detail }
             self.body = body
             identifier = "run-\(run.id)"
+        case .runOverdue(let run):
+            // Titled as the other runs' notices; the body in the words of
+            // `allmyram hoard`'s line for the same run.
+            title = "Running: \(RunPresentation.repoTitle(run)) · \(RunPresentation.commandTitle(run))"
+            body = RunPresentation.overdueSentence(run, clock) ?? ""
+            identifier = "run-\(run.id)"
         case .verdictChanged(let verdict, let problems):
             title = verdict == .wrong ? "Something is wrong in the hoard" : "The hoard needs attention"
             body = problems.map(\.text).joined(separator: "\n")

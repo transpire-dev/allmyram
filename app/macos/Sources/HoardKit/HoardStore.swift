@@ -68,6 +68,12 @@ public final class HoardStore {
 
     /// A snapshot has come since the store began or `serve` was lost.
     @ObservationIgnored private var snapshotSinceServeLost = false
+    /// The run IDs the sink has said are running since the stream was last
+    /// lost, either way: a row held from before is as it was then, and its
+    /// run may have ended meanwhile.
+    @ObservationIgnored private var heardRunning: Set<String> = []
+    /// The list awaited was asked since the stream was last lost.
+    @ObservationIgnored private var askedSinceLost = false
     /// How many snapshots have come, so an answer to a GET asked before
     /// one is known to be older than it.
     @ObservationIgnored private var snapshots = 0
@@ -113,6 +119,7 @@ public final class HoardStore {
             // Rule 3. serve sends a snapshot first, so health is set; a
             // runner before it has nothing to join and waits for it.
             guard var h = health else { return [] }
+            heardRunning.formUnion(r.activeRuns.map(\.runId))
             if let i = h.runners.firstIndex(where: { $0.name == r.name }) {
                 h.runners[i] = r
             } else {
@@ -124,12 +131,14 @@ public final class HoardStore {
             sortRuns()
             return []
         case .run(_, let r):
+            if r.state == .running, let id = r.runId { heardRunning.insert(id) }
             sinceListAsked?.append(.run(r))
             put(r)
             sortRuns()
             return Notifier.notice(forRun: r, state: &notifier).map { [$0] } ?? []
         case .disconnected(_, let error, let sink):
             freshness = .sinkLost(error: error, sink: sink)
+            streamLost()
             if sink?.laptopHasNoSink == true {
                 // The sink was removed: what only it said is no longer part
                 // of the picture, so runs from elsewhere go, and so do
@@ -177,6 +186,7 @@ public final class HoardStore {
         health = h
         if h.sink.status.answered {
             let listed = Set(h.runners.flatMap { $0.activeRuns.map(\.runId) })
+            heardRunning.formUnion(listed)
             sinceListAsked?.append(.prune(listed: listed))
             prune(listed: listed)
         }
@@ -195,6 +205,7 @@ public final class HoardStore {
         sinceListAsked = []
         askedSince = runsSince
         askedSink = sink
+        askedSinceLost = true
         asks += 1
         return RunListAsk(query: RunsQuery(since: runsSince, sink: sink), number: asks)
     }
@@ -256,6 +267,9 @@ public final class HoardStore {
         let ids = Set(list.runs.map(\.id))
         let since = sinceListAsked != nil ? askedSince : runsSince
         let wholeLedger = list.ledger.error == nil && list.ledger.unreadFiles.isEmpty
+        if withSink, sinceListAsked == nil || askedSinceLost {
+            heardRunning.formUnion(list.runs.filter { $0.state == .running }.compactMap(\.runId))
+        }
         if ledger == nil {
             prunedSince = since
         } else if since != prunedSince || !heldOnlyPrunedRange {
@@ -329,6 +343,31 @@ public final class HoardStore {
     public func serveLost(_ reason: String) {
         freshness = .serveLost(reason)
         snapshotSinceServeLost = false
+        streamLost()
+    }
+
+    /// Nothing the sink said of what runs is current any longer.
+    private func streamLost() {
+        heardRunning = []
+        askedSinceLost = false
+    }
+
+    /// What to tell the owner of at `now` of runs past their usual time
+    /// (`Notifier.notice(overdue:)`): a run counts as current only while
+    /// the picture is live and the sink has said it runs since the stream
+    /// was last lost. Call after each change, and at `nextOverdue`.
+    public func overdueNotices(at now: Date) -> [Notice] {
+        let live = freshness == .live
+        return runs.compactMap { r in
+            let current = live && r.runId.map(heardRunning.contains) == true
+            return Notifier.notice(overdue: r, at: now, current: current, state: &notifier)
+        }
+    }
+
+    /// When `overdueNotices` may next have a notice with nothing else
+    /// changed; nil for no such time.
+    public func nextOverdue(after now: Date) -> Date? {
+        Notifier.nextOverdue(runs, after: now, state: notifier)
     }
 
     /// The row held for `r`, by its identity or by its run ID alone, that

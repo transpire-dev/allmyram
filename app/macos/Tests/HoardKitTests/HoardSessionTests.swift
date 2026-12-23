@@ -735,4 +735,162 @@ import Testing
         #expect(session.client == nil)
         await #expect(throws: (any Error).self) { try await FakeControl(ready: ready).log() }
     }
+
+    // MARK: runs past their usual time
+
+    /// Started 13:00:10; past its usual time after 13:07:10.
+    static let long = Fixture.ownRun(key: "k1", runId: "r-1", state: "running", usual: 120,
+                                     overdueAt: "2026-12-15T13:07:10.000000000Z")
+    static let snapshotRunningLong = Fixture.snapshot(Fixture.health(
+        verdict: "ok", problems: [], runners: [Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])]))
+
+    func longScenario() -> Scenario {
+        var sc = Scenario()
+        sc.routes = [
+            "GET /v1/hoard": (200, Fixture.health(verdict: "ok", problems: [])),
+            "GET /v1/runs": (200, Fixture.list(Self.long)),
+            "GET /v1/runs?sink=0": (200, Fixture.ledgerList(Self.long.replacingOccurrences(of: #""state":"running""#, with: #""state":"started""#))),
+        ]
+        sc.events = [Self.snapshotRunningLong]
+        return sc
+    }
+
+    /// The overdue notices, each with whether the picture was live when
+    /// it was given.
+    func overdueNotices(_ session: HoardSession) -> () -> [(id: String, live: Bool)] {
+        var told: [(id: String, live: Bool)] = []
+        session.onNotice = { n in
+            if case .runOverdue(let r) = n { told.append((r.id, session.store.freshness == .live)) }
+        }
+        return { told }
+    }
+
+    @Test func tellsOfARunPastItsUsualTimeByItsOwnClockWithNoEventOrView() async throws {
+        let clock = ManualClock(HoardStoreTests.at("13:05:00"))
+        let session = HoardSession(configuration: try longScenario().configuration(), streamOptions: options,
+                                   now: { clock.now }, waitUntil: clock.wait(until:))
+        let told = overdueNotices(session)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the run held running, and its time awaited") {
+            session.store.runs.first?.state == .running && session.runListWaiters == 0 && !clock.waiting.isEmpty
+        }
+        let client = try #require(session.client)
+        func asked() async throws -> [String] {
+            try await FakeControl(ready: client.ready).log().requests.map(\.path).filter { $0.hasPrefix("/v1/") }
+        }
+        let askedBefore = try await asked()
+        #expect(told().isEmpty)
+
+        clock.advance(to: HoardStoreTests.at("13:07:10"))
+        #expect(told().isEmpty, "not yet after it")
+        clock.advance(to: HoardStoreTests.at("13:07:11"))
+        try await waitUntil("the notice") { !told().isEmpty }
+        #expect(told().map(\.id) == ["k1"])
+        // Timed by the session: serve was asked nothing more for it.
+        #expect(try await asked() == askedBefore)
+
+        clock.advance(to: HoardStoreTests.at("13:30:00"))
+        try await FakeControl(ready: client.ready).send(Fixture.snapshot(Fixture.health(
+            verdict: "attention", problems: ["bravo is quiet"],
+            runners: [Fixture.runner("alpha", state: "up", activeRunIds: ["r-1"])])))
+        try await waitUntil("the snapshot taken") { session.store.verdict == .attention }
+        #expect(told().map(\.id) == ["k1"], "once")
+        #expect(!session.overdueTimerSet)
+    }
+
+    @Test func tellsOfNothingWhileTheSinkIsLostAndOfTheRunOnceItIsHeardAgain() async throws {
+        let clock = ManualClock(HoardStoreTests.at("13:05:00"))
+        let session = HoardSession(configuration: try longScenario().configuration(), streamOptions: options,
+                                   now: { clock.now }, waitUntil: clock.wait(until:))
+        let told = overdueNotices(session)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the run's time awaited") {
+            session.store.runs.first?.state == .running && session.runListWaiters == 0 && !clock.waiting.isEmpty
+        }
+        let control = FakeControl(ready: try #require(session.client).ready)
+        try await control.send(HoardStoreTests.sinkLost)
+        try await waitUntil("the sink lost") {
+            if case .sinkLost = session.store.freshness { true } else { false }
+        }
+        clock.advance(to: HoardStoreTests.at("13:20:00"))
+        // The timer has fired and found the picture not live.
+        try await waitUntil("the timer done") { clock.waiting.isEmpty && session.overdueTimerSet == false }
+        #expect(told().isEmpty)
+
+        try await control.send(Fixture.connected)
+        try await control.send(Self.snapshotRunningLong)
+        try await waitUntil("the notice") { !told().isEmpty }
+        #expect(told().map(\.id) == ["k1"])
+        #expect(told().allSatisfy { $0.live })
+    }
+
+    @Test func tellsOfARunAfterServeIsLostOnlyOnceTheNewStreamHasItRunning() async throws {
+        let clock = ManualClock(HoardStoreTests.at("13:05:00"))
+        let session = HoardSession(configuration: try longScenario().configuration(), streamOptions: options,
+                                   now: { clock.now }, waitUntil: clock.wait(until:))
+        let told = overdueNotices(session)
+        session.start()
+        defer { Task { await session.stop() } }
+        try await waitUntil("the run's time awaited") {
+            session.store.runs.first?.state == .running && session.runListWaiters == 0 && !clock.waiting.isEmpty
+        }
+        let first = try #require(session.client).ready
+        try await FakeControl(ready: first).exit(status: 1)
+        try await waitUntil("serve lost") {
+            if case .serveLost = session.store.freshness { true } else { false }
+        }
+        clock.advance(to: HoardStoreTests.at("13:20:00"))
+        try await waitUntil("the new serve's snapshot") {
+            session.client != nil && session.client?.ready != first && session.store.freshness == .live
+        }
+        try await waitUntil("the notice") { !told().isEmpty }
+        #expect(told().map(\.id) == ["k1"])
+        #expect(told().allSatisfy { $0.live }, "never while serve was lost")
+    }
+}
+
+/// A clock a test moves by hand, for `HoardSession`'s `now` and
+/// `waitUntil`.
+@MainActor
+final class ManualClock {
+    private(set) var now: Date
+    private var waiters: [(id: Int, until: Date, resume: CheckedContinuation<Void, any Error>)] = []
+    private var nextID = 0
+
+    init(_ now: Date) { self.now = now }
+
+    /// The times waited for.
+    var waiting: [Date] { waiters.map(\.until) }
+
+    func wait(until: Date) async throws {
+        if until <= now { return }
+        let id = nextID
+        nextID += 1
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled {
+                    c.resume(throwing: CancellationError())
+                } else {
+                    self.waiters.append((id: id, until: until, resume: c))
+                }
+            }
+        } onCancel: { [weak self] in
+            Task { @MainActor in self?.cancel(id) }
+        }
+    }
+
+    /// Sets the time and lets each wait it reaches end.
+    func advance(to date: Date) {
+        now = date
+        let due = waiters.filter { $0.until <= date }
+        waiters.removeAll { $0.until <= date }
+        for w in due { w.resume.resume() }
+    }
+
+    private func cancel(_ id: Int) {
+        guard let i = waiters.firstIndex(where: { $0.id == id }) else { return }
+        waiters.remove(at: i).resume.resume(throwing: CancellationError())
+    }
 }

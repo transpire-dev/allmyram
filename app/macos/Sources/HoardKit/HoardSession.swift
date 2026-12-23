@@ -39,6 +39,11 @@ public final class HoardSession {
     @ObservationIgnored let process: ServeProcess
     @ObservationIgnored private let streamOptions: StreamOptions
     @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let waitUntil: @MainActor (Date) async throws -> Void
+    /// Wakes the session when a held run's `overdue_at` comes, so a run
+    /// past its usual time is told of with no window or menu open and no
+    /// event from serve; and the time it is set for.
+    @ObservationIgnored private var overdueTimer: (due: Date, task: Task<Void, Never>)?
     @ObservationIgnored private var serveTask: Task<Void, Never>?
     @ObservationIgnored private var streamTask: Task<Void, Never>?
     /// One run list is asked for at a time, since the store keeps what the
@@ -57,19 +62,27 @@ public final class HoardSession {
     /// run list.
     @ObservationIgnored private(set) var stopsInProgress = 0
     @ObservationIgnored private(set) var runListWaiters = 0
+    /// For tests: a held run's `overdue_at` is awaited.
+    var overdueTimerSet: Bool { overdueTimer != nil }
 
     static let keptWarnings = 50
 
     /// The store holds every run of its list (`GET /v1/runs` over the
     /// store's `runsSince`) and what the stream adds; views filter what
     /// they show, or ask the client for other lists.
-    /// `now` times the run list's reads.
+    /// `now` times the run list's reads and says when a run is past its
+    /// usual time; `waitUntil` returns once `now` has reached a time, or
+    /// throws when cancelled. nil waits on the system's clock.
     public init(configuration: ServeConfiguration, store: HoardStore = HoardStore(),
-                streamOptions: StreamOptions = StreamOptions(), now: @escaping @MainActor () -> Date = Date.init) {
+                streamOptions: StreamOptions = StreamOptions(), now: @escaping @MainActor () -> Date = Date.init,
+                waitUntil: (@MainActor (Date) async throws -> Void)? = nil) {
         self.store = store
         self.process = ServeProcess(configuration)
         self.streamOptions = streamOptions
         self.now = now
+        self.waitUntil = waitUntil ?? { date in
+            try await Task.sleep(for: .seconds(max(0, date.timeIntervalSince(now()))))
+        }
     }
 
     /// Starts `serve`, or starts it again after `stop` or a failure to
@@ -96,6 +109,8 @@ public final class HoardSession {
         serveTask = nil
         t?.cancel()
         sinkList?.task.cancel()
+        overdueTimer?.task.cancel()
+        overdueTimer = nil
         // A start still on its way to ServeProcess gets there first, so the
         // stop below finds its child.
         await t?.value
@@ -351,5 +366,25 @@ public final class HoardSession {
 
     private func tell(_ notices: [Notice]) {
         for n in notices { onNotice?(n) }
+        tellOverdue()
+    }
+
+    /// Tells of the runs past their usual time now, and sets the timer for
+    /// the next `overdue_at` to come.
+    private func tellOverdue() {
+        for n in store.overdueNotices(at: now()) { onNotice?(n) }
+        let next = store.nextOverdue(after: now())
+        guard next != overdueTimer?.due else { return }
+        overdueTimer?.task.cancel()
+        overdueTimer = nil
+        guard let next else { return }
+        let wait = waitUntil
+        let task = Task { [weak self] in
+            do { try await wait(next) } catch { return }
+            guard let self, !Task.isCancelled, self.overdueTimer?.due == next else { return }
+            self.overdueTimer = nil
+            self.tellOverdue()
+        }
+        overdueTimer = (next, task)
     }
 }

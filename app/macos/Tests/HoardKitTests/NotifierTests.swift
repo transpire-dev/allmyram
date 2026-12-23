@@ -151,4 +151,86 @@ import Testing
         #expect(Notifier.notice(forHealth: try health(nil), state: &s) == nil)
         #expect(s.verdict == .ok)
     }
+
+    // MARK: a run past its usual time
+
+    /// ownRun starts at 13:00:10; this one is past its usual time after
+    /// 13:07:10.
+    static let due = "2026-12-15T13:07:10.000000000Z"
+
+    func time(_ text: String) throws -> Date { try APITime(parsing: text).date }
+
+    func long(_ state: String = "running", due: String = NotifierTests.due) throws -> Run {
+        try run(Fixture.ownRun(key: "k1", runId: "r-1", state: state, usual: 120, overdueAt: due))
+    }
+
+    @Test func tellsOnceOfARunHeldAsItPassesItsUsualTime() throws {
+        var s = NotifierState()
+        let r = try long()
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:05:00Z"), current: true, state: &s) == nil)
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:07:10Z"), current: true, state: &s) == nil,
+                "not yet after it")
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:07:11Z"), current: true, state: &s) == .runOverdue(r))
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:30:00Z"), current: true, state: &s) == nil)
+        // Its overdue_at moved, as when its usual time did: still once.
+        let moved = try long(due: "2026-12-15T13:40:00.000000000Z")
+        #expect(Notifier.notice(overdue: moved, at: try time("2026-12-15T13:41:00Z"), current: true, state: &s) == nil)
+    }
+
+    @Test func tellsOfNoRunAlreadyPastItsUsualTimeWhenFirstSeen() throws {
+        var s = NotifierState()
+        let r = try long("started")
+        // First seen past it, as when Hoard starts: settled, whatever comes.
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:20:00Z"), current: false, state: &s) == nil)
+        let running = try long()
+        #expect(Notifier.notice(overdue: running, at: try time("2026-12-15T13:21:00Z"), current: true, state: &s) == nil)
+        #expect(s.overdueKeys == ["k1"])
+        let later = try long(due: "2026-12-15T13:40:00.000000000Z")
+        #expect(Notifier.notice(overdue: later, at: try time("2026-12-15T13:41:00Z"), current: true, state: &s) == nil)
+    }
+
+    @Test func tellsOfARunWhoseUsualTimeCameAfterItWasFirstSeen() throws {
+        var s = NotifierState()
+        let none = try run(Fixture.ownRun(key: "k1", runId: "r-1", state: "running"))
+        #expect(Notifier.notice(overdue: none, at: try time("2026-12-15T13:01:00Z"), current: true, state: &s) == nil)
+        let r = try long()
+        #expect(Notifier.notice(overdue: r, at: try time("2026-12-15T13:08:00Z"), current: true, state: &s) == .runOverdue(r))
+    }
+
+    @Test func tellsOnlyOfARunningRunAndOnlyWhileWhatIsHeldIsCurrent() throws {
+        let past = try time("2026-12-15T13:08:00Z")
+        for state in ["started", "unknown", "no_reply", "ended"] {
+            var s = NotifierState()
+            _ = Notifier.notice(overdue: try long(state), at: try time("2026-12-15T13:01:00Z"), current: true, state: &s)
+            #expect(Notifier.notice(overdue: try long(state), at: past, current: true, state: &s) == nil, "\(state)")
+        }
+        var s = NotifierState()
+        let r = try long()
+        _ = Notifier.notice(overdue: r, at: try time("2026-12-15T13:01:00Z"), current: true, state: &s)
+        #expect(Notifier.notice(overdue: r, at: past, current: false, state: &s) == nil)
+        #expect(s.overdueKeys.isEmpty, "not settled: it is told of once current")
+        #expect(Notifier.notice(overdue: r, at: past, current: true, state: &s) == .runOverdue(r))
+        // A run with no key is from elsewhere or not this laptop's own.
+        var noKey = r
+        noKey.key = nil
+        var s2 = NotifierState()
+        _ = Notifier.notice(overdue: noKey, at: try time("2026-12-15T13:01:00Z"), current: true, state: &s2)
+        #expect(Notifier.notice(overdue: noKey, at: past, current: true, state: &s2) == nil)
+    }
+
+    @Test func nextOverdueIsJustAfterTheEarliestToComeOfARunningRun() throws {
+        let now = try time("2026-12-15T13:05:00Z")
+        let first = try long()
+        let second = try run(Fixture.ownRun(key: "k2", runId: "r-2", state: "running", usual: 120,
+                                            overdueAt: "2026-12-15T13:09:00.000000000Z"))
+        let started = try run(Fixture.ownRun(key: "k3", runId: "r-3", state: "started", usual: 120,
+                                             overdueAt: "2026-12-15T13:06:00.000000000Z"))
+        var s = NotifierState()
+        let next = try #require(Notifier.nextOverdue([second, first, started], after: now, state: s))
+        #expect(abs(next.timeIntervalSince(try time(NotifierTests.due)) - 0.001) < 1e-5)
+        #expect(first.isOverdue(at: next))
+        s.overdueKeys = ["k1"]
+        #expect(Notifier.nextOverdue([second, first], after: now, state: s).map { $0 > (try! time("2026-12-15T13:09:00Z")) } == true)
+        #expect(Notifier.nextOverdue([first], after: try time("2026-12-15T13:08:00Z"), state: NotifierState()) == nil)
+    }
 }

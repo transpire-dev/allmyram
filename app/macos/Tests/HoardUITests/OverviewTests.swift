@@ -146,6 +146,15 @@ import Testing
         #expect(c.title == "Cancelled: example · just bench --count 10")
     }
 
+    /// In the words of `allmyram hoard`'s line for the run, so both say
+    /// the same; titled as the other runs' notices.
+    @Test func aRunPastItsUsualTime() {
+        let n = NoticeContent(.runOverdue(Fixtures.decode(Run.self, Fixtures.runRunningLong)), clock)
+        #expect(n.title == "Running: example · just app-e2e")
+        #expect(n.body == "r-00000000000000a3 on bravo has run 36m; it usually takes 2m")
+        #expect(n.identifier == "run-k-e2e")
+    }
+
     @Test func aChangeOfVerdict() {
         let w = NoticeContent(.verdictChanged(.wrong, problems: [Problem(level: .wrong, text: "charlie is lost"),
                                                                  Problem(level: .attention, text: "alpha's certificate expires in 3 days")]), clock)
