@@ -207,6 +207,7 @@ struct RunCount: View {
             Text(text(l)).fixedSize()
                 .accessibilityLabel(Text(l.accessibilityLabel ?? text(l)))
                 .accessibilityValue(Text(l.accessibilityValue ?? ""))
+                .accessibilityIdentifier("runsCount")
         }
         .foregroundStyle(.secondary)
         .monospacedDigit()
