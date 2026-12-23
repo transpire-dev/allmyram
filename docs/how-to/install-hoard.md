@@ -70,6 +70,16 @@ with a Set Up button in place of the runs. Adding runners is done with the
     itself fails to give the list with them, it says **The sink's figures
     could not be read** and why. Either way the runs on show stay.
 
+    A run that has run well past the time the same command usually takes
+    on its runner says both, as `allmyram runs` does: its duration reads
+    **36m (usually 2m)**, and its details end **it usually takes 2m**.
+    Hoard also sends one notification for it, such as **r-… on bravo has
+    run 36m; it usually takes 2m**, whether or not its window is open,
+    unless the run was already past its usual time when Hoard first
+    showed it. This is for information: the run goes on. [Usual
+    time](../reference/hoard-json.md#usual-time) says how the usual time
+    is worked out.
+
     The window's Hoard tab says more about each runner, the sink and the
     laptop's keys, with **Renew Day Key** on the day key's row for when you
     want a fresh day key now, as before leaving agents running overnight:

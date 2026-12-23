@@ -189,9 +189,33 @@ number means anything else.
   its output, fetches its artifacts and exits with its status; `status`
   and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
   [Detached runs](docs/reference/cli.md#detached-runs).
+- **`allmyram runs` and `allmyram hoard` say when a run is well past its
+  usual time.** The usual time is the median of the newest ten runs of the
+  same command, in the same repository, on the same runner and target,
+  that passed in the 30 days before it; a command with fewer than five has
+  none. A run is well past it after Q3 + 1.5 × (Q3 − Q1) of those
+  durations, and at least five minutes more than the median. While the
+  sink says such a run is running, the TIME column of `runs` reads
+  `36m (usually 2m)`, and `hoard` prints `r-… on alpha has run 36m; it
+  usually takes 2m` under the runners. It is information only: the
+  verdict, the problems and the exit status are what they would be
+  without it, and nothing stops the run. `runs --json` and `serve`'s runs
+  and run events carry `usual_seconds` and `overdue_at`; `hoard --json`
+  carries the lines in `notes`. See
+  [Usual time](docs/reference/hoard-json.md#usual-time).
 
 ### Hoard, the Mac app
 
+- **Hoard says when a run is well past its usual time**, as `allmyram
+  runs` does: the row's duration reads "36m (usually 2m)" once the clock
+  passes the run's `overdue_at`, the run's details end "; it usually takes
+  2m", and the details give the usual time of any run that has one. Hoard
+  sends one notification for each such run, in `allmyram hoard`'s words,
+  with no window open. It sends none for a run already past its usual time
+  when Hoard first shows it, as when Hoard starts, and none while the
+  picture is not live: after the stream comes back, only once the sink has
+  said again that the run is running. The words are plain, with no
+  warning colour or mark.
 - **Hoard makes the laptop's owner key in the Secure Enclave and sets the
   laptop up.** A laptop with no `client.json` shows a setup screen in
   Hoard's window; its Set Up button makes the key, runs `allmyram init` and
