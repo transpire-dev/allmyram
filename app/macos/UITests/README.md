@@ -23,7 +23,7 @@ or `HoardPreviews/`:
 ## Bounded runs that say where they are
 
 A run takes 1 to 4 minutes and holds the runner's Mac while it lasts, so
-`run-ui` bounds it: `xcodebuild` fails a test after 3 minutes (5 at most)
+`run-ui` bounds it: `xcodebuild` fails a test after 5 minutes
 and still hands back the result bundle, and `allmyram run --time-limit 30m`
 stops the job, which `run-ui` then says. While the tests run, each test's
 start and end stream to the terminal (and so to Hoard and the sink);

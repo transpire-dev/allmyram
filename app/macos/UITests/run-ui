@@ -29,12 +29,12 @@ usage() {
 }
 
 # A whole run takes 1 to 4 minutes, and a hung one holds the runner's Mac,
-# so each is bounded. A test gets 3 minutes (the slowest, setting a laptop
-# up, waits at most 2 for init), and none more than 5; one past it fails
-# and the result bundle still comes back. The job's 30 minutes are a
+# so each is bounded. A test gets 5 minutes (the slowest, setting a laptop
+# up and renewing its day key, has two waits of at most 2 each); one past
+# it fails and the result bundle still comes back. The job's 30 minutes are a
 # backstop for a hang outside any test, with room for a build in the guest
 # when its Xcode differs from this Mac's.
-test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowance 180
+test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowance 300
     -maximum-test-execution-time-allowance 300)
 job_time_limit=30m
 
@@ -57,6 +57,20 @@ xcodebuild_streamed() {
     status=${PIPESTATUS[0]}
     set -e
     return "$status"
+}
+
+# Shows build/xcode.log after a failure, which the first argument names.
+# The guest modes hand the whole log back with the result bundle
+# (hand_back_failure), so they show its end; in local mode, as on CI, this
+# is the only place it can be read, so it is shown whole.
+show_log() {
+    if [[ $log_is_handed_back == 1 ]]; then
+        echo "run-ui: $1; the end of build/xcode.log:" >&2
+        tail -n 40 build/xcode.log >&2
+    else
+        echo "run-ui: $1; build/xcode.log:" >&2
+        cat build/xcode.log >&2
+    fi
 }
 
 xcode_major_minor() {
@@ -245,26 +259,24 @@ EOF
     fi
 
     if [[ $status != 0 ]]; then
-        # The guest modes hand the whole log back with the result bundle
-        # (hand_back_failure); in local mode, as on CI, this is the only
-        # place it can be read.
-        if [[ $log_is_handed_back == 1 ]]; then
-            echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
-            tail -n 40 build/xcode.log >&2
-        else
-            echo "run-ui: xcodebuild exited with status $status; build/xcode.log:" >&2
-            cat build/xcode.log >&2
-        fi
+        show_log "xcodebuild exited with status $status"
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         rm -rf "$root"
         exit "$status"
     fi
     rm -rf "$root"
-    xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json
-    passed=$(plutil -extract passedTests raw build/summary.json)
-    total=$(plutil -extract totalTestCount raw build/summary.json)
+    # xcodebuild can succeed with a result that still is no pass: a bundle
+    # that cannot be read, no tests run, or some skipped.
+    if ! xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json ||
+        ! passed=$(plutil -extract passedTests raw build/summary.json) ||
+        ! total=$(plutil -extract totalTestCount raw build/summary.json); then
+        show_log "the result bundle could not be read"
+        return 1
+    fi
     echo "Hoard UI tests passed: $passed/$total"
-    [[ $passed -gt 0 && $passed == "$total" ]]
+    if [[ $passed -gt 0 && $passed == "$total" ]]; then return 0; fi
+    show_log "not every test passed"
+    return 1
 }
 
 # Hands the result bundle back as the job's artifact when the guest's tests
