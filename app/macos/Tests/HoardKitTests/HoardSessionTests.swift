@@ -291,6 +291,25 @@ import Testing
         #expect(session.runsError == nil)
     }
 
+    @Test func aSinksListOfARangeLeftIsNotTaken() async throws {
+        // The Runs tab sets the range at once and reads again a moment
+        // later, so the day's sink list can come before the read for the
+        // week has cancelled it.
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("sink")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs", status: 200, body: Fixture.list(Fixture.endedRun, Fixture.ownRun(key: "k-sink-only", state: "running", live: true)), hold: hold)
+        let day = Task { await session.refreshRuns() }
+        try await waitUntil("the day's sink is awaited") { session.runsSinkAwaitedSince != nil }
+        session.store.runsSince = "7d"
+        try Data().write(to: hold)
+        await day.value
+        #expect(!session.store.runs.contains { $0.id == "k-sink-only" }, "the day's sink list was taken")
+        #expect(session.store.listedSince == nil)
+    }
+
     @Test func anotherRangeChosenWhileTheLedgersListComesAsksTheSinkOnlyOfIt() async throws {
         let sc = scenario()
         let (session, control) = try await readSession(sc)

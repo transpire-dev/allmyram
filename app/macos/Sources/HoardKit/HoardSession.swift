@@ -308,7 +308,8 @@ public final class HoardSession {
         sinkList = (task, sinkAsk.query.since)
         let result = await task.result
         sinkList = nil
-        guard client?.ready == c.ready, !task.isCancelled else {
+        // A range left before the read for the new one cancelled this.
+        guard client?.ready == c.ready, !task.isCancelled, store.runsSince == sinkAsk.query.since else {
             store.abandonRunList(sinkAsk)
             return
         }
