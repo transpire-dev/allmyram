@@ -81,8 +81,9 @@ its `sink` object says so, as on the command line.
 ledger, every week of it. A run from elsewhere, which only the sink knows,
 is not found.
 
-The time each request takes is that of its command: the sink gets 10
-seconds for `hoard`, `runs` and one run, and 30 for output, as
+The time each request takes is that of its command, with one exception:
+the sink gets 10 seconds for `hoard` and one run, as `allmyram hoard` and
+`allmyram runs` give it, and 30 for the run list and output, as
 `sink-query` gives it; cancel, like `allmyram cancel`, has no limit of its
 own beyond the runner connection's. `serve` builds every answer afresh, with no
 cache of its own; like `runs`, it reads an ending the sink gave from the

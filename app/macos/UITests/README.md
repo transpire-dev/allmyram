@@ -33,9 +33,15 @@ back with the result bundle when the tests fail. A job stopped at its
 ones (CI's job has its own timeout), and a failure there prints the whole
 log, since nothing hands it back.
 
+A `fakeserve` route the app waits on must answer: give it a `delay_ms` (at
+most 5000), never a hold file nothing creates. An answer that never comes
+leaves a spinner turning, and XCUITest waits for the app to be idle before
+each look, so the test crawls; a failure message that lists every text in a
+long table makes that hours.
+
 ## Suites and recipes
 
-- **`HoardE2ETests`** (`just app-e2e-fast`): 4 fast `fakeserve` layout and
+- **`HoardE2ETests`** (`just app-e2e-fast`): 5 fast `fakeserve` layout and
   filter tests. `testTabSwitcherStaysPutAcrossTabs` exercises the real menu bar
   status item; the remaining tests pass `HOARD_E2E_OPEN_WINDOW=1` (a
   `#if DEBUG`-only hook guarded from Release builds by `../bundle.sh`) to open

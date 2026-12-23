@@ -79,7 +79,10 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	// The window ends now, after the repo's git lookup, however long it took.
 	f.Since, _ = hoard.ParseSince(since, time.Now())
-	// Runs gives the sink hoard.SinkBudget, as `allmyram runs` does.
+	// The sink gets hoard.SinkQueryBudget, longer than `allmyram runs`
+	// gives it: Hoard asks with sink=0 first and shows that list while
+	// this one waits, so nothing waits on the sink but its figures.
+	f.SinkBudget = hoard.SinkQueryBudget
 	writeJSON(w, http.StatusOK, s.b.Runs(r.Context(), f))
 }
 

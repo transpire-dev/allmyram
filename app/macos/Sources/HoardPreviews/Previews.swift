@@ -320,6 +320,32 @@ struct Previews {
         scenes.append(Scene(name: "runs-other-range-shown", size: windowSize,
                             view: AnyView(HoardWindow(model: failedModel, clock: clock))))
 
+        // The ledger's list shown while the sink has been awaited for 9
+        // seconds, and after a sink that took 9.8: at the window's size,
+        // and in the narrowest pane with the count at its longest.
+        for (name, since, took) in [("runs-sink-awaited", clock.now.addingTimeInterval(-9.8), nil as TimeInterval?),
+                                    ("runs-sink-slow", nil, 9.8)] {
+            for narrow in [false, true] {
+                let m = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+                let link = FixedLink.ready
+                link.runsSinkAwaitedSince = since
+                link.runsSinkTook = took
+                m.link = link
+                if narrow { m.runs.repo = "example" }
+                scenes.append(Scene(name: narrow ? "\(name)-narrow" : name,
+                                    size: narrow ? CGSize(width: 1024, height: 680) : windowSize,
+                                    view: AnyView(HoardWindow(model: m, clock: clock))))
+            }
+        }
+
+        // The ledger's list shown after serve could not give the sink's.
+        let sinkFailed = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsAllWell))
+        let failedSinkLink = FixedLink.ready
+        failedSinkLink.runsSinkError = "serve answered 502: the sink's list could not be made"
+        sinkFailed.link = failedSinkLink
+        scenes.append(Scene(name: "runs-sink-list-failed", size: windowSize,
+                            view: AnyView(HoardWindow(model: sinkFailed, clock: clock))))
+
         // Runs, before the first list was read.
         let unread = HoardStore()
         unread.apply(Fixtures.event("snapshot", #""health":\#(Fixtures.healthAllWell)"#))

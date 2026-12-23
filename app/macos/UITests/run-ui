@@ -16,7 +16,7 @@ usage() {
     echo "       just app-e2e-local [XCODEBUILD_ARGS...]           (run-ui local)"
     echo "       just app-screenshots [SHOTS...] [--light|--dark]  (run-ui screenshots)"
     echo "app-e2e runs HoardE2ETests and HoardSetupE2ETests in an allmyram macOS guest."
-    echo "app-e2e-fast runs only the 4 fast fakeserve UI tests (HoardE2ETests)."
+    echo "app-e2e-fast runs only the fast fakeserve UI tests (HoardE2ETests)."
     echo "When tests fail, the result bundle is fetched to build/app-e2e/."
     echo "app-screenshots takes the docs' pictures in a guest, into build/app-screenshots/RUN/."
     echo "  Default shots: ${DEFAULT_SHOTS[*]} (plus optional: run-window)."

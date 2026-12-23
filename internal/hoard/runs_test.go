@@ -675,13 +675,19 @@ func TestRunsNoSinkConfigured(t *testing.T) {
 		f      *fakeLaptop
 		config bool // write a client.json
 		want   SinkStatus
+		// What the ledger alone says: that there is no sink, so a reader
+		// need ask for nothing more, only when there is none.
+		wantNoSink SinkStatus
 	}{
-		{&fakeLaptop{}, false, SinkStatus{Skipped: "the laptop has no sink"}},
-		{&fakeLaptop{sinkErr: errors.New("reading owner.pub: no such file")}, true, SinkStatus{Asked: true, Error: "reading owner.pub: no such file"}},
+		{&fakeLaptop{}, false, SinkStatus{Skipped: "the laptop has no sink"}, SinkStatus{Skipped: "the laptop has no sink"}},
+		{&fakeLaptop{sinkErr: errors.New("reading owner.pub: no such file")}, true, SinkStatus{Asked: true, Error: "reading owner.pub: no such file"},
+			SinkStatus{Skipped: "not asked (--no-sink)"}},
 		// No client config at all: no sink either.
-		{&fakeLaptop{sinkErr: fmt.Errorf("stat client.json: %w", fs.ErrNotExist)}, false, SinkStatus{Skipped: "the laptop has no sink"}},
+		{&fakeLaptop{sinkErr: fmt.Errorf("stat client.json: %w", fs.ErrNotExist)}, false, SinkStatus{Skipped: "the laptop has no sink"},
+			SinkStatus{Skipped: "the laptop has no sink"}},
 		// A client config with a missing owner key is a fault to report.
-		{&fakeLaptop{sinkErr: fmt.Errorf("owner.pub: %w", fs.ErrNotExist)}, true, SinkStatus{Asked: true, Error: "owner.pub: file does not exist"}},
+		{&fakeLaptop{sinkErr: fmt.Errorf("owner.pub: %w", fs.ErrNotExist)}, true, SinkStatus{Asked: true, Error: "owner.pub: file does not exist"},
+			SinkStatus{Skipped: "not asked (--no-sink)"}},
 	} {
 		h := newTestHoard(t, c.f, testNow)
 		if c.config {
@@ -693,6 +699,9 @@ func TestRunsNoSinkConfigured(t *testing.T) {
 		list := h.Runs(context.Background(), RunsFilter{})
 		if list.Sink != c.want {
 			t.Errorf("Sink = %+v; want %+v", list.Sink, c.want)
+		}
+		if got := h.Runs(context.Background(), RunsFilter{NoSink: true}).Sink; got != c.wantNoSink {
+			t.Errorf("Sink with NoSink = %+v; want %+v", got, c.wantNoSink)
 		}
 		if len(list.Runs) != 1 || list.Runs[0].State != ledger.StateStarted {
 			t.Errorf("runs = %s; want k1, started", mustJSON(t, list.Runs))
@@ -726,6 +735,30 @@ func TestRunsStopsAskingWhenTheBudgetEnds(t *testing.T) {
 	}
 	if got := requestNames(f.requests()); got != sinkquery.Runs {
 		t.Errorf("asked %s; want only runs, the budget gone before active", got)
+	}
+}
+
+// A filter's SinkBudget, when set, is the sink's time in place of the
+// Hoard's own, and its words say so.
+func TestRunsGivesTheSinkTheFiltersBudget(t *testing.T) {
+	f := &fakeLaptop{sink: "collector", answer: func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	h := newTestHoard(t, f, testNow)
+	h.budget = time.Hour
+	appendLines(t, h, startedRun("k1", rid(1), testNow.Add(-time.Hour))...)
+
+	// Bounded, so a filter budget ignored fails in seconds, not an hour.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	list := h.Runs(ctx, RunsFilter{SinkBudget: 100 * time.Millisecond})
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("Runs took %v; want under 2s, the filter's budget", took)
+	}
+	if s := list.Sink; !s.Asked || s.Answered || !strings.Contains(s.Error, "did not answer within 100ms") {
+		t.Errorf("Sink = %+v; want not answered within 100ms", s)
 	}
 }
 
@@ -1089,10 +1122,15 @@ func TestRunsReadsBackAnEndingCachedInTheWeekBeforeSince(t *testing.T) {
 }
 
 func TestRunsLedgerAloneWithoutASinkName(t *testing.T) {
-	for name, f := range map[string]*fakeLaptop{
-		"no sink":         {},
-		"unreadable sink": {sink: "collector", sinkErr: errors.New("owner.pub is missing")},
+	for name, c := range map[string]struct {
+		f    *fakeLaptop
+		want string // Skipped
+	}{
+		// Said, so a reader knows the sink has nothing to add.
+		"no sink":         {&fakeLaptop{}, "the laptop has no sink"},
+		"unreadable sink": {&fakeLaptop{sink: "collector", sinkErr: errors.New("owner.pub is missing")}, "not asked (--no-sink)"},
 	} {
+		f := c.f
 		h := newTestHoard(t, f, testNow)
 		if f.sinkErr != nil {
 			// A laptop with a client config whose sink name cannot be read.
@@ -1101,7 +1139,7 @@ func TestRunsLedgerAloneWithoutASinkName(t *testing.T) {
 			}
 		}
 		list := h.Runs(context.Background(), RunsFilter{NoSink: true})
-		if want := (SinkStatus{Skipped: "not asked (--no-sink)"}); list.Sink != want {
+		if want := (SinkStatus{Skipped: c.want}); list.Sink != want {
 			t.Errorf("%s: Sink = %+v; want %+v", name, list.Sink, want)
 		}
 		if got := f.requests(); len(got) != 0 {

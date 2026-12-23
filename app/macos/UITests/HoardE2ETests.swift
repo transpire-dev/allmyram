@@ -315,6 +315,32 @@ final class HoardE2ETests: HoardUITestCase {
         XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10),
                       "The older run stayed in the day's list: \(said(window))")
     }
+
+    func testASlowSinksAnswerJoinsTheList() {
+        let (app, window) = launchAndOpenWindow()
+        defer { app.terminate() }
+        XCTAssertTrue(window.staticTexts["82 runs"].waitForExistence(timeout: 10), "The day's runs did not load: \(said(window))")
+
+        // The month's list with the sink comes two seconds late, adding a
+        // run sent from elsewhere (84 runs, where the ledger has 83); this
+        // checks that the late answer joins the list in the window and
+        // leaves no wait on show. XCUITest waits for the app to be idle
+        // before it looks, so it cannot see the list during the wait: that
+        // the ledger's rows show at once, and the words for the wait, are
+        // HoardSessionTests.showsTheLedgersListThenWaitsForTheSinks and
+        // RunsTests. The count is matched by its start: where the bar has
+        // room it also says how long the sink took. No failure here lists
+        // the window's texts: with 84 rows that takes minutes.
+        let since = window.popUpButtons["runsSince"]
+        XCTAssertTrue(since.waitForExistence(timeout: 5), "The Since filter is missing")
+        since.click()
+        since.menuItems["Last 30 days"].click()
+        let count = window.staticTexts.matching(NSPredicate(format: "value BEGINSWITH %@ OR label BEGINSWITH %@", "84 runs", "84 runs"))
+        XCTAssertTrue(count.firstMatch.waitForExistence(timeout: 20), "The sink's list did not come")
+        XCTAssertTrue(runsTable(window).staticTexts["just release"].exists, "The ledger's older run is missing")
+        XCTAssertFalse(window.staticTexts.matching(shows("Waiting for the sink")).firstMatch.exists,
+                       "The bar still says the sink is awaited")
+    }
 }
 
 /// Owner-key setup, day-key renewal, and key-replacement E2E tests running

@@ -102,6 +102,11 @@ enum Fixture {
         #"{"runs":[\#(rows.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false}}"#
     }
 
+    /// A run list of these rows from the ledger alone, as `sink=0` gives.
+    static func ledgerList(_ rows: String...) -> String {
+        #"{"runs":[\#(rows.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}}"#
+    }
+
     static func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try HoardJSON.decode(type, from: Data(json.utf8))
     }
