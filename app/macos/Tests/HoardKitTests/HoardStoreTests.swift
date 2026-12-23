@@ -404,6 +404,45 @@ import Testing
         #expect(store.runs.first?.end?.artifacts?.files == 3)
     }
 
+    @Test func aLedgerListMissingTheSubmitKeepsWhatWasHeld() throws {
+        // The earlier week's file, with the submit, could not be read; the
+        // ending is in this week's.
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":["2026-W50.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        let submit = #""submitted":"2026-12-15T13:00:00.000000000Z","started":"2026-12-15T13:00:01.000000000Z","submit":{"repo_path":"/src/example","repo_key":"0123abcd","snapshot":"s-1","image":"alpine:3","command":["just","check"],"limits":{"memory_bytes":1,"cpu_millis":1,"pids":1},"client_version":"v0.9.0"},"#
+        let end = #""ended":"2026-12-15T13:10:00.000000000Z","end":{"state":"exited","reason":"Completed","exit_code":0,"from":"client""#
+        _ = try applyLedgerList(noSink(#"{"key":"k-w","run_id":"r-w","runner":"alpha","state":"ended",\#(submit)\#(end)}}"#))
+        let held = try #require(store.runs.first)
+        #expect(held.submit != nil)
+        _ = try applyLedgerList(noSink(#"{"key":"k-w","run_id":"r-w","runner":"alpha","state":"ended",\#(end),"artifacts":{"files":2,"bytes":5}}}"#))
+        let r = try #require(store.runs.first)
+        #expect(r.submit == held.submit)
+        #expect(r.started == held.started)
+        #expect(r.end?.artifacts?.files == 2)
+    }
+
+    @Test func aKeylessLedgerEndingKeepsTheSinksEnding() throws {
+        // Only attach's keyless ending could be read.
+        _ = try applyList(Fixture.list(Self.ended(
+            #"{"reason":"Error","exit_code":2,"from":"sink","usage":{"memory_peak_bytes":4096,"cpu_seconds":12.5}}"#, duration: 600)))
+        _ = try applyLedgerList(Fixture.ledgerList(
+            #"{"run_id":"r-art","runner":"alpha","state":"ended","ended":"2026-12-15T13:10:00.000000000Z","end":{"state":"exited","reason":"Error","exit_code":3,"from":"client","artifacts":{"files":1,"bytes":10}}}"#))
+        let r = try #require(store.runs.first { $0.id == "k-art" })
+        #expect(store.runs.count == 1)
+        #expect(r.end?.from == "sink")
+        #expect(r.end?.usage?.cpuSeconds == 12.5)
+        #expect(r.end?.artifacts?.files == 1)
+    }
+
+    @Test func aLedgerListOfASinkAddedTakesBackTheNoSinkWord() throws {
+        _ = try applyLedgerList(#"{"runs":[],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        #expect(store.listHasTheSinksRuns)
+        _ = try applyLedgerList(Fixture.ledgerList())
+        #expect(!store.listHasTheSinksRuns)
+        #expect(store.runsSink == nil)
+    }
+
     @Test func aLedgerListGivesArtifactsAndKeepsTheSinksFigures() throws {
         _ = try applyList(Fixture.list(Self.ended(
             #"{"reason":"Error","exit_code":2,"from":"sink","usage":{"memory_peak_bytes":4096,"cpu_seconds":12.5}}"#, duration: 600)))

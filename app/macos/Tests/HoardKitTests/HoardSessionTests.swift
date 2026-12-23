@@ -291,6 +291,32 @@ import Testing
         #expect(session.runsError == nil)
     }
 
+    @Test func aLedgersFailureOfARangeLeftIsNotSaid() async throws {
+        let sc = scenario()
+        let (session, control) = try await readSession(sc)
+        defer { Task { await session.stop() } }
+        let hold = sc.holdFile("day")
+        defer { try? Data().write(to: hold) }
+        try await control.route("GET /v1/runs?sink=0", status: 502, body: #"{"error":"the ledger could not be read"}"#, hold: hold)
+        let weekHold = sc.holdFile("week")
+        defer { try? Data().write(to: weekHold) }
+        try await control.route("GET /v1/runs?since=7d&sink=0", status: 200, body: Fixture.ledgerList(Fixture.endedRun), hold: weekHold)
+        try await control.route("GET /v1/runs?since=7d", status: 200, body: Fixture.list(Fixture.endedRun))
+        let day = Task { await session.refreshRuns() }
+        try await eventually("the day's ledger list is asked") { try await runQueries(control).last == "sink=0" }
+        session.store.runsSince = "7d"
+        let week = Task { await session.refreshRuns() }
+        try await waitUntil("the week's read waits") { session.runListWaiters == 2 }
+        try Data().write(to: hold)
+        await day.value
+        // The week's ledger list is still held: the day's failure is not
+        // said over it.
+        #expect(session.runsError == nil)
+        try Data().write(to: weekHold)
+        await week.value
+        #expect(session.runsError == nil)
+    }
+
     @Test func aSinksListOfARangeLeftIsNotTaken() async throws {
         // The Runs tab sets the range at once and reads again a moment
         // later, so the day's sink list can come before the read for the

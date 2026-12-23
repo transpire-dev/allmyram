@@ -110,6 +110,16 @@ public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
+    /// The list is empty, and the ledger could not be read whole.
+    var noRunsReadFromTheLedger: String {
+        switch self {
+        case .day: "No runs could be read from this laptop's ledger for the last 24 hours."
+        case .week: "No runs could be read from this laptop's ledger for the last 7 days."
+        case .month: "No runs could be read from this laptop's ledger for the last 30 days."
+        case .all: "No runs could be read from this laptop's ledger."
+        }
+    }
+
     /// The list is empty, but the sink has yet to say whether runs from
     /// other laptops are in it.
     var noRunsInTheLedger: String {
@@ -292,7 +302,10 @@ public final class RunsModel {
         // Until a list of the range chosen comes, the last list says
         // nothing of it, filtered or not.
         if store.ledger == nil || listedRange != since { return "Run list not read yet" }
-        if store.runs.isEmpty { return store.listHasTheSinksRuns ? since.noRuns : since.noRunsInTheLedger }
+        if store.runs.isEmpty {
+            if let l = store.ledger, l.error != nil || !l.unreadFiles.isEmpty { return since.noRunsReadFromTheLedger }
+            return store.listHasTheSinksRuns ? since.noRuns : since.noRunsInTheLedger
+        }
         return "No run matches these filters."
     }
 
@@ -366,8 +379,8 @@ public final class RunsModel {
         return s < 60 ? "\(s)s" : "\(s / 60)m" + String(format: "%02ds", s % 60)
     }
 
-    /// The count under the list: "8 runs", "3 of 8 runs", or "8 runs in
-    /// the ledger" until the sink has answered for the range.
+    /// The count under the list: "8 runs", "3 of 8 runs", or "8 runs so
+    /// far" until the sink has answered for the range.
     public var countText: String {
         // Nothing is counted before a list was read: the stream's runs
         // alone are not all of them.
@@ -378,6 +391,6 @@ public final class RunsModel {
         let count = filtering ? "\(shown) of \(all) \(noun)" : "\(all) \(noun)"
         // Until the sink has answered for the range, the list is the
         // ledger's, and a run from another laptop may yet come.
-        return store.listHasTheSinksRuns ? count : "\(count) in the ledger"
+        return store.listHasTheSinksRuns ? count : "\(count) so far"
     }
 }

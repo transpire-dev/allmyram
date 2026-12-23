@@ -273,8 +273,9 @@ public final class HoardStore {
                 heldOnlyPrunedRange = false
             }
         }
-        // The sink's word on another range is not this one's.
-        if !ofSink, since != listedSince {
+        // The sink's word on another range is not this one's, nor is a
+        // word that the laptop had no sink once a ledger list names one.
+        if !ofSink, since != listedSince || (runsSink?.laptopHasNoSink == true && !list.sink.laptopHasNoSink) {
             runsSink = nil
             listHasTheSinksRuns = false
         }
@@ -292,7 +293,10 @@ public final class HoardStore {
             }
         }
         for var r in list.runs {
-            if !ofSink, let held = runsByID[r.id], held.state == .ended, held.end != nil {
+            // attach's keyless ending, when its keyed lines could not be
+            // read, is the keyed run's, as put takes it.
+            if !ofSink, let held = runsByID[r.id] ?? keyedRun(runId: r.key == nil ? r.runId : nil),
+               held.state == .ended, held.end != nil {
                 put(Self.ledgerEnding(r, over: held))
                 continue
             }
@@ -354,6 +358,12 @@ public final class HoardStore {
             r.end = held.end
             r.ended = held.ended
         }
+        // A ledger file not read leaves fields the store held.
+        r.key = r.key ?? held.key
+        r.runner = r.runner ?? held.runner
+        r.submitted = r.submitted ?? held.submitted
+        r.started = r.started ?? held.started
+        r.submit = r.submit ?? held.submit
         r.durationSeconds = r.durationSeconds ?? held.durationSeconds
         r.peakMemoryBytes = r.peakMemoryBytes ?? held.peakMemoryBytes
         if r.end?.usage == nil { r.end?.usage = held.end?.usage }
@@ -364,6 +374,12 @@ public final class HoardStore {
     public func serveLost(_ reason: String) {
         freshness = .serveLost(reason)
         snapshotSinceServeLost = false
+    }
+
+    /// The run held under its key with this run ID.
+    private func keyedRun(runId: String?) -> Run? {
+        guard let runId else { return nil }
+        return runsByID.values.first { $0.key != nil && $0.runId == runId }
     }
 
     /// The row held for `r`, by its identity or by its run ID alone, that
