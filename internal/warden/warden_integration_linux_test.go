@@ -94,16 +94,7 @@ func installedConfig(t *testing.T) ServerConfig {
 func startTestWarden(t *testing.T) (Client, ServerConfig) {
 	t.Helper()
 	cfg := installedConfig(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, cfg) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Serve: %v", err)
-		}
-	})
-	waitFor(t, 5*time.Second, func() bool { _, err := os.Stat(cfg.Socket); return err == nil })
+	runServer(t, &cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
 	return Client{Socket: cfg.Socket}, cfg
 }
 
