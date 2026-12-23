@@ -171,7 +171,7 @@ import Testing
         #expect(RunsModel.waitShownAfter == 0.4)
         #expect(awaitedFor(0.3) == RunCountLine(text: "8 runs"))
         #expect(awaitedFor(0.41) == RunCountLine(text: "Waiting for the sink…", waiting: true, short: "",
-                                                  help: "The list is this laptop's own; the sink's figures follow.",
+                                                  help: "The sink's figures, and runs from other laptops, follow.",
                                                   accessibilityLabel: "Waiting for the sink's figures",
                                                   accessibilityValue: "0s"))
     }
@@ -235,17 +235,75 @@ import Testing
         #expect(app.runsWarnings == ["The sink's figures could not be read: serve answered 502: serve broke. Only this laptop's ledger was read."])
     }
 
-    @Test func onlyTheBarSaysTheSinkIsAwaited() throws {
-        // The empty list's words would show at once, where the bar waits
-        // a moment so a quick answer flashes nothing.
+    @Test func anEmptyLedgerListSaysOnlyWhatTheLedgerKnows() throws {
+        // Until the sink has answered for the range, a run from another
+        // laptop may yet come: the empty list speaks of the ledger alone.
         let none = HoardStore()
+        // Before the stream's first event the sink has not been asked.
+        let before = RunsModel(store: none, actions: { nil })
         let waiting = RunsModel(store: none, sinkWait: { SinkWait(since: Fixtures.clock.now) }, actions: { nil })
         #expect(waiting.emptyText == "Run list not read yet")
-        let ask = none.beginRunList(sink: false)
-        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: ask)
-        #expect(waiting.emptyText == "No runs in the last 24 hours.")
-        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs")
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: none.beginRunList(sink: false))
+        #expect(before.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        #expect(before.countText == "0 runs so far")
+        // While the sink is awaited.
+        #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs so far")
         #expect(waiting.countLine(clock.now.addingTimeInterval(2)).text == "Waiting for the sink… 2s")
+        // The sink's answer confirms there are none.
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: none.beginRunList())
+        #expect(waiting.emptyText == "No runs in the last 24 hours.")
+        #expect(before.countText == "0 runs")
+        // A sink that did not answer confirms nothing.
+        none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([], sinkAnswered: false)), asked: none.beginRunList())
+        #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        // Nothing more comes from it until the list is read again, when
+        // the sink is awaited once more.
+        #expect(before.countText == "0 runs")
+        #expect(waiting.countText == "0 runs so far")
+        // A laptop with no sink has only its ledger.
+        let alone = HoardStore()
+        let m = RunsModel(store: alone, actions: { nil })
+        alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([], noSink: true)), asked: alone.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs in the last 24 hours.")
+        #expect(m.countText == "0 runs")
+        // A sink added since: the same range's ledger list names it, and
+        // the list waits for it.
+        alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: alone.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        m.since = .all
+        alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: alone.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs in this laptop's ledger yet.")
+    }
+
+    @Test func anEmptyListOfALedgerNotReadWholeSaysSo() throws {
+        let s = HoardStore()
+        let m = RunsModel(store: s, actions: { nil })
+        s.applyRunList(Fixtures.decode(RunList.self, #"{"runs":[],"ledger":{"skipped_lines":0,"unread_files":["2026-W51.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#),
+                       asked: s.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
+        // A line skipped may have been a run.
+        s.applyRunList(Fixtures.decode(RunList.self, #"{"runs":[],"ledger":{"skipped_lines":1,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#),
+                       asked: s.beginRunList(sink: false))
+        #expect(m.emptyText == "No runs could be read from this laptop's ledger for the last 24 hours.")
+    }
+
+    @Test func aSinkListThatFailedLeavesNoSoFar() throws {
+        // serve failed the sink's request: nothing more comes.
+        let s = HoardStore()
+        let m = RunsModel(store: s, sinkWait: { SinkWait(failed: true) }, actions: { nil })
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([Fixtures.runPassed])), asked: s.beginRunList(sink: false))
+        #expect(m.countText == "1 run")
+    }
+
+    @Test func aCountWithRunsFromElsewhereHeldSaysSoFar() throws {
+        // Runs from elsewhere the sink gave stay through the ledger's list
+        // of another range: the count is not the ledger's alone.
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: [Fixtures.runPassed, Fixtures.runElsewhere])
+        let m = RunsModel(store: s, actions: { nil })
+        m.since = .week
+        s.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([Fixtures.runPassed])), asked: s.beginRunList(sink: false))
+        #expect(m.countText == "2 runs so far")
     }
 
     @Test func filterChoicesComeFromTheRunsAndTheHoard() {

@@ -59,7 +59,9 @@ with a Set Up button in place of the runs. Adding runners is done with the
 
     The list shows this laptop's own record of its runs at once; the
     sink's figures, such as how each run ended, what runs now and runs
-    from elsewhere, follow when it answers. If they take more than a
+    from elsewhere, follow when it answers. Until then the count says so,
+    as in **8 runs so far**, and a list with no runs at all says it is
+    this laptop's ledger that has none. If they take more than a
     moment, the end of the filter bar shows a spinner and **Waiting for
     the sink…**, counting the seconds once one has passed; in a narrow
     window it shows the spinner and the seconds alone. Once the figures

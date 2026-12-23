@@ -86,7 +86,8 @@ public final class AppModel {
         self.runs = RunsModel(store: store, hoardRenewsDayKey: self.dayKeyRenewal.status.available,
                               defaults: runsDefaults, reread: { await me?.link?.refreshRuns() },
                               sinkWait: {
-                                  SinkWait(since: me?.link?.runsSinkAwaitedSince, took: me?.link?.runsSinkTook)
+                                  SinkWait(since: me?.link?.runsSinkAwaitedSince, took: me?.link?.runsSinkTook,
+                                           failed: me?.link?.runsSinkError != nil)
                               },
                               actions: actions ?? { me?.link?.client })
         me = self

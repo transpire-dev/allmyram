@@ -230,6 +230,15 @@ public enum Fixtures {
         """#
     }
 
+    /// The ledger's runs alone, as asked with sink=0: the sink not asked,
+    /// or, with `noSink`, a laptop that has none.
+    public static func ledgerRunList(_ runs: [String], noSink: Bool = false) -> String {
+        let sink = noSink
+            ? #"{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#
+            : #"{"name":"collector","asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}"#
+        return #"{"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":\#(sink)}"#
+    }
+
     /// The ledger's runs, without the sink's figures: the day key ended.
     public static func runListDayKeyEnded(_ runs: [String]) -> String {
         #"""

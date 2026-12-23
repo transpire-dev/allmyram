@@ -324,6 +324,17 @@ struct Previews {
         scenes.append(Scene(name: "runs-none-in-range", size: windowSize,
                             view: AnyView(HoardWindow(model: noneInRange, clock: clock))))
 
+        // No run in the ledger, the sink's list still awaited: the empty
+        // list speaks of the ledger alone.
+        let ledgerEmpty = appModel(Fixtures.store(health: Fixtures.healthAllWell, runs: []))
+        ledgerEmpty.store.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])),
+                                       asked: ledgerEmpty.store.beginRunList(sink: false))
+        let awaitingLink = FixedLink.ready
+        awaitingLink.runsSinkAwaitedSince = clock.now.addingTimeInterval(-3.2)
+        ledgerEmpty.link = awaitingLink
+        scenes.append(Scene(name: "runs-none-in-ledger-sink-awaited", size: windowSize,
+                            view: AnyView(HoardWindow(model: ledgerEmpty, clock: clock))))
+
         // The week's runs on show after the day's list failed to come.
         let failedRange = Fixtures.store(health: Fixtures.healthAllWell, runs: [])
         let failedModel = appModel(failedRange)

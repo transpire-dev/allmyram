@@ -30,10 +30,14 @@ public struct SinkWait: Sendable, Hashable {
     /// How long the sink took to answer the last list, in seconds; nil
     /// when it did not answer or was not asked.
     public var took: TimeInterval?
+    /// serve could not give the sink's list: nothing more is to come
+    /// until the list is read again.
+    public var failed: Bool
 
-    public init(since: Date? = nil, took: TimeInterval? = nil) {
+    public init(since: Date? = nil, took: TimeInterval? = nil, failed: Bool = false) {
         self.since = since
         self.took = took
+        self.failed = failed
     }
 
     public static let idle = SinkWait()
@@ -107,6 +111,28 @@ public enum RunsSince: String, CaseIterable, Identifiable, Sendable {
         case .week: "No runs in the last 7 days."
         case .month: "No runs in the last 30 days."
         case .all: "No runs yet."
+        }
+    }
+
+    /// The list is empty, and the ledger could not be read whole: a file,
+    /// or a line, not read may have held a run.
+    var noRunsReadFromTheLedger: String {
+        switch self {
+        case .day: "No runs could be read from this laptop's ledger for the last 24 hours."
+        case .week: "No runs could be read from this laptop's ledger for the last 7 days."
+        case .month: "No runs could be read from this laptop's ledger for the last 30 days."
+        case .all: "No runs could be read from this laptop's ledger."
+        }
+    }
+
+    /// The list is empty, but the sink has yet to say whether runs from
+    /// other laptops are in it.
+    var noRunsInTheLedger: String {
+        switch self {
+        case .day: "No runs in this laptop's ledger for the last 24 hours."
+        case .week: "No runs in this laptop's ledger for the last 7 days."
+        case .month: "No runs in this laptop's ledger for the last 30 days."
+        case .all: "No runs in this laptop's ledger yet."
         }
     }
 }
@@ -281,7 +307,12 @@ public final class RunsModel {
         // Until a list of the range chosen comes, the last list says
         // nothing of it, filtered or not.
         if store.ledger == nil || listedRange != since { return "Run list not read yet" }
-        if store.runs.isEmpty { return since.noRuns }
+        if store.runs.isEmpty {
+            if let l = store.ledger, l.error != nil || !l.unreadFiles.isEmpty || l.skippedLines > 0 {
+                return since.noRunsReadFromTheLedger
+            }
+            return store.listHasTheSinksRuns ? since.noRuns : since.noRunsInTheLedger
+        }
         return "No run matches these filters."
     }
 
@@ -336,7 +367,7 @@ public final class RunsModel {
                 let time = elapsed < 1 ? "" : Self.seconds(elapsed)
                 let text = time.isEmpty ? "Waiting for the sink…" : "Waiting for the sink… \(time)"
                 return RunCountLine(text: text, waiting: true, short: time,
-                                    help: "The list is this laptop's own; the sink's figures follow.",
+                                    help: "The sink's figures, and runs from other laptops, follow.",
                                     accessibilityLabel: "Waiting for the sink's figures",
                                     accessibilityValue: Self.seconds(elapsed))
             }
@@ -355,7 +386,8 @@ public final class RunsModel {
         return s < 60 ? "\(s)s" : "\(s / 60)m" + String(format: "%02ds", s % 60)
     }
 
-    /// The count under the list: "8 runs", "3 of 8 runs".
+    /// The count under the list: "8 runs", "3 of 8 runs", or "8 runs so
+    /// far" while the sink's answer for the range is still to come.
     public var countText: String {
         // Nothing is counted before a list was read: the stream's runs
         // alone are not all of them.
@@ -363,6 +395,13 @@ public final class RunsModel {
         let all = store.runs.count
         let shown = filtered.count
         let noun = all == 1 ? "run" : "runs"
-        return filtering ? "\(shown) of \(all) \(noun)" : "\(all) \(noun)"
+        let count = filtering ? "\(shown) of \(all) \(noun)" : "\(all) \(noun)"
+        // Until the sink has answered for the range, the list is the
+        // ledger's, and a run from another laptop may yet come.
+        // A sink that did not answer gives nothing more until the list is
+        // read again, so the count says "so far" only while one is to come.
+        let wait = sinkWait()
+        let more = !store.listHasTheSinksRuns && (wait.since != nil || (!store.sinkListTaken && !wait.failed))
+        return more ? "\(count) so far" : count
     }
 }

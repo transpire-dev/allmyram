@@ -334,6 +334,76 @@ import Testing
         #expect(store.runs.first?.state == .ended)
     }
 
+    /// A run of this laptop's that the ledger ended `minutes` after its
+    /// start, succeeding, as JSON.
+    static func passedAfter(_ minutes: Int, key: String = "k1", duration: Double? = nil) -> String {
+        let d = duration.map { #","duration_seconds":\#($0)"# } ?? ""
+        return #"{"key":"\#(key)","run_id":"r-\#(key)","runner":"alpha","state":"ended","submitted":"2026-12-15T13:00:00.000000000Z","started":"2026-12-15T13:00:00.000000000Z","ended":"2026-12-15T13:0\#(minutes):00.000000000Z","end":{"state":"exited","reason":"Completed","exit_code":0,"from":"client"}\#(d)}"#
+    }
+
+    @Test func theLedgersListLeavesASuccessfulEndingForTheSinkToTell() throws {
+        // attach recorded the ending six minutes after the start; the
+        // sink knows the run took two.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k1", runId: "r-k1", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(6))).isEmpty)
+        #expect(store.runs.first?.state == .ended)
+        #expect(try applyList(Fixture.list(Self.passedAfter(6, duration: 120))).isEmpty, "no long-run notice")
+
+        // A long run the sink confirms is told of then.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k2", runId: "r-k2", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k2"))).isEmpty)
+        #expect(try applyList(Fixture.list(Self.passedAfter(9, key: "k2", duration: 480))).map(Self.runID) == ["k2"])
+    }
+
+    @Test func anEndingLeftForTheSinkWaitsForAListThatHasIt() throws {
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k3", runId: "r-k3", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k3"))).isEmpty)
+        // The sink's list could not read the run's ledger file.
+        #expect(try applyList(Fixture.list()).isEmpty)
+        #expect(try applyList(Fixture.list(Self.passedAfter(9, key: "k3", duration: 480))).map(Self.runID) == ["k3"])
+    }
+
+    @Test func anEndingLeftForTheSinkIsToldOnceTheLaptopHasNoSink() throws {
+        // The sink was dropped from the config and serve restarted: no
+        // sink list will come.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k4", runId: "r-k4", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k4"))).isEmpty)
+        let told = try applyLedgerList(#"{"runs":[\#(Self.passedAfter(9, key: "k4"))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        #expect(told.map(Self.runID) == ["k4"])
+    }
+
+    @Test func aPartLedgerRowLeavesARunHeldEndedEnded() throws {
+        // A ledger file not read leaves only the start of a run whose
+        // ending, attach's, was held.
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":["2026-W51.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Self.passedAfter(2, key: "k5")))
+        _ = try applyLedgerList(noSink(Fixture.ownRun(key: "k5", runId: "r-k5", state: "started", duration: nil)))
+        let r = try #require(store.runs.first { $0.id == "k5" })
+        #expect(r.state == .ended)
+        #expect(r.end?.reason == "Completed")
+    }
+
+    @Test func aLedgerEndingWithoutUsageKeepsTheUsageHeld() throws {
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client","usage":{"memory_peak_bytes":4096,"cpu_seconds":7.5}}"#)))
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client","artifacts":{"files":1,"bytes":1}}"#)))
+        let r = try #require(store.runs.first)
+        #expect(r.end?.usage?.cpuSeconds == 7.5)
+        #expect(r.end?.artifacts?.files == 1)
+    }
+
+    @Test func aLaptopWithNoSinkIsToldOfALongRunByItsLedger() throws {
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Fixture.ownRun(key: "k1", runId: "r-k1", state: "started")))
+        #expect(try applyLedgerList(noSink(Self.passedAfter(6))).map(Self.runID) == ["k1"])
+    }
+
     @Test func theLedgersListKeepsAnEndingWithTheSinksFigures() throws {
         // The sink's ending could not be kept in the ledger, which has the
         // client's alone.
@@ -370,6 +440,98 @@ import Testing
         store.runsSince = "7d"
         _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
         #expect(store.runsSink == nil)
+    }
+
+    @Test func aLedgerListOfALaptopWithNoSinkReplacesTheSinksWord() throws {
+        // A sink retired: its last word, a timeout, goes with it.
+        _ = try applyList(#"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the sink did not answer within 30s"}}"#)
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.runsSink?.shouldWarn == true, "a ledger list that skipped the sink keeps its word")
+        _ = try applyLedgerList(#"{"runs":[\#(Fixture.endedRun)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        #expect(store.runsSink?.laptopHasNoSink == true)
+        #expect(store.runsSink?.shouldWarn == false)
+    }
+
+    @Test func aListHasTheSinksRunsOnceTheSinkAnswersForItsRange() throws {
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(!store.listHasTheSinksRuns)
+        _ = try applyList(Fixture.list(Fixture.endedRun))
+        #expect(store.listHasTheSinksRuns)
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(store.listHasTheSinksRuns, "the same range's ledger list keeps what the sink gave")
+        store.runsSince = "7d"
+        _ = try applyLedgerList(Fixture.ledgerList(Fixture.endedRun))
+        #expect(!store.listHasTheSinksRuns)
+    }
+
+    /// An ended run of this laptop's with the given end, as JSON.
+    static func ended(_ end: String, duration: Double? = nil) -> String {
+        let d = duration.map { #","duration_seconds":\#($0)"# } ?? ""
+        return #"{"key":"k-art","run_id":"r-art","runner":"alpha","state":"ended","submitted":"2026-12-15T13:00:00.000000000Z","ended":"2026-12-15T13:10:00.000000000Z","end":\#(end)\#(d)}"#
+    }
+
+    @Test func aLaptopWithNoSinksLedgerListGivesAnEndingItsArtifacts() throws {
+        // attach recorded the artifacts while serve was down; the ledger's
+        // list after a restart has them.
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client"}"#)))
+        #expect(store.runs.first?.end?.artifacts == nil)
+        _ = try applyLedgerList(noSink(Self.ended(#"{"state":"exited","reason":"Completed","exit_code":0,"from":"client","artifacts":{"files":3,"bytes":2048}}"#)))
+        #expect(store.runs.first?.end?.artifacts?.files == 3)
+    }
+
+    @Test func aLedgerListMissingTheSubmitKeepsWhatWasHeld() throws {
+        // The earlier week's file, with the submit, could not be read; the
+        // ending is in this week's.
+        func noSink(_ row: String) -> String {
+            #"{"runs":[\#(row)],"ledger":{"skipped_lines":0,"unread_files":["2026-W50.jsonl.zst"]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#
+        }
+        let submit = #""submitted":"2026-12-15T13:00:00.000000000Z","started":"2026-12-15T13:00:01.000000000Z","submit":{"repo_path":"/src/example","repo_key":"0123abcd","snapshot":"s-1","image":"alpine:3","command":["just","check"],"limits":{"memory_bytes":1,"cpu_millis":1,"pids":1},"client_version":"v0.9.0"},"#
+        let end = #""ended":"2026-12-15T13:10:00.000000000Z","end":{"state":"exited","reason":"Completed","exit_code":0,"from":"client""#
+        _ = try applyLedgerList(noSink(#"{"key":"k-w","run_id":"r-w","runner":"alpha","state":"ended",\#(submit)\#(end)}}"#))
+        let held = try #require(store.runs.first)
+        #expect(held.submit != nil)
+        _ = try applyLedgerList(noSink(#"{"key":"k-w","run_id":"r-w","runner":"alpha","state":"ended",\#(end),"artifacts":{"files":2,"bytes":5}}}"#))
+        let r = try #require(store.runs.first)
+        #expect(r.submit == held.submit)
+        #expect(r.started == held.started)
+        #expect(r.end?.artifacts?.files == 2)
+    }
+
+    @Test func aKeylessLedgerEndingKeepsTheSinksEnding() throws {
+        // Only attach's keyless ending could be read.
+        _ = try applyList(Fixture.list(Self.ended(
+            #"{"reason":"Error","exit_code":2,"from":"sink","usage":{"memory_peak_bytes":4096,"cpu_seconds":12.5}}"#, duration: 600)))
+        _ = try applyLedgerList(Fixture.ledgerList(
+            #"{"run_id":"r-art","runner":"alpha","state":"ended","ended":"2026-12-15T13:10:00.000000000Z","end":{"state":"exited","reason":"Error","exit_code":3,"from":"client","artifacts":{"files":1,"bytes":10}}}"#))
+        let r = try #require(store.runs.first { $0.id == "k-art" })
+        #expect(store.runs.count == 1)
+        #expect(r.end?.from == "sink")
+        #expect(r.end?.usage?.cpuSeconds == 12.5)
+        #expect(r.end?.artifacts?.files == 1)
+    }
+
+    @Test func aLedgerListOfASinkAddedTakesBackTheNoSinkWord() throws {
+        _ = try applyLedgerList(#"{"runs":[],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}"#)
+        #expect(store.listHasTheSinksRuns)
+        _ = try applyLedgerList(Fixture.ledgerList())
+        #expect(!store.listHasTheSinksRuns)
+        #expect(store.runsSink == nil)
+    }
+
+    @Test func aLedgerListGivesArtifactsAndKeepsTheSinksFigures() throws {
+        _ = try applyList(Fixture.list(Self.ended(
+            #"{"reason":"Error","exit_code":2,"from":"sink","usage":{"memory_peak_bytes":4096,"cpu_seconds":12.5}}"#, duration: 600)))
+        _ = try applyLedgerList(Fixture.ledgerList(Self.ended(
+            #"{"state":"exited","reason":"Error","exit_code":3,"from":"client","artifacts":{"files":1,"bytes":10}}"#)))
+        let r = try #require(store.runs.first)
+        #expect(r.end?.artifacts?.files == 1, "the ledger's artifacts are taken")
+        #expect(r.end?.from == "sink", "the sink's ending stands")
+        #expect(r.end?.exitCode == 2)
+        #expect(r.end?.usage?.cpuSeconds == 12.5)
+        #expect(r.durationSeconds == 600)
     }
 
     @Test func aListAskedBeforeANewerOneIsDropped() throws {
@@ -458,6 +620,26 @@ import Testing
         // The next whole list of the day cuts to it.
         _ = try applyList(Fixture.list(recent))
         #expect(store.runs.map(\.id) == ["k-recent"])
+    }
+
+    @Test func aListWithSkippedLinesDropsNothing() throws {
+        let older = Fixture.ownRun(key: "k-older", runId: "r-older", state: "ended", reason: "Completed")
+        let recent = Fixture.ownRun(key: "k-recent", runId: "r-recent", state: "ended", reason: "Completed")
+        store.runsSince = "7d"
+        _ = try applyList(Fixture.list(older, recent))
+        store.runsSince = "24h"
+        // The line with the recent run's ending could not be read.
+        _ = try applyList(Fixture.list().replacingOccurrences(of: #""skipped_lines":0"#, with: #""skipped_lines":1"#))
+        #expect(Set(store.runs.map(\.id)) == ["k-older", "k-recent"])
+    }
+
+    @Test func anEndingLeftForTheSinkIsToldWhenTheSinkGivesItKeyless() throws {
+        // The sink's list could not read the week the run started in, and
+        // gives its ending under its run ID alone.
+        _ = try applyList(Fixture.list(Fixture.ownRun(key: "k6", runId: "r-k6", state: "running", live: true)))
+        #expect(try applyLedgerList(Fixture.ledgerList(Self.passedAfter(9, key: "k6"))).isEmpty)
+        let keyless = #"{"run_id":"r-k6","runner":"alpha","state":"ended","started":"2026-12-15T13:00:00.000000000Z","ended":"2026-12-15T13:09:00.000000000Z","duration_seconds":480,"end":{"reason":"Completed","exit_code":0,"from":"sink"}}"#
+        #expect(try applyList(Fixture.list(keyless)).map(Self.runID) == ["k6"])
     }
 
     @Test func aWholeListCutsRunsAPartialListOfAnotherRangeAdded() throws {
