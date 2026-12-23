@@ -239,15 +239,21 @@ import Testing
         // Until the sink has answered for the range, a run from another
         // laptop may yet come: the empty list speaks of the ledger alone.
         let none = HoardStore()
+        // Before the stream's first event the sink has not been asked.
+        let before = RunsModel(store: none, actions: { nil })
         let waiting = RunsModel(store: none, sinkWait: { SinkWait(since: Fixtures.clock.now) }, actions: { nil })
         #expect(waiting.emptyText == "Run list not read yet")
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: none.beginRunList(sink: false))
+        #expect(before.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
+        #expect(before.countText == "0 runs in the ledger")
+        // While the sink is awaited.
         #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
-        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs")
+        #expect(waiting.countLine(clock.now.addingTimeInterval(0.3)).text == "0 runs in the ledger")
         #expect(waiting.countLine(clock.now.addingTimeInterval(2)).text == "Waiting for the sink… 2s")
         // The sink's answer confirms there are none.
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([])), asked: none.beginRunList())
         #expect(waiting.emptyText == "No runs in the last 24 hours.")
+        #expect(before.countText == "0 runs")
         // A sink that did not answer confirms nothing.
         none.applyRunList(Fixtures.decode(RunList.self, Fixtures.runList([], sinkAnswered: false)), asked: none.beginRunList())
         #expect(waiting.emptyText == "No runs in this laptop's ledger for the last 24 hours.")
@@ -256,6 +262,7 @@ import Testing
         let m = RunsModel(store: alone, actions: { nil })
         alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([], noSink: true)), asked: alone.beginRunList(sink: false))
         #expect(m.emptyText == "No runs in the last 24 hours.")
+        #expect(m.countText == "0 runs")
         m.since = .all
         alone.applyRunList(Fixtures.decode(RunList.self, Fixtures.ledgerRunList([])), asked: alone.beginRunList(sink: false))
         #expect(m.emptyText == "No runs in this laptop's ledger yet.")

@@ -366,7 +366,8 @@ public final class RunsModel {
         return s < 60 ? "\(s)s" : "\(s / 60)m" + String(format: "%02ds", s % 60)
     }
 
-    /// The count under the list: "8 runs", "3 of 8 runs".
+    /// The count under the list: "8 runs", "3 of 8 runs", or "8 runs in
+    /// the ledger" until the sink has answered for the range.
     public var countText: String {
         // Nothing is counted before a list was read: the stream's runs
         // alone are not all of them.
@@ -374,6 +375,9 @@ public final class RunsModel {
         let all = store.runs.count
         let shown = filtered.count
         let noun = all == 1 ? "run" : "runs"
-        return filtering ? "\(shown) of \(all) \(noun)" : "\(all) \(noun)"
+        let count = filtering ? "\(shown) of \(all) \(noun)" : "\(all) \(noun)"
+        // Until the sink has answered for the range, the list is the
+        // ledger's, and a run from another laptop may yet come.
+        return store.listHasTheSinksRuns ? count : "\(count) in the ledger"
     }
 }
