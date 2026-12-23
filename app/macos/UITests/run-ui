@@ -29,34 +29,54 @@ usage() {
 }
 
 # A whole run takes 1 to 4 minutes, and a hung one holds the runner's Mac,
-# so each is bounded. A test gets 3 minutes (the slowest, setting a laptop
-# up, waits at most 2 for init), and none more than 5; one past it fails
-# and the result bundle still comes back. The job's 30 minutes are a
+# so each is bounded. A test gets 5 minutes (the slowest, setting a laptop
+# up and renewing its day key, has two waits of at most 2 each); one past
+# it fails and the result bundle still comes back. The job's 30 minutes are a
 # backstop for a hang outside any test, with room for a build in the guest
 # when its Xcode differs from this Mac's.
-test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowance 180
+test_time_limit=(-test-timeouts-enabled YES -default-test-execution-time-allowance 300
     -maximum-test-execution-time-allowance 300)
 job_time_limit=30m
 
-# Whether a failure's build/xcode.log goes back as an artifact: only the
-# guest modes arrange that.
+# Where xcodebuild's whole output is kept. The guest modes keep it among
+# the job's artifacts from the start, so that it comes back with a failure
+# and also when the job is stopped at its time limit, before anything
+# could copy it there; a run that passes removes it, on its way out and
+# not from the exit trap, which a stopped job can reach with any status.
+# build_log is the same for a build in the guest that runs no tests.
+xcode_log=build/xcode.log
+build_log=build/xcode-build.log
 log_is_handed_back=0
 
 # What of xcodebuild's output is shown as it comes: each test's start and
 # end, the counts, and errors. The rest is xcodebuild's and macOS's chatter,
-# kept whole in build/xcode.log and handed back when the tests fail.
+# kept whole in $xcode_log and handed back when the tests fail.
 progress_lines="^Test (Case|Suite) '|Executed [0-9]+ tests?|^\*\* |error:"
 
 # Runs xcodebuild with these arguments, keeping all it says in
-# build/xcode.log and showing progress_lines as they come, so a run that
+# $xcode_log and showing progress_lines as they come, so a run that
 # hangs says where. Returns xcodebuild's status.
 xcodebuild_streamed() {
     local status
     set +e
-    xcodebuild "$@" 2>&1 | tee build/xcode.log | grep --line-buffered -E "$progress_lines"
+    xcodebuild "$@" 2>&1 | tee "$xcode_log" | grep --line-buffered -E "$progress_lines"
     status=${PIPESTATUS[0]}
     set -e
     return "$status"
+}
+
+# Shows xcodebuild's log after a failure, which the first argument names.
+# The guest modes hand the whole log back with the result bundle
+# (hand_back_failure), so they show its end; in local mode, as on CI, this
+# is the only place it can be read, so it is shown whole.
+show_log() {
+    if [[ $log_is_handed_back == 1 ]]; then
+        echo "run-ui: $1; the end of xcodebuild's log (handed back whole as xcode.log):" >&2
+        tail -n 40 "$xcode_log" >&2
+    else
+        echo "run-ui: $1; xcodebuild's log:" >&2
+        cat "$xcode_log" >&2
+    fi
 }
 
 xcode_major_minor() {
@@ -245,26 +265,24 @@ EOF
     fi
 
     if [[ $status != 0 ]]; then
-        # The guest modes hand the whole log back with the result bundle
-        # (hand_back_failure); in local mode, as on CI, this is the only
-        # place it can be read.
-        if [[ $log_is_handed_back == 1 ]]; then
-            echo "run-ui: xcodebuild exited with status $status; the end of build/xcode.log:" >&2
-            tail -n 40 build/xcode.log >&2
-        else
-            echo "run-ui: xcodebuild exited with status $status; build/xcode.log:" >&2
-            cat build/xcode.log >&2
-        fi
+        show_log "xcodebuild exited with status $status"
         say_failures build/e2e-derived/Logs/Test/*.xcresult >&2
         rm -rf "$root"
         exit "$status"
     fi
     rm -rf "$root"
-    xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json
-    passed=$(plutil -extract passedTests raw build/summary.json)
-    total=$(plutil -extract totalTestCount raw build/summary.json)
+    # xcodebuild can succeed with a result that still is no pass: a bundle
+    # that cannot be read, no tests run, or some skipped.
+    if ! xcrun xcresulttool get test-results summary --path build/e2e-derived/Logs/Test/*.xcresult > build/summary.json ||
+        ! passed=$(plutil -extract passedTests raw build/summary.json) ||
+        ! total=$(plutil -extract totalTestCount raw build/summary.json); then
+        show_log "the result bundle could not be read"
+        return 1
+    fi
     echo "Hoard UI tests passed: $passed/$total"
-    [[ $passed -gt 0 && $passed == "$total" ]]
+    if [[ $passed -gt 0 && $passed == "$total" ]]; then return 0; fi
+    show_log "not every test passed"
+    return 1
 }
 
 # Hands the result bundle back as the job's artifact when the guest's tests
@@ -272,7 +290,6 @@ EOF
 hand_back_failure() {
     [[ $1 != 0 ]] || return 0
     cp -R build/e2e-derived/Logs/Test/*.xcresult "$ALLMYRAM_ARTIFACTS/" || echo "run-ui: no result bundle to hand back" >&2
-    cp build/xcode.log "$ALLMYRAM_ARTIFACTS/" 2>/dev/null || true
 }
 
 # Takes the pictures and hands them back under the names the tests gave them.
@@ -315,8 +332,8 @@ take_screenshots() {
         test_ui prebuilt "${test_args[@]}"
     else
         xcodebuild build-for-testing -quiet -project app/macos/Hoard.xcodeproj -scheme Hoard \
-            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > build/xcode-build.log 2>&1 || {
-            cat build/xcode-build.log >&2
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath build/e2e-derived > "$build_log" 2>&1 || {
+            cat "$build_log" >&2
             return 1
         }
         rm -rf /Applications/Hoard.app
@@ -363,6 +380,8 @@ case $mode in
         shift
         trap 'hand_back_failure $?' EXIT
         log_is_handed_back=1
+        xcode_log=$ALLMYRAM_ARTIFACTS/xcode.log
+        build_log=$ALLMYRAM_ARTIFACTS/xcode-build.log
         if [[ $mode == guest-screenshots ]]; then
             take_screenshots "$@"
         elif can_use_prebuilt; then
@@ -370,6 +389,7 @@ case $mode in
         else
             test_ui test -skip-testing:HoardE2ETests/HoardScreenshots "$@"
         fi
+        rm -f "$xcode_log" "$build_log"
         exit ;;
     local)
         shift
