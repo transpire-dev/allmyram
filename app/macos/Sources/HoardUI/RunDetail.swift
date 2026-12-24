@@ -102,7 +102,7 @@ public struct RunDetail: Sendable, Hashable {
             }
         }
 
-        // A CPU figure or peak of 0 was not measured (a native macOS run
+        // A CPU figure, peak or used GiB·min of 0 was not measured (a native macOS run
         // measures no CPU), so it is left out rather than shown as 0.
         if let live = run.live {
             var f = [Field("Memory", Format.bytes(live.memoryBytes))]
@@ -124,7 +124,7 @@ public struct RunDetail: Sendable, Hashable {
                 // container's memory limit, which a VM does not have.
                 let vm = run.submit?.target == Submit.macOS
                 if !vm { f.append(Field("Memory limit", Format.bytes(s.memoryLimitBytes))) }
-                if let used = s.usedGibMinutes { f.append(Field("Used", String(format: "%.1f GiB·min", used))) }
+                if let used = s.usedGibMinutes, used > 0 { f.append(Field("Used", String(format: "%.1f GiB·min", used))) }
                 if !vm { f.append(Field("Reserved", String(format: "%.1f GiB·min", s.reservedGibMinutes))) }
                 if s.coreMinutes > 0 { f.append(Field("CPU", String(format: "%.1f core·min", s.coreMinutes))) }
             }

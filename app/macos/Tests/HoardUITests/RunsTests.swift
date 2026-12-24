@@ -659,6 +659,13 @@ import Testing
         #expect(native.first { $0.title == "Usage" }?.fields.map(\.label) == ["Peak memory", "Used"])
         let unmeasured = usage(#"{"reason":"Completed","exit_code":0,"from":"client","usage":{"memory_peak_bytes":0,"cpu_seconds":0}}"#)
         #expect(!unmeasured.map(\.title).contains("Usage"))
+        // A job that ended before its first sample: the sink records 0 for
+        // usage it does not know.
+        let unsampled = usage(#"""
+        {"reason":"Completed","exit_code":0,"from":"sink","usage":{"memory_peak_bytes":0,"cpu_seconds":0},
+         "sink":{"memory_limit_bytes":0,"used_gib_minutes":0,"reserved_gib_minutes":0,"core_minutes":0}}
+        """#)
+        #expect(!unsampled.map(\.title).contains("Usage"))
         let reading = usage(#"{"reason":"Completed","exit_code":0,"from":"client"}"#,
                             live: #","live":{"seen":"2026-12-24T13:00:00Z","age_seconds":1,"memory_bytes":1048576,"cpu_seconds":0}"#)
         #expect(reading.first { $0.title == "When last seen" }?.fields.map(\.label) == ["Memory", "Reading"])
