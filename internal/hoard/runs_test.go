@@ -850,6 +850,16 @@ func TestRunsDurationAndMemory(t *testing.T) {
 	)
 	appendLines(t, h, startedRun("k4", rid(4), testNow.Add(-2*time.Hour))...)
 	appendLines(t, h, submitLine("k5", "alpha", "repo-a", testNow.Add(-time.Minute)))
+	// A peak of 0 is a run nothing measured, as a native macOS run was
+	// before its backend measured one; the smallest measured peak is kept.
+	appendLines(t, h,
+		submitLine("k6", "alpha", "repo-a", started.Add(-time.Minute)),
+		startedLine("k6", rid(6), "alpha", started),
+		clientEndLine("k6", rid(6), "alpha", started.Add(time.Minute), ledger.End{Reason: "Completed", Usage: &ledger.Usage{}}),
+		submitLine("k7", "alpha", "repo-a", started.Add(-time.Minute)),
+		startedLine("k7", rid(7), "alpha", started),
+		clientEndLine("k7", rid(7), "alpha", started.Add(time.Minute), ledger.End{Reason: "Completed", Usage: &ledger.Usage{MemoryPeakBytes: 1}}),
+	)
 
 	list := h.Runs(context.Background(), RunsFilter{})
 	f64 := func(p *float64) string {
@@ -871,6 +881,8 @@ func TestRunsDurationAndMemory(t *testing.T) {
 		{rid(3), "120", "none"},
 		{rid(4), "none", "none"},
 		{"k5", "none", "none"},
+		{rid(6), "60", "none"},
+		{rid(7), "60", "1"},
 	} {
 		var r Run
 		for _, x := range list.Runs {

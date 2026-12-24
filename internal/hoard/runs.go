@@ -36,8 +36,9 @@ type Run struct {
 	// otherwise.
 	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
 	// PeakMemoryBytes is end.usage.memory_peak_bytes for an ended run whose
-	// ending has usage. Absent otherwise: a running or unknown run's memory
-	// so far is live.memory_bytes.
+	// ending has usage with a peak above 0. Absent otherwise: a peak of 0
+	// was not measured, and a running or unknown run's memory so far is
+	// live.memory_bytes.
 	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
 	// UsualSeconds is how long the same command usually takes: the median
 	// duration of its history (see history.fill). Absent when it has too
@@ -488,7 +489,8 @@ func fillFigures(r *Run, now time.Time) {
 		s := d.Seconds()
 		r.DurationSeconds = &s
 	}
-	if r.State == ledger.StateEnded && r.End != nil && r.End.Usage != nil {
+	// A job that ran cannot have held 0 bytes: a peak of 0 was not measured.
+	if r.State == ledger.StateEnded && r.End != nil && r.End.Usage != nil && r.End.Usage.MemoryPeakBytes > 0 {
 		m := r.End.Usage.MemoryPeakBytes
 		r.PeakMemoryBytes = &m
 	}

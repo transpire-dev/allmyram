@@ -395,6 +395,33 @@ func TestRunsRefusedSubmit(t *testing.T) {
 	}
 }
 
+// A run whose ending has usage with a peak of 0 measured nothing: its
+// MEMORY is -, never 0 B.
+func TestRunsShowsNoMemoryForARunThatMeasuredNone(t *testing.T) {
+	config := ledgerConfig(t)
+	end := endedLine(4*time.Minute, "run-mac", "Completed", 0)
+	end.End.Usage = &ledger.Usage{}
+	appendLines(t, config,
+		submitted(6*time.Minute, "k-mac", "macbook", "rk", "swift", "test"),
+		startedLine(5*time.Minute, "k-mac", "run-mac", "macbook"),
+		end,
+	)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	rows := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(rows) != 2 {
+		t.Fatalf("want a header and one row:\n%s", out)
+	}
+	f := strings.Fields(rows[1])
+	// WHEN is two fields; then RUNNER, STATE two, RUN, TIME, MEMORY,
+	// ARTIFACTS, REPO, COMMAND two.
+	if len(f) != 12 || f[7] != "-" {
+		t.Errorf("row %q; want MEMORY -", rows[1])
+	}
+}
+
 // REPO is the repo's name from its origin, else from its path, else -.
 func TestRunsRepoName(t *testing.T) {
 	for _, c := range []struct {
