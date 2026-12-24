@@ -26,6 +26,7 @@ import (
 
 	"allmyram.org/deploy"
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/hostmetrics"
 	"allmyram.org/internal/sink/sinktest"
 	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/telemetry"
@@ -125,7 +126,9 @@ func TestQueryRunners(t *testing.T) {
 	newer := time.Now().Add(-10 * time.Second)
 	d.heartbeat("alpha", hb(newer.Add(-time.Minute), 10<<30))
 	d.heartbeat("alpha", hb(newer, 40<<30))
-	d.heartbeat("bravo", hb(time.Now().Add(-5*time.Minute), 1<<30))
+	mac := hb(time.Now().Add(-5*time.Minute), 1<<30)
+	mac.PressureLevel = hostmetrics.PressureCritical
+	d.heartbeat("bravo", mac)
 
 	rows := query[sinkquery.Runner](t, d.querier(), sinkquery.Request{Name: sinkquery.Runners})
 	if len(rows) != 2 || rows[0].Runner != "alpha" || rows[1].Runner != "bravo" {
@@ -147,8 +150,16 @@ func TestQueryRunners(t *testing.T) {
 	if a.UptimeSeconds != 3600 {
 		t.Errorf("alpha uptime_seconds = %v, want 3600", a.UptimeSeconds)
 	}
-	if b := rows[1]; b.AgeSeconds <= 290 || b.AgeSeconds >= 400 {
+	if a.MemoryPressureSome == nil || a.MemoryPressureLevel != nil {
+		t.Errorf("alpha memory_pressure_some = %v, memory_pressure_level = %v; want a percentage and no level", a.MemoryPressureSome, a.MemoryPressureLevel)
+	}
+	b := rows[1]
+	if b.AgeSeconds <= 290 || b.AgeSeconds >= 400 {
 		t.Errorf("bravo age_seconds = %v, want between 290 and 400", b.AgeSeconds)
+	}
+	if b.MemoryPressureLevel == nil || *b.MemoryPressureLevel != "critical" || b.MemoryPressureSome != nil || b.CPUPressureSome != nil {
+		t.Errorf("bravo memory_pressure_level = %v, memory_pressure_some = %v, cpu_pressure_some = %v; want critical and no percentages",
+			b.MemoryPressureLevel, b.MemoryPressureSome, b.CPUPressureSome)
 	}
 }
 
@@ -172,8 +183,8 @@ func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 		if !r.LastHeartbeat.Equal(latest) {
 			t.Errorf("%v earlier: last_heartbeat = %v, want %v", earlier, r.LastHeartbeat, latest)
 		}
-		if r.HoardableBytes != nil || r.AvailableForJobsBytes != nil || r.IdleCores != nil || r.MemoryPressureSome != nil || r.CPUPressureSome != nil {
-			t.Errorf("%v earlier: readings = %v, %v, %v, %v, %v; want all null", earlier, r.HoardableBytes, r.AvailableForJobsBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome)
+		if r.HoardableBytes != nil || r.AvailableForJobsBytes != nil || r.IdleCores != nil || r.MemoryPressureSome != nil || r.CPUPressureSome != nil || r.MemoryPressureLevel != nil {
+			t.Errorf("%v earlier: readings = %v, %v, %v, %v, %v, %v; want all null", earlier, r.HoardableBytes, r.AvailableForJobsBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome, r.MemoryPressureLevel)
 		}
 		if r.UptimeSeconds != 3600 {
 			t.Errorf("%v earlier: uptime_seconds = %v, want 3600", earlier, r.UptimeSeconds)

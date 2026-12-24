@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/hostmetrics"
 	"allmyram.org/internal/sinkquery"
 	"allmyram.org/internal/telemetry"
 )
@@ -297,12 +298,60 @@ func TestHubHeartbeatWithoutHostHasNullHoardable(t *testing.T) {
 	w.heartbeat("alpha", telemetry.Heartbeat{At: hubStart, Uptime: time.Hour, NoHost: true})
 
 	got := f.heartbeat()
-	if got.HoardableBytes != nil || got.AvailableForJobsBytes != nil || got.IdleCores != nil || got.MemoryPressureSome != nil || got.CPUPressureSome != nil {
+	if got.HoardableBytes != nil || got.AvailableForJobsBytes != nil || got.IdleCores != nil || got.MemoryPressureSome != nil || got.CPUPressureSome != nil || got.MemoryPressureLevel != nil {
 		t.Errorf("heartbeat = %+v, want no host readings", got)
 	}
 	if got.ActiveRuns == nil || len(got.ActiveRuns) != 0 {
 		t.Errorf("active_runs = %#v, want []", got.ActiveRuns)
 	}
+}
+
+// A Mac's heartbeat gives its pressure level as a word and no stall
+// percentages; a level other than 1, 2 or 4 is no reading.
+func TestHubHeartbeatPressureLevel(t *testing.T) {
+	for _, c := range []struct {
+		level hostmetrics.PressureLevel
+		want  *string
+	}{
+		{hostmetrics.PressureNormal, ptr("normal")},
+		{hostmetrics.PressureWarn, ptr("warn")},
+		{hostmetrics.PressureCritical, ptr("critical")},
+		{3, nil},
+		{8, nil},
+	} {
+		w := newHubWorld(t, HubOptions{})
+		f := follow(t, w.hub)
+		f.snapshot()
+		h := hb(hubStart, 1<<30)
+		h.PressureLevel = c.level
+		w.heartbeat("alpha", h)
+
+		got := f.heartbeat()
+		if !reflect.DeepEqual(got.MemoryPressureLevel, c.want) {
+			t.Errorf("level %d: memory_pressure_level = %v, want %v", c.level, deref(got.MemoryPressureLevel), deref(c.want))
+		}
+		if got.MemoryPressureSome != nil || got.CPUPressureSome != nil {
+			t.Errorf("level %d: pressure some = %v, %v; want null", c.level, got.MemoryPressureSome, got.CPUPressureSome)
+		}
+	}
+
+	// Linux's heartbeat, with no level, gives the percentages and no level.
+	w := newHubWorld(t, HubOptions{})
+	f := follow(t, w.hub)
+	f.snapshot()
+	w.heartbeat("alpha", hb(hubStart, 1<<30))
+	if got := f.heartbeat(); got.MemoryPressureLevel != nil || got.MemoryPressureSome == nil {
+		t.Errorf("heartbeat = %+v, want memory_pressure_some and no memory_pressure_level", got)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
+func deref(s *string) string {
+	if s == nil {
+		return "<nil>"
+	}
+	return *s
 }
 
 // A heartbeat with no runs says so with an empty list, never null.
@@ -425,6 +474,9 @@ func TestHubMatchesTheQueries(t *testing.T) {
 	}
 	d.heartbeat("alpha", a)
 	d.heartbeat("bravo", telemetry.Heartbeat{At: latest.Add(-time.Second), Uptime: time.Minute, NoHost: true})
+	mac := hb(latest.Add(-2*time.Second), 6<<30)
+	mac.PressureLevel = hostmetrics.PressureWarn
+	d.heartbeat("charlie", mac)
 	two := runEnd(2, latest.Add(time.Second))
 	two.Discarded = &telemetry.DiscardedPeaks{Tmp: 1, Overlay: 2}
 	d.runEnd("alpha", two)
@@ -433,7 +485,7 @@ func TestHubMatchesTheQueries(t *testing.T) {
 	d.runEnd("alpha", three)
 
 	var ends []sinkquery.RunEnd
-	for range 5 {
+	for range 6 { // four heartbeats and two run ends
 		if l := f.next(); l.Type == sinkquery.FollowRunEnd {
 			ends = append(ends, *l.RunEnd)
 		}
@@ -451,6 +503,7 @@ func TestHubMatchesTheQueries(t *testing.T) {
 			Runner: hb.Runner, LastHeartbeat: hb.Time, AgeSeconds: r.AgeSeconds, UptimeSeconds: hb.UptimeSeconds,
 			HoardableBytes: hb.HoardableBytes, AvailableForJobsBytes: hb.AvailableForJobsBytes, IdleCores: hb.IdleCores,
 			MemoryPressureSome: hb.MemoryPressureSome, CPUPressureSome: hb.CPUPressureSome,
+			MemoryPressureLevel: hb.MemoryPressureLevel,
 		}
 		if !reflect.DeepEqual(got, r) {
 			t.Errorf("hub's %s = %+v\nquery's    %+v", hb.Runner, got, r)

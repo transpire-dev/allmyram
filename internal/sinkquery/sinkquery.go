@@ -332,10 +332,14 @@ type Runner struct {
 	// left of it for new jobs. Each is null, as are the rest of the host's
 	// readings, when the latest heartbeat did not read the host;
 	// AvailableForJobsBytes is also null from a runner older than it.
+	// MemoryPressureSome and CPUPressureSome are Linux's stall percentages;
+	// MemoryPressureLevel is a Mac's level, "normal", "warn" or
+	// "critical". A heartbeat carries one or the other, never both.
 	HoardableBytes        *int64   `json:"hoardable_bytes"`
 	AvailableForJobsBytes *int64   `json:"available_for_jobs_bytes"`
 	IdleCores             *float64 `json:"idle_cores"`
 	MemoryPressureSome    *float64 `json:"memory_pressure_some"`
+	MemoryPressureLevel   *string  `json:"memory_pressure_level"`
 	CPUPressureSome       *float64 `json:"cpu_pressure_some"`
 }
 

@@ -31,10 +31,28 @@ func alphaHeartbeat() Heartbeat {
 	}
 }
 
-const heartbeatJSON = `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}`
+const heartbeatJSON = `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"idle_cores":2.5,"memory_pressure_some":0.1,"memory_pressure_level":null,"cpu_pressure_some":0,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}]}`
+
+// macHeartbeat is the heartbeat of the literal macHeartbeatJSON: a Mac's,
+// with a pressure level and no stall percentages.
+func macHeartbeat() Heartbeat {
+	return Heartbeat{
+		Runner:                "macbook",
+		Time:                  at(1765807620250000000),
+		Received:              at(1765807620400000000),
+		UptimeSeconds:         60,
+		HoardableBytes:        ptr(int64(4294967296)),
+		AvailableForJobsBytes: ptr(int64(4294967296)),
+		MemoryPressureLevel:   ptr("warn"),
+		ActiveRuns:            []HeartbeatRun{},
+	}
+}
+
+const macHeartbeatJSON = `{"runner":"macbook","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":60,"hoardable_bytes":4294967296,"available_for_jobs_bytes":4294967296,"idle_cores":null,"memory_pressure_some":null,"memory_pressure_level":"warn","cpu_pressure_some":null,"active_runs":[]}`
 
 func TestFollowLinesMarshalAsWritten(t *testing.T) {
 	hb := alphaHeartbeat()
+	mac := macHeartbeat()
 	for _, c := range []struct {
 		line FollowLine
 		want string
@@ -51,6 +69,10 @@ func TestFollowLinesMarshalAsWritten(t *testing.T) {
 		{
 			FollowLine{Type: FollowHeartbeat, Heartbeat: &hb},
 			`{"type":"heartbeat","heartbeat":` + heartbeatJSON + `}`,
+		},
+		{
+			FollowLine{Type: FollowHeartbeat, Heartbeat: &mac},
+			`{"type":"heartbeat","heartbeat":` + macHeartbeatJSON + `}`,
 		},
 		{
 			FollowLine{Type: FollowRunEnd, RunEnd: &RunEnd{
@@ -119,7 +141,7 @@ func TestHeartbeatWithNoRunsSaysEmptyList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":null,"available_for_jobs_bytes":null,"idle_cores":2.5,"memory_pressure_some":0.1,"cpu_pressure_some":0,"active_runs":[]}`
+	want := `{"runner":"alpha","time":1765807620250000000,"received":1765807620400000000,"uptime_seconds":3600,"hoardable_bytes":null,"available_for_jobs_bytes":null,"idle_cores":2.5,"memory_pressure_some":0.1,"memory_pressure_level":null,"cpu_pressure_some":0,"active_runs":[]}`
 	if string(b) != want {
 		t.Errorf("marshalled\n got %s\nwant %s", b, want)
 	}

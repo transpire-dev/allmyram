@@ -40,8 +40,10 @@ func monotonicNow() time.Duration { return time.Since(processStart) }
 
 // Next reads the host and returns the heartbeat for now. The hoardable
 // GiB-minutes integrate the previous sample's hoardable memory over the time
-// since it, and the idle core-minutes the average idle cores over that time;
-// the first heartbeat has neither, nor an IdleCores reading. Elapsed time is
+// since it, and the idle core-minutes the average idle cores over that time.
+// The first heartbeat has neither, nor an idle-cores reading, and nor has one
+// whose CPU ticks did not advance since the previous sample: hostmetrics.IdleCores
+// would find no idle time in them and read every core as busy. Elapsed time is
 // read from the monotonic clock, never from now, so a wall clock step doesn't
 // count, and on Linux neither does time spent suspended. A failed read
 // returns its error and leaves the previous sample in place.
@@ -66,14 +68,18 @@ func (h *HeartbeatSource) Next(now time.Time) (Heartbeat, error) {
 		MemPressureSome:  s.MemPressure.SomeAvg10,
 		MemPressureFull:  s.MemPressure.FullAvg10,
 		CPUPressureSome:  s.CPUPressure.SomeAvg10,
+		PressureLevel:    s.PressureLevel,
 		Hoardable:        hostmetrics.Hoardable(s, h.Reserve, h.ARCShare),
 		AvailableForJobs: hostmetrics.AvailableForJobs(s, h.Reserve, h.ARCShare, reserved),
 		RunnerMemory:     s.SelfRSS,
 		WardenMemory:     s.WardenMemory,
+		NoIdleCores:      h.prevAt.IsZero() || s.CPUTotal <= h.prev.CPUTotal,
 	}
 	if !h.prevAt.IsZero() {
 		elapsed := mono - h.prevMono
-		hb.IdleCores = hostmetrics.IdleCores(h.prev, s, elapsed)
+		if !hb.NoIdleCores {
+			hb.IdleCores = hostmetrics.IdleCores(h.prev, s, elapsed)
+		}
 		if elapsed > 0 {
 			prevHoardable := hostmetrics.Hoardable(h.prev, h.Reserve, h.ARCShare)
 			hb.HoardableGiBMinutes = float64(prevHoardable) / gibibyte * elapsed.Minutes()
