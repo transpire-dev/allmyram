@@ -61,8 +61,8 @@ runs.
   egress self-check, which it then runs again.
 - **Size.** `vm_cpus` (default 4) and `vm_memory` (default `8GiB`) in
   `runner.json`. A job cannot have more memory than the VM has, whatever
-  `HOARDABLE` says: the runner accepts a `--memory` above `vm_memory`
-  without a word, and the VM's memory, less what the VM's own system
+  `HOARDABLE` says: for a Linux job the runner accepts a `--memory` above
+  `vm_memory` without a word, and the VM's memory, less what the VM's own system
   uses, is then the most the job can have.
 - **Job data disk.** A 100 GiB sparse Lima disk, `allmyram-data`, formatted
   XFS in the VM and mounted at `/var/lib/allmyram/warden`. Lima keeps it
@@ -281,8 +281,9 @@ allmyram run --runner macbook --target macos -- /usr/bin/xcodebuild -version
 
 A native job runs its argument vector at the root of the submitted snapshot
 in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM,
-which is all the memory a native job can have, whatever `--memory` or
-`HOARDABLE` says.
+which is all the memory a native job can have, whatever `HOARDABLE` says.
+A native job takes no memory limit: `run` refuses `--memory` with
+`--target macos`.
 The runner stops idle Lima first. Active Linux jobs prevent a native start.
 While the native VM is reserved, the runner refuses other starts. After
 teardown, the next Linux job can start Lima again. There is no wait queue.
