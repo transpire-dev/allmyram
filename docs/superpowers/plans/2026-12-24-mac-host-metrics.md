@@ -19,6 +19,10 @@
 - A failed sysctl or Mach call makes `Read` return the error; the runner then sends a `NoHost` heartbeat as it does today. No reading is sent as zero in place of a failure.
 - Linux behaviour does not change: its heartbeat sends the same metrics as before and never sends the level.
 - A Mac heartbeat does not send `allmyram.host.memory.pressure` or `allmyram.host.cpu.pressure`: it has no stall percentages, and a zero would be a wrong answer.
+- A Mac heartbeat does not send `allmyram.warden.memory` either: the warden runs inside the VM, so the host has no reading of it. Linux sends it as before.
+- Where the design and the code differ, the code's existing meaning stands:
+  - The design's "total memory" is `Sample.MemTotal`, which caps `Hoardable`. No heartbeat metric carries physical memory on Linux, and none is added for a Mac. The TOTAL column stays what the runner lends to jobs.
+  - The design says `allmyram hoard` shows the level "in the place it shows a Linux runner's memory pressure". That place is the sink's rows (`memory_pressure_some` in the `runners` query and the follow stream); `hoard.RunnerHealth` and the hoard table carry no pressure for Linux, and gain none here.
 - New metric: `allmyram.host.memory.pressure_level`, a gauge with unit `{level}` and integer value 1, 2 or 4, sent only when the host reports a level.
 - New JSON field beside every `memory_pressure_some`: `memory_pressure_level`, a string `normal`, `warn` or `critical`, null when the heartbeat had none.
 - The new metric is additive, so an older sink ignores it. Say so in the changelog entry under `## Unreleased`.
@@ -152,6 +156,7 @@ Expected: PASS, and both builds clean.
 - [ ] **Step 1: Write the failing tests.** In `internal/telemetry`:
   - a heartbeat with `PressureLevel: hostmetrics.PressureWarn` yields a metric named `allmyram.host.memory.pressure_level` with unit `{level}` and int value 2, and no metric named `allmyram.host.memory.pressure` or `allmyram.host.cpu.pressure`;
   - a heartbeat with `PressureLevel` zero yields both percentage metrics and no `pressure_level` metric (today's Linux list, unchanged);
+  - the same two heartbeats: the Mac one has no `allmyram.warden.memory` metric, the Linux one has it;
   - `HeartbeatSource.Next` copies `Sample.PressureLevel` into the heartbeat.
 
   In `internal/sink`: `readHeartbeat` of a batch holding `pressure_level` 2 gives `MemoryPressureLevel` pointing at `"warn"` and `MemoryPressureSome` nil; a value other than 1, 2, 4 leaves it nil. The `runners` query in `sink.sql` returns `memory_pressure_level` (extend the existing query test's fixture and expectation). In `internal/hoard`: the picture's runner row carries the level through.
@@ -161,9 +166,9 @@ Expected: PASS, and both builds clean.
 Run: `go test ./internal/telemetry/ ./internal/sink/ ./internal/hoard/`
 Expected: FAIL, unknown field `PressureLevel` / `MemoryPressureLevel`.
 
-- [ ] **Step 3: Implement.** In `HeartbeatMetrics`, inside the `!h.NoHost` branch, send the two percentage gauges only when `h.PressureLevel == hostmetrics.PressureUnknown`, and the level gauge otherwise. Thread the level through every place `memory_pressure_some` goes: grep for `MemoryPressureSome` and `memory_pressure_some` and give each a sibling. In `sink.sql`, follow how the query reads `allmyram.host.memory.pressure` and map 1, 2, 4 to the three words there.
+- [ ] **Step 3: Implement.** In `HeartbeatMetrics`, inside the `!h.NoHost` branch, send the two percentage gauges and the warden memory gauge only when `h.PressureLevel == hostmetrics.PressureUnknown`, and the level gauge otherwise. Thread the level through every place `memory_pressure_some` goes: grep for `MemoryPressureSome` and `memory_pressure_some` and give each a sibling. In `sink.sql`, follow how the query reads `allmyram.host.memory.pressure` and map 1, 2, 4 to the three words there.
 
-- [ ] **Step 4: Update the docs** named above: the metric in the heartbeat table with which platform sends it, the `memory_pressure_level` field wherever `memory_pressure_some` is documented, the Mac runner's note changed to say what a Mac now sends and what it still does not (the VM's footprint, warden memory, stall percentages), and one changelog line under `## Unreleased`.
+- [ ] **Step 4: Update the docs** named above: the metric in the heartbeat table with which platform sends it, the `memory_pressure_level` field wherever `memory_pressure_some` is documented, the Mac runner's note changed to say what a Mac now sends and what it still does not (the VM's footprint, warden memory, stall percentages), a sentence there saying that on a Mac hoardable memory (TOTAL) does not add back what running jobs hold, since the host cannot yet measure the VM, so it falls while a job runs, and one changelog line under `## Unreleased`.
 
 - [ ] **Step 5: Run everything**
 
