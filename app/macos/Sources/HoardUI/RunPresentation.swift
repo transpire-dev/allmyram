@@ -159,10 +159,11 @@ public enum RunPresentation {
     }
 
     /// The memory column: an ended run's peak; a running or unknown run's
-    /// memory at its last reading, marked "now" or "last".
+    /// memory at its last reading, marked "now" or "last". A memory of 0
+    /// was not measured, as a native macOS run's before its first sample.
     public static func memoryTitle(_ run: Run) -> String {
-        if let peak = run.peakMemoryBytes { return Format.bytes(peak) }
-        if let live = run.live {
+        if let peak = run.peakMemoryBytes, peak > 0 { return Format.bytes(peak) }
+        if let live = run.live, live.memoryBytes > 0 {
             return Format.bytes(live.memoryBytes) + (run.state == .running ? " now" : " last")
         }
         return "–"

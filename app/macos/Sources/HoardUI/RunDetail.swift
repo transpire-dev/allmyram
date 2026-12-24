@@ -102,10 +102,12 @@ public struct RunDetail: Sendable, Hashable {
             }
         }
 
-        // A CPU figure, peak or used GiB·min of 0 was not measured (a native macOS run
-        // measures no CPU), so it is left out rather than shown as 0.
+        // A memory, CPU figure, peak or used GiB·min of 0 was not measured
+        // (a native macOS run measures no CPU, and no memory before its
+        // first sample), so it is left out rather than shown as 0.
         if let live = run.live {
-            var f = [Field("Memory", Format.bytes(live.memoryBytes))]
+            var f: [Field] = []
+            if live.memoryBytes > 0 { f.append(Field("Memory", Format.bytes(live.memoryBytes))) }
             if live.cpuSeconds > 0 { f.append(Field("CPU time", Format.duration(live.cpuSeconds))) }
             f.append(Field("Reading", time(live.seen) ?? "–"))
             groups.append(FieldGroup(title: run.state == .running ? "Now" : "When last seen", fields: f))

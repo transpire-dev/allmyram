@@ -59,6 +59,19 @@ import Testing
         #expect(elsewhere?.memory == "2 GiB now")
     }
 
+    /// A memory of 0, live or peak, was not measured: a native macOS run
+    /// before its first sample, or a peak of 0 from an older serve.
+    @Test func aMemoryOfZeroIsNoFigure() {
+        var running = run(Fixtures.runRunningCheck)
+        running.live?.memoryBytes = 0
+        #expect(RunPresentation.memoryTitle(running) == "–")
+        var ended = run(Fixtures.runFailed)
+        ended.peakMemoryBytes = 0
+        #expect(RunPresentation.memoryTitle(ended) == "–")
+        let fields = RunDetail(running, clock).groups.first { $0.title == "Now" }?.fields.map(\.label)
+        #expect(fields == ["CPU time", "Reading"])
+    }
+
     @Test func everyEndingHasWords() {
         func words(_ reason: String, _ code: Int) -> String {
             var r = run(Fixtures.runFailed)
