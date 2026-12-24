@@ -328,7 +328,8 @@ type Runner struct {
 	AgeSeconds    float64 `json:"age_seconds"` // by the sink's clock when it answered
 	UptimeSeconds float64 `json:"uptime_seconds"`
 	// HoardableBytes is the memory the runner lends to jobs in all,
-	// counting what running jobs hold; AvailableForJobsBytes is what is
+	// counting what running jobs hold, except on a Mac, which adds nothing
+	// back for them; AvailableForJobsBytes is what is
 	// left of it for new jobs. Each is null, as are the rest of the host's
 	// readings, when the latest heartbeat did not read the host;
 	// AvailableForJobsBytes is also null from a runner older than it.
