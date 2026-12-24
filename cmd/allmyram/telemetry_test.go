@@ -398,9 +398,22 @@ func TestHeartbeatReachesSink(t *testing.T) {
 	if host {
 		parts = append(parts, `"allmyram.host.memory.hoardable"`, `"allmyram.host.memory.available_for_jobs"`)
 	}
+	mac := runtime.GOOS == "darwin"
+	if mac {
+		parts = append(parts, `"allmyram.host.memory.pressure_level"`)
+	}
 	line := s.waitForLine(t, parts...)
 	if !host && strings.Contains(line, "allmyram.host.") {
 		t.Errorf("heartbeat without a host reading carries host metrics: %s", line)
+	}
+	// A Mac has a pressure level in place of stall percentages, and its
+	// warden runs inside the VM.
+	if mac {
+		for _, name := range []string{`"allmyram.host.memory.pressure"`, `"allmyram.host.cpu.pressure"`, `"allmyram.warden.memory"`} {
+			if strings.Contains(line, name) {
+				t.Errorf("a Mac's heartbeat carries %s: %s", name, line)
+			}
+		}
 	}
 }
 

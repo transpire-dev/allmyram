@@ -141,11 +141,12 @@ func HeartbeatMetrics(r Resource, h Heartbeat) []byte {
 
 	metrics := []*metricspb.Metric{gauge("allmyram.runner.uptime", "s", d(h.Uptime.Seconds()))}
 	if !h.NoHost {
-		// A Mac gives a pressure level and no stall percentages, and its
-		// warden runs inside the VM, out of the host's reading: each is
-		// left out rather than sent as 0.
-		linux := h.PressureLevel == hostmetrics.PressureUnknown
-		if linux {
+		// A host that gives a pressure level (a Mac) has no stall
+		// percentages, and its warden runs inside the VM, out of the
+		// host's reading: each is left out rather than sent as 0. A host
+		// without a level has both.
+		stallsAndWarden := h.PressureLevel == hostmetrics.PressureUnknown
+		if stallsAndWarden {
 			metrics = append(metrics,
 				gauge("allmyram.host.memory.pressure", "%", d(h.MemPressureSome, window("some")), d(h.MemPressureFull, window("full"))),
 				gauge("allmyram.host.cpu.pressure", "%", d(h.CPUPressureSome, window("some"))))
@@ -162,7 +163,7 @@ func HeartbeatMetrics(r Resource, h Heartbeat) []byte {
 			sum("allmyram.host.memory.hoardable_gib_minutes", "GiBy.min", d(h.HoardableGiBMinutes)),
 			sum("allmyram.host.cpu.idle_core_minutes", "{core}.min", d(h.IdleCoreMinutes)),
 			gauge("allmyram.runner.memory", "By", i(h.RunnerMemory)))
-		if linux {
+		if stallsAndWarden {
 			metrics = append(metrics, gauge("allmyram.warden.memory", "By", i(h.WardenMemory)))
 		}
 	}

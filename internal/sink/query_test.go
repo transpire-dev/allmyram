@@ -166,12 +166,22 @@ func TestQueryRunners(t *testing.T) {
 func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 	// An earlier heartbeat's readings are not the latest's: the latest had
 	// none, as the hub gives it. The earlier may be only nanoseconds
-	// before, within one microsecond.
+	// before, within one microsecond, and a Linux runner's or a Mac's.
 	latest := time.Now().UTC().Truncate(time.Microsecond).Add(600 * time.Nanosecond)
-	for _, earlier := range []time.Duration{30 * time.Second, 400 * time.Nanosecond} {
+	for _, c := range []struct {
+		earlier time.Duration
+		level   hostmetrics.PressureLevel
+	}{
+		{30 * time.Second, hostmetrics.PressureUnknown},
+		{400 * time.Nanosecond, hostmetrics.PressureUnknown},
+		{30 * time.Second, hostmetrics.PressureWarn},
+		{400 * time.Nanosecond, hostmetrics.PressureWarn},
+	} {
+		earlier := c.earlier
 		d := newTelemetryDir(t)
 		older := hb(latest.Add(-earlier), 8<<30)
 		older.Uptime = time.Hour - time.Second
+		older.PressureLevel = c.level
 		d.heartbeat("alpha", older)
 		d.heartbeat("alpha", telemetry.Heartbeat{At: latest, Uptime: time.Hour, NoHost: true})
 
@@ -184,11 +194,46 @@ func TestQueryRunnersWithoutAHostReading(t *testing.T) {
 			t.Errorf("%v earlier: last_heartbeat = %v, want %v", earlier, r.LastHeartbeat, latest)
 		}
 		if r.HoardableBytes != nil || r.AvailableForJobsBytes != nil || r.IdleCores != nil || r.MemoryPressureSome != nil || r.CPUPressureSome != nil || r.MemoryPressureLevel != nil {
-			t.Errorf("%v earlier: readings = %v, %v, %v, %v, %v, %v; want all null", earlier, r.HoardableBytes, r.AvailableForJobsBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome, r.MemoryPressureLevel)
+			t.Errorf("%v earlier, level %d: readings = %v, %v, %v, %v, %v, %v; want all null", earlier, c.level, r.HoardableBytes, r.AvailableForJobsBytes, r.IdleCores, r.MemoryPressureSome, r.CPUPressureSome, r.MemoryPressureLevel)
 		}
 		if r.UptimeSeconds != 3600 {
 			t.Errorf("%v earlier: uptime_seconds = %v, want 3600", earlier, r.UptimeSeconds)
 		}
+	}
+}
+
+// A level other than 1, 2 or 4 is no level.
+func TestQueryRunnersPressureLevelThatIsNoLevel(t *testing.T) {
+	d := newTelemetryDir(t)
+	h := hb(time.Now(), 1<<30)
+	h.PressureLevel = 3
+	d.heartbeat("alpha", h)
+
+	rows := query[sinkquery.Runner](t, d.querier(), sinkquery.Request{Name: sinkquery.Runners})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want one", rows)
+	}
+	if r := rows[0]; r.MemoryPressureLevel != nil || r.HoardableBytes == nil {
+		t.Errorf("memory_pressure_level = %v, hoardable_bytes = %v; want null and the reading", r.MemoryPressureLevel, r.HoardableBytes)
+	}
+}
+
+// A latest heartbeat with no idle-cores reading gives null idle_cores,
+// never the reading of an earlier heartbeat.
+func TestQueryRunnersWithoutIdleCores(t *testing.T) {
+	d := newTelemetryDir(t)
+	latest := time.Now().UTC()
+	d.heartbeat("alpha", hb(latest.Add(-30*time.Second), 8<<30))
+	h := hb(latest, 8<<30)
+	h.IdleCores, h.NoIdleCores = 0, true
+	d.heartbeat("alpha", h)
+
+	rows := query[sinkquery.Runner](t, d.querier(), sinkquery.Request{Name: sinkquery.Runners})
+	if len(rows) != 1 {
+		t.Fatalf("rows = %+v, want one", rows)
+	}
+	if r := rows[0]; r.IdleCores != nil || r.HoardableBytes == nil {
+		t.Errorf("idle_cores = %v, hoardable_bytes = %v; want null and the reading", r.IdleCores, r.HoardableBytes)
 	}
 }
 

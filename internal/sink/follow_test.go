@@ -477,6 +477,11 @@ func TestHubMatchesTheQueries(t *testing.T) {
 	mac := hb(latest.Add(-2*time.Second), 6<<30)
 	mac.PressureLevel = hostmetrics.PressureWarn
 	d.heartbeat("charlie", mac)
+	// A latest heartbeat with no idle-cores reading after one with it.
+	d.heartbeat("delta", hb(latest.Add(-time.Minute), 4<<30))
+	noIdle := hb(latest.Add(-3*time.Second), 4<<30)
+	noIdle.IdleCores, noIdle.NoIdleCores = 0, true
+	d.heartbeat("delta", noIdle)
 	two := runEnd(2, latest.Add(time.Second))
 	two.Discarded = &telemetry.DiscardedPeaks{Tmp: 1, Overlay: 2}
 	d.runEnd("alpha", two)
@@ -485,7 +490,7 @@ func TestHubMatchesTheQueries(t *testing.T) {
 	d.runEnd("alpha", three)
 
 	var ends []sinkquery.RunEnd
-	for range 6 { // four heartbeats and two run ends
+	for range 8 { // six heartbeats and two run ends
 		if l := f.next(); l.Type == sinkquery.FollowRunEnd {
 			ends = append(ends, *l.RunEnd)
 		}
@@ -507,6 +512,9 @@ func TestHubMatchesTheQueries(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, r) {
 			t.Errorf("hub's %s = %+v\nquery's    %+v", hb.Runner, got, r)
+		}
+		if hb.Runner == "delta" && r.IdleCores != nil {
+			t.Errorf("delta's idle_cores = %v, want null", *r.IdleCores)
 		}
 		for _, run := range hb.ActiveRuns {
 			wantActive = append(wantActive, sinkquery.ActiveRun{
