@@ -28,10 +28,11 @@ import (
 type Backend struct {
 	tart, root string
 	// sampleEvery is how often a running job's memory is sampled; zero is
-	// once a second, the runner's status poll interval.
-	sampleEvery time.Duration
-	mu          sync.Mutex
-	current     *run
+	// once a second, the runner's status poll interval. sampleLimit bounds
+	// one sample; zero is memoryCallLimit.
+	sampleEvery, sampleLimit time.Duration
+	mu                       sync.Mutex
+	current                  *run
 	// currentID is current's run ID, "" with none, readable without mu,
 	// which Create holds while a guest boots.
 	currentID atomic.Pointer[string]
@@ -254,7 +255,7 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 // sampleEvery, until the job finishes, live ends or endSampling is called;
 // Stop ends live and with it a call in flight. The figures are kept for Status and Stop to
 // answer from, so neither waits on the guest. A sample that fails or
-// outlasts memoryCallLimit is a missing one. r stays the current run until
+// outlasts sampleLimit is a missing one. r stays the current run until
 // Stop has waited for the sampling to end, so every sample is r's own.
 func (b *Backend) startSampling(live context.Context, r *run) {
 	every := b.sampleEvery

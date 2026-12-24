@@ -802,7 +802,8 @@ func TestGuestStopJobWithNoGroup(t *testing.T) {
 
 // fakeTart stands in for tart: it lists no guests, records each guest
 // command's name and runs it on this host, failing the one named in
-// FAKE_TART_FAIL, hanging in the one in FAKE_TART_HANG, and answering the
+// FAKE_TART_FAIL, hanging in the one in FAKE_TART_HANG (noted in the log
+// file's name with .hung added), and answering the
 // one in FAKE_TART_STUB with the contents of the file FAKE_TART_STUB_OUT.
 // The one in FAKE_TART_HANG_HELD hangs too, with a child of its own that
 // keeps its stdout open after it is killed, as a child of tart's could.
@@ -815,7 +816,7 @@ func fakeTart(t *testing.T, fail string) (tart, log string) {
 [ "$1" = exec ] || exit 64
 echo "$6" >> "$FAKE_TART_LOG"
 [ "$6" = "$FAKE_TART_FAIL" ] && exit 1
-[ "$6" = "$FAKE_TART_HANG" ] && exec /bin/sleep 30
+[ "$6" = "$FAKE_TART_HANG" ] && { echo "$6" >> "$FAKE_TART_LOG.hung"; exec /bin/sleep 30; }
 [ "$6" = "$FAKE_TART_HANG_HELD" ] && { /bin/sleep 5 & wait; exit 1; }
 [ "$6" = "$FAKE_TART_STUB" ] && exec /bin/cat "$FAKE_TART_STUB_OUT"
 shift 2

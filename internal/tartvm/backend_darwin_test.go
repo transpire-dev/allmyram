@@ -155,7 +155,8 @@ func TestRemoveLogs(t *testing.T) {
 // its memory sampled every 10 ms through the fake tart, which answers each
 // sample with what the file answer holds. end finishes the job with final;
 // Stop ends it as cancelled, as the job's goroutine in Create would.
-func samplingBackend(t *testing.T) (b *Backend, answer, calls string, end func(final warden.StatusResponse)) {
+// configure, if given, sets up the Backend before the sampling starts.
+func samplingBackend(t *testing.T, configure ...func(*Backend)) (b *Backend, answer, calls string, end func(final warden.StatusResponse)) {
 	t.Helper()
 	tart, calls := fakeTart(t, "")
 	answer = filepath.Join(t.TempDir(), "memory")
@@ -163,6 +164,9 @@ func samplingBackend(t *testing.T) (b *Backend, answer, calls string, end func(f
 	t.Setenv("FAKE_TART_STUB_OUT", answer)
 	b = nativeBackend(t, tart, t.TempDir())
 	b.sampleEvery = 10 * time.Millisecond
+	for _, c := range configure {
+		c(b)
+	}
 	r := b.current
 	r.status = warden.StatusResponse{State: warden.StateRunning, LogPath: "run.log"}
 	r.finished = make(chan struct{})
@@ -317,8 +321,7 @@ func TestSamplingKeepsFiguresWhenTheGuestCallFails(t *testing.T) {
 	}
 }
 
-// TestStopEndsAHangingSample: while a sample hangs, Status answers at once
-// with the last figures; Stop ends the sample in flight, well inside
+// TestStopEndsAHangingSample: Stop ends a sample in flight, well inside
 // memoryCallLimit, reports the peak, and no sample is taken after it. The
 // hanging call leaves a child holding its stdout, so the sample ends only
 // memoryWaitDelay after it is killed, after Stop's own guest calls: a Stop
@@ -331,16 +334,8 @@ func TestStopEndsAHangingSample(t *testing.T) {
 
 	t.Setenv("FAKE_TART_HANG_HELD", "memory")
 	awaitHangingCall(t, calls)
-	start := time.Now()
-	st := status(t, b)
-	if d := time.Since(start); d > 50*time.Millisecond {
-		t.Errorf("Status took %v while a sample hung", d)
-	}
-	if st.Usage != want {
-		t.Errorf("Status while a sample hung: %+v, want %+v", st.Usage, want)
-	}
 	r := b.current
-	start = time.Now()
+	start := time.Now()
 	resp, err := b.Stop(t.Context(), "r-0123456789abcdef")
 	if d := time.Since(start); d > memoryCallLimit/2 {
 		t.Errorf("Stop took %v with a sample hanging, want it ended well inside %v", d, memoryCallLimit)
@@ -462,4 +457,64 @@ func TestArtifactsEndsTheSampling(t *testing.T) {
 	if err != nil || resp.MemoryPeak != 300 {
 		t.Errorf("Stop = %+v, %v; want peak 300", resp, err)
 	}
+}
+
+// TestStatusDoesNotWaitOnTheGuest: Status answers with the kept figures
+// while a sample hangs in the guest. With a limit of a minute the hanging
+// call ends only when the run is stopped, so a Status that returns while
+// no later call has started returned while it was blocked.
+func TestStatusDoesNotWaitOnTheGuest(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t, func(b *Backend) { b.sampleLimit = time.Minute })
+	guestAnswers(t, answer, "300\n")
+	want := warden.Usage{MemoryCurrent: 300, MemoryPeak: 300}
+	awaitUsage(t, b, want)
+
+	t.Setenv("FAKE_TART_HANG", "memory")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, err := os.Stat(calls + ".hung"); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no guest call hung")
+		}
+	}
+	hanging := guestCalls(t, calls)
+	polled := make(chan warden.StatusResponse, 1)
+	go func() {
+		st, _ := b.Status(t.Context(), "r-0123456789abcdef")
+		polled <- st
+	}()
+	select {
+	case st := <-polled:
+		if st.State != warden.StateRunning || st.Usage != want {
+			t.Errorf("Status = %+v, want the running job with %+v", st, want)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Status waited on the hanging guest call")
+	}
+	if got := guestCalls(t, calls); got != hanging {
+		t.Errorf("%d guest calls, want %d: the hanging call ended before Status was checked", got, hanging)
+	}
+}
+
+// TestSampleLimitOnALiveJob: a sample that hangs while the job runs on is
+// ended by its limit, the kept figures stand, and the samples after it
+// still land.
+func TestSampleLimitOnALiveJob(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t, func(b *Backend) { b.sampleLimit = 100 * time.Millisecond })
+	guestAnswers(t, answer, "300\n")
+	want := warden.Usage{MemoryCurrent: 300, MemoryPeak: 300}
+	awaitUsage(t, b, want)
+
+	t.Setenv("FAKE_TART_HANG", "memory")
+	n := guestCalls(t, calls)
+	// Two calls more than when the hang was set: at least one that hung
+	// was ended, by its limit alone, for the next to start.
+	awaitGuestCalls(t, calls, n+1)
+	if st := status(t, b); st.Usage != want {
+		t.Errorf("after hung samples: %+v, want %+v", st.Usage, want)
+	}
+	t.Setenv("FAKE_TART_HANG", "")
+	guestAnswers(t, answer, "100\n")
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 100, MemoryPeak: 300})
 }

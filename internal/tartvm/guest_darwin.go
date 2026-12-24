@@ -200,10 +200,14 @@ const memoryWaitDelay = 100 * time.Millisecond
 
 // guestMemory asks the guest for memoryScript's sum for the run whose
 // directory is dir. Any failure, including ctx ending or the call
-// outlasting memoryCallLimit, and any answer that is not a size, is a
+// outlasting b.sampleLimit, and any answer that is not a size, is a
 // missing sample (ok false).
 func (b *Backend) guestMemory(ctx context.Context, vm, dir string) (bytes int64, ok bool) {
-	ctx, cancel := context.WithTimeout(ctx, memoryCallLimit)
+	limit := b.sampleLimit
+	if limit == 0 {
+		limit = memoryCallLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := b.command(ctx, "exec", vm, "/bin/bash", "-ec", memoryScript, "memory", dir)
 	cmd.WaitDelay = memoryWaitDelay
