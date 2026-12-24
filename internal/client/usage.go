@@ -14,8 +14,9 @@ import (
 // reportUsage prints what the run used, and, when the job held or wrote a
 // lot that was lost when it ended, a line saying where and what to do. A
 // run with no figures (an older runner, or a run nothing was measured for)
-// prints nothing. A figure of 0 was not measured, as a native macOS run's
-// CPU is not, and is left out.
+// prints nothing. A memory peak or CPU time of 0 was not measured, as a
+// native macOS run's CPU is not, and is left out; the discarded peaks print
+// even when 0.
 func (f *follower) reportUsage(u *runner.RunUsage) {
 	if u == nil {
 		return
