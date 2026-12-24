@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -431,5 +432,34 @@ func answerFIFO(t *testing.T, path, text string) {
 		if time.Now().After(deadline) {
 			t.Fatal("no guest call read its answer")
 		}
+	}
+}
+
+// TestArtifactsEndsTheSampling: the sampling ends before Artifacts makes
+// its first guest call, so the job stop's own processes are never counted
+// and no sample overlaps it; the peak seen before is still reported.
+func TestArtifactsEndsTheSampling(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t)
+	guestAnswers(t, answer, "300\n")
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 300, MemoryPeak: 300})
+	id := "r-0123456789abcdef"
+	if _, err := b.Artifacts(t.Context(), warden.ArtifactsRequest{RunID: id, Recipient: newLaptopKey(t).recipient}); err != nil {
+		t.Fatalf("Artifacts: %v", err)
+	}
+	assertNoMoreGuestCalls(t, calls, "Artifacts")
+	got, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, found := strings.Cut(string(got), "stopjob\n")
+	if !found || after != "archive\n" {
+		t.Errorf("guest commands from the job stop on: %q (stopjob found: %v), want only the archive", after, found)
+	}
+	if st := status(t, b); st.MemoryPeak != 300 {
+		t.Errorf("Status after Artifacts = %+v, want peak 300", st)
+	}
+	resp, err := b.Stop(t.Context(), id)
+	if err != nil || resp.MemoryPeak != 300 {
+		t.Errorf("Stop = %+v, %v; want peak 300", resp, err)
 	}
 }

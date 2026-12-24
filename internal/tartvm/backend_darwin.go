@@ -55,8 +55,10 @@ type run struct {
 	finished chan struct{}
 	final    warden.StatusResponse
 	status   warden.StatusResponse
-	// sampled is closed when the job's memory sampling has ended.
-	sampled chan struct{}
+	// stopSampling ends the job's memory sampling, and sampled is closed
+	// when it has ended; both are nil until the job starts.
+	stopSampling context.CancelFunc
+	sampled      chan struct{}
 	// memory and peak are the latest and the largest of the guest's
 	// memory sums for the job, in bytes. figures guards them, not b.mu:
 	// Stop holds b.mu while it waits for the sampling to end.
@@ -249,8 +251,8 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 }
 
 // startSampling samples the memory of r's job in the guest, every
-// sampleEvery, until the job finishes or live ends; Stop ends live and
-// with it a call in flight. The figures are kept for Status and Stop to
+// sampleEvery, until the job finishes, live ends or endSampling is called;
+// Stop ends live and with it a call in flight. The figures are kept for Status and Stop to
 // answer from, so neither waits on the guest. A sample that fails or
 // outlasts memoryCallLimit is a missing one. r stays the current run until
 // Stop has waited for the sampling to end, so every sample is r's own.
@@ -259,24 +261,37 @@ func (b *Backend) startSampling(live context.Context, r *run) {
 	if every == 0 {
 		every = time.Second
 	}
-	r.sampled = make(chan struct{})
+	ctx, stop := context.WithCancel(live)
+	r.stopSampling, r.sampled = stop, make(chan struct{})
 	go func() {
+		defer stop()
 		defer close(r.sampled)
 		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
 			select {
-			case <-live.Done():
+			case <-ctx.Done():
 				return
 			case <-r.finished:
 				return
 			case <-tick.C:
 			}
-			if sum, ok := b.guestMemory(live, r.id, r.guestDir); ok {
+			if sum, ok := b.guestMemory(ctx, r.id, r.guestDir); ok {
 				r.sample(sum)
 			}
 		}
 	}()
+}
+
+// endSampling ends the sampling of r's job, a call in flight included,
+// and waits for it; the figures kept so far stay. Ending the call takes at
+// most memoryWaitDelay once it is killed.
+func (r *run) endSampling() {
+	if r.stopSampling == nil {
+		return
+	}
+	r.stopSampling()
+	<-r.sampled
 }
 
 // The guest lists the macOS share as AppleVirtIOFS.
@@ -355,7 +370,9 @@ func (b *Backend) Status(_ context.Context, id string) (warden.StatusResponse, e
 // A cancelled or timed-out job is still running here, so the job's
 // processes are stopped first: nothing then writes to the directory as it
 // is read, and the job ends now, not at the end of the archive. If they
-// can't be, nothing is archived.
+// can't be, nothing is archived. The memory sampling ends first: the job
+// stop's own processes would count as the job's, and no sample is to run
+// beside Artifacts' own guest calls.
 func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	var resp warden.ArtifactsResponse
 	if !runID.MatchString(r.RunID) {
@@ -373,6 +390,7 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 	if r.Discard {
 		return resp, nil
 	}
+	cur.endSampling()
 	tenths := strconv.Itoa(int(jobStopGrace / (100 * time.Millisecond)))
 	stop := b.command(ctx, "exec", r.RunID, "/bin/bash", "-ec", stopJobScript, "stopjob", cur.guestDir, tenths)
 	var said guestStderr
