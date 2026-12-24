@@ -22,6 +22,7 @@ import (
 
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hostmetrics"
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/shipper"
@@ -87,6 +88,13 @@ func newTelemetryRigIn(t *testing.T, stateDir string, rec *trust.SinkRecord, sin
 // newTelemetryRigWith is newTelemetryRigIn over a runner that has backend.
 func newTelemetryRigWith(t *testing.T, stateDir string, backend runner.Backend, rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
 	t.Helper()
+	return newTelemetryRigReading(t, stateDir, backend, nil, rec, sinkKeys...)
+}
+
+// newTelemetryRigReading is newTelemetryRigWith whose heartbeats read the
+// host with readHost, or with hostmetrics.Read when readHost is nil.
+func newTelemetryRigReading(t *testing.T, stateDir string, backend runner.Backend, readHost func() (hostmetrics.Sample, error), rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
+	t.Helper()
 	cfg := runner.Config{
 		Name:              "smaug",
 		StateDir:          stateDir,
@@ -116,6 +124,9 @@ func newTelemetryRigWith(t *testing.T, stateDir string, backend runner.Backend, 
 		g.ports[k] = ln.Addr().String()
 	}
 	tel.peerIs = func(c net.Conn, k key.NodePublic) bool { return c.LocalAddr().String() == g.ports[k] }
+	if readHost != nil {
+		tel.readHost = readHost
+	}
 	tel.start()
 
 	var accepting sync.WaitGroup
@@ -163,11 +174,16 @@ func (g *telemetryRig) checkLogs() {
 }
 
 // hostReadable reports whether the heartbeat can read this host's metrics:
-// Linux with the pressure files hostmetrics reads. A gVisor sandbox is Linux
-// without them. This tests only that the files can be opened; whether the
-// heartbeat then carries the gauges is what the caller checks.
+// macOS, or Linux with the pressure files hostmetrics reads. A gVisor
+// sandbox is Linux without them. On Linux this tests only that the files can
+// be opened; whether the heartbeat then carries the gauges is what the
+// caller checks.
 func hostReadable() bool {
-	if runtime.GOOS != "linux" {
+	switch runtime.GOOS {
+	case "darwin":
+		return true
+	case "linux":
+	default:
 		return false
 	}
 	for _, name := range []string{"/proc/pressure/memory", "/proc/pressure/cpu"} {
@@ -369,8 +385,8 @@ func TestNoSinkRecordDeletesLeftoverSpill(t *testing.T) {
 	}
 }
 
-// With a sink record, heartbeats reach the sink. hostmetrics.Read is
-// Linux-only and needs /proc/pressure: where it can't read, the heartbeat
+// With a sink record, heartbeats reach the sink. hostmetrics.Read reads
+// Linux with /proc/pressure and macOS: where it can't read, the heartbeat
 // carries the runner and shipper metrics only.
 func TestHeartbeatReachesSink(t *testing.T) {
 	t.Parallel()
@@ -385,6 +401,26 @@ func TestHeartbeatReachesSink(t *testing.T) {
 	line := s.waitForLine(t, parts...)
 	if !host && strings.Contains(line, "allmyram.host.") {
 		t.Errorf("heartbeat without a host reading carries host metrics: %s", line)
+	}
+}
+
+// A host hostmetrics can't read still gets heartbeats, without host
+// metrics, and the failure is logged once however many heartbeats go out.
+func TestHeartbeatWithoutHostReadingCarriesNoHostMetrics(t *testing.T) {
+	t.Parallel()
+	k := newNodeKey()
+	unsupported := func() (hostmetrics.Sample, error) { return hostmetrics.Sample{}, errors.ErrUnsupported }
+	g := newTelemetryRigReading(t, t.TempDir(), nil, unsupported, sinkRecord(k, time.Now()), k)
+	s := g.startSink(k)
+	s.waitForLine(t, `"allmyram.runner.uptime"`)
+	time.Sleep(3 * g.cfg.HeartbeatInterval)
+	for _, line := range s.lines(t) {
+		if strings.Contains(line, "allmyram.host.") {
+			t.Errorf("heartbeat without a host reading carries host metrics: %s", line)
+		}
+	}
+	if n := strings.Count(g.logs.String(), hostUnsupportedLine); n != 1 {
+		t.Errorf("unsupported host reading logged %d times, want once:\n%s", n, g.logs.String())
 	}
 }
 

@@ -150,3 +150,16 @@ func TestIdleCoresCounterResets(t *testing.T) {
 		t.Fatalf("jobs reset: IdleCores = %v, want 4 (idle only)", got)
 	}
 }
+
+func TestPressureLevelString(t *testing.T) {
+	for level, want := range map[PressureLevel]string{
+		PressureUnknown:  "",
+		PressureNormal:   "normal",
+		PressureWarn:     "warn",
+		PressureCritical: "critical",
+	} {
+		if got := level.String(); got != want {
+			t.Errorf("PressureLevel(%d).String() = %q, want %q", level, got, want)
+		}
+	}
+}
