@@ -318,14 +318,17 @@ func TestSamplingKeepsFiguresWhenTheGuestCallFails(t *testing.T) {
 
 // TestStopEndsAHangingSample: while a sample hangs, Status answers at once
 // with the last figures; Stop ends the sample in flight, well inside
-// memoryCallLimit, reports the peak, and no sample is taken after it.
+// memoryCallLimit, reports the peak, and no sample is taken after it. The
+// hanging call leaves a child holding its stdout, so the sample ends only
+// memoryWaitDelay after it is killed, after Stop's own guest calls: a Stop
+// that did not wait for the sampling would return before it ended.
 func TestStopEndsAHangingSample(t *testing.T) {
 	b, answer, calls, _ := samplingBackend(t)
 	guestAnswers(t, answer, "300\n")
 	want := warden.Usage{MemoryCurrent: 300, MemoryPeak: 300}
 	awaitUsage(t, b, want)
 
-	t.Setenv("FAKE_TART_HANG", "memory")
+	t.Setenv("FAKE_TART_HANG_HELD", "memory")
 	awaitHangingCall(t, calls)
 	start := time.Now()
 	st := status(t, b)
