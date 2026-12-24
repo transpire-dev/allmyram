@@ -8,6 +8,8 @@ at the peak, three sums:
   new     resident memory of every process that was not there in the first sample
   guest   the whole guest's memory in use (active + wired + compressor pages)
 
+It also says when the 'new' sum settled and which late processes are largest.
+
 Usage: mac_job_memory_report.py SAMPLES_FILE [--every N]
 """
 import re
@@ -52,6 +54,20 @@ def main():
     for name, i in (("group", 1), ("new", 2), ("guest", 3)):
         top = max(rows, key=lambda r: r[i])
         print(f"peak {name}: {top[i]/gib:.2f} GiB at {top[0]}s")
+    last = rows[-1][2]
+    if last:
+        settled = next(r[0] for r in rows if r[2] >= 0.9 * last)
+        print(f"'new' reached 90% of its last value ({last/gib:.2f} GiB) at {settled}s")
+    seen = {}
+    for t, _, _, _, b in rows:
+        for pid, _, rss, comm in b["procs"]:
+            if pid not in first:
+                first_t, peak, name = seen.get(pid, (t, 0, comm))
+                seen[pid] = (first_t, max(peak, rss), name)
+    print("processes that began after the first sample, largest first: began, peak, name")
+    for first_t, peak, name in sorted(seen.values(), key=lambda v: -v[1])[:15]:
+        print(f"  {first_t:4d}s  {peak/1024:7.1f} MiB  {name[-80:]}")
+    print(f"  ({len(seen)} such processes in all)")
     top = max(rows, key=lambda r: r[2])[4]
     print("largest processes outside the job's group at the 'new' peak:")
     outside = sorted(((rss, comm) for pid, pg, rss, comm in top["procs"] if pg != top["pgid"] and pid not in first), reverse=True)
