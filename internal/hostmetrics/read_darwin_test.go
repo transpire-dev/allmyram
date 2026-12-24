@@ -130,6 +130,10 @@ func TestIdleCoresMovesWithLoad(t *testing.T) {
 		t.Skipf("this Mac is too busy at rest to tell load apart: %.2f of %d cores idle", rest, cores)
 	}
 	prev, cur, elapsed = readAcross(t, 300*time.Millisecond, true)
+	// Repeated counters would read 0 idle cores, a pass that observed nothing.
+	if cur.CPUTotal <= prev.CPUTotal {
+		t.Fatalf("CPUTotal did not advance over %v under load: %d then %d", elapsed, prev.CPUTotal, cur.CPUTotal)
+	}
 	loaded := IdleCores(prev, cur, elapsed)
 	t.Logf("idle cores of %d: %.2f at rest, %.2f with every core spinning", cores, rest, loaded)
 	if loaded > rest-margin {
