@@ -968,6 +968,30 @@ func TestGuestListsProcessesBeforeTheJob(t *testing.T) {
 	}
 }
 
+// TestGuestRunsTheJobWithoutAList: a list that can't be written (here a
+// directory stands where it goes) leaves no list, still runs the job, and
+// puts nothing in the job's log.
+func TestGuestRunsTheJobWithoutAList(t *testing.T) {
+	t.Parallel()
+	dest := unpackEmpty(t)
+	if err := os.Mkdir(filepath.Join(dest, "before.pids.new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest, "touch", "ran")
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	if err := runLogged(cmd, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "work", "ran")); err != nil {
+		t.Errorf("the job did not run: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "status")); err != nil || string(b) != "0" {
+		t.Errorf("status %q %v, want 0", b, err)
+	}
+	assertNoFile(t, filepath.Join(dest, "before.pids"))
+	assertLog(t, logPath, "", "")
+}
+
 func listedPIDs(t *testing.T, path string) map[string]bool {
 	t.Helper()
 	data, err := os.ReadFile(path)

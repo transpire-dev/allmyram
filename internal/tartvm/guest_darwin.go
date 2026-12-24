@@ -46,8 +46,8 @@ cd "$1/work"
 // Just before the job starts, the guest's process IDs go in before.pids,
 // for memoryScript to leave out. The list is written whole under another
 // name and moved into place, so memoryScript never reads half of one. A
-// list that can't be made is no reason to fail the job: the run then has
-// no memory figure.
+// list that can't be made is no reason to fail the job, nor to write in
+// its log: the run then has no memory figure.
 const runScript = `
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 dir=$1
@@ -55,7 +55,7 @@ shift
 export ALLMYRAM_ARTIFACTS="$dir/artifacts"
 cd "$dir/work"
 /bin/mkdir "$dir/started" 2>/dev/null || { printf 143 > "$dir/status"; exit 0; }
-/bin/ps -A -o pid= > "$dir/before.pids.new" && /bin/mv -f "$dir/before.pids.new" "$dir/before.pids" || true
+{ /bin/ps -A -o pid= > "$dir/before.pids.new" && /bin/mv -f "$dir/before.pids.new" "$dir/before.pids"; } 2>/dev/null || true
 set -m
 (exec -- "$@") </dev/null &
 job=$!
@@ -85,7 +85,8 @@ set -o pipefail
 // call, its ancestors, which may have begun after the list. The walk up
 // stops at a process already seen, so a parent loop (pid 0 is its own
 // parent) ends it. The job can rewrite the list: one with a line that is
-// not a process ID counts as no list.
+// not a process ID counts as no list. memoryScript quotes the program in
+// single quotes, so it must hold none.
 const memorySum = `
 BEGIN {
   while ((getline line < list) > 0) {
@@ -99,6 +100,8 @@ END {
   skip[self] = 1
   for (p = parent[self]; (p in parent) && !(p in skip); p = parent[p]) skip[p] = 1
   sum = 0
+  # A process of the job that reuses an ID on the list, freed during the
+  # run, is not counted.
   for (pid in rss) if (!(pid in before) && !(pid in skip) && parent[pid] != self) sum += rss[pid]
   printf "%.0f\n", sum * 1024
 }`
@@ -186,10 +189,9 @@ const maxGuestTrailer = 64 << 10
 // once it has exited or been killed: a tart child can hold them open.
 var guestWaitDelay = 5 * time.Second
 
-// memoryCallLimit bounds a memory call even when its context has no
-// deadline, as the runner's main status poll's has not: a guest that does
-// not answer must not hold up the poll that notices a run's end. It is the
-// runner's poll interval; the call takes about 20 ms on a real guest.
+// memoryCallLimit bounds one memory sample, so that a guest that does not
+// answer costs a missing sample rather than stopping the sampling. The call
+// takes about 20 ms on a real guest.
 const memoryCallLimit = time.Second
 
 // memoryWaitDelay bounds how long a memory call waits for its pipes once

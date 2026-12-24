@@ -27,8 +27,11 @@ import (
 // while the clone exists, including retries of a failed teardown.
 type Backend struct {
 	tart, root string
-	mu         sync.Mutex
-	current    *run
+	// sampleEvery is how often a running job's memory is sampled; zero is
+	// once a second, the runner's status poll interval.
+	sampleEvery time.Duration
+	mu          sync.Mutex
+	current     *run
 	// currentID is current's run ID, "" with none, readable without mu,
 	// which Create holds while a guest boots.
 	currentID atomic.Pointer[string]
@@ -52,9 +55,27 @@ type run struct {
 	finished chan struct{}
 	final    warden.StatusResponse
 	status   warden.StatusResponse
+	// sampled is closed when the job's memory sampling has ended.
+	sampled chan struct{}
 	// memory and peak are the latest and the largest of the guest's
-	// memory sums for the job, in bytes; b.mu guards them.
+	// memory sums for the job, in bytes. figures guards them, not b.mu:
+	// Stop holds b.mu while it waits for the sampling to end.
+	figures      sync.Mutex
 	memory, peak int64
+}
+
+// sample records one memory sum from the guest.
+func (r *run) sample(sum int64) {
+	r.figures.Lock()
+	defer r.figures.Unlock()
+	r.memory, r.peak = sum, max(r.peak, sum)
+}
+
+// usage is the latest and the largest memory sum so far.
+func (r *run) usage() (memory, peak int64) {
+	r.figures.Lock()
+	defer r.figures.Unlock()
+	return r.memory, r.peak
 }
 
 func (b *Backend) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -223,7 +244,39 @@ func (b *Backend) Create(ctx context.Context, req warden.CreateRequest) (warden.
 		}
 		r.final = guestState(code, err, logPath)
 	}()
+	b.startSampling(live, r)
 	return resp, nil
+}
+
+// startSampling samples the memory of r's job in the guest, every
+// sampleEvery, until the job finishes or live ends; Stop ends live and
+// with it a call in flight. The figures are kept for Status and Stop to
+// answer from, so neither waits on the guest. A sample that fails or
+// outlasts memoryCallLimit is a missing one. r stays the current run until
+// Stop has waited for the sampling to end, so every sample is r's own.
+func (b *Backend) startSampling(live context.Context, r *run) {
+	every := b.sampleEvery
+	if every == 0 {
+		every = time.Second
+	}
+	r.sampled = make(chan struct{})
+	go func() {
+		defer close(r.sampled)
+		tick := time.NewTicker(every)
+		defer tick.Stop()
+		for {
+			select {
+			case <-live.Done():
+				return
+			case <-r.finished:
+				return
+			case <-tick.C:
+			}
+			if sum, ok := b.guestMemory(live, r.id, r.guestDir); ok {
+				r.sample(sum)
+			}
+		}
+	}()
 }
 
 // The guest lists the macOS share as AppleVirtIOFS.
@@ -270,51 +323,26 @@ func guestState(exit int, err error, path string) warden.StatusResponse {
 	return st
 }
 
-// Status answers for the current run. While its job is in flight, each
-// poll asks the guest for the job's memory, without b.mu held, bounded by
-// ctx; a call that fails or runs out ctx leaves the last figures. A sample
-// that comes back after its run stopped being the current one is dropped.
-func (b *Backend) Status(ctx context.Context, id string) (warden.StatusResponse, error) {
+// Status answers for the current run from what is kept: it never calls
+// into the guest. A running job's answer carries the latest and the
+// largest memory sums; a finished one's the largest.
+func (b *Backend) Status(_ context.Context, id string) (warden.StatusResponse, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.current
 	if r == nil || r.id != id {
 		return warden.StatusResponse{State: warden.StateUnknown}, nil
 	}
-	st, done := r.answer()
-	if done || st.State != warden.StateRunning {
-		return st, nil
-	}
-	b.mu.Unlock()
-	sum, ok := b.guestMemory(ctx, r.id, r.guestDir)
-	b.mu.Lock()
-	if b.current != r {
-		return warden.StatusResponse{State: warden.StateUnknown}, nil
-	}
-	if ok {
-		r.memory, r.peak = sum, max(r.peak, sum)
-	}
-	// The state is the one seen before the call, even if the job finished
-	// during it: the runner checks its time limit between polls, so a job
-	// that ends after its limit passed is still reported as timed out. The
-	// next poll reports the exit.
-	st.MemoryCurrent, st.MemoryPeak = r.memory, r.peak
-	return st, nil
-}
-
-// answer is the run's status with its memory figures, and whether its job
-// has finished; a finished job has a peak and no current figure. b.mu must
-// be held.
-func (r *run) answer() (warden.StatusResponse, bool) {
+	memory, peak := r.usage()
 	select {
 	case <-r.finished:
 		st := r.final
-		st.MemoryPeak = r.peak
-		return st, true
+		st.MemoryPeak = peak
+		return st, nil
 	default:
 		st := r.status
-		st.MemoryCurrent, st.MemoryPeak = r.memory, r.peak
-		return st, false
+		st.MemoryCurrent, st.MemoryPeak = memory, peak
+		return st, nil
 	}
 }
 
@@ -390,10 +418,9 @@ func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, err
 	if r == nil || r.id != id {
 		return resp, nil
 	}
-	resp.MemoryPeak = r.peak
 	if r.cancel != nil {
 		r.cancel()
-		for _, done := range []chan struct{}{r.done, r.finished} {
+		for _, done := range []chan struct{}{r.done, r.finished, r.sampled} {
 			if done != nil {
 				select {
 				case <-done:
@@ -403,6 +430,7 @@ func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, err
 			}
 		}
 	}
+	_, resp.MemoryPeak = r.usage()
 	guests, err := b.inventory(ctx)
 	if err != nil {
 		return resp, err

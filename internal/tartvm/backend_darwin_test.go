@@ -4,11 +4,13 @@
 package tartvm
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -148,18 +150,40 @@ func TestRemoveLogs(t *testing.T) {
 	}
 }
 
-// runningBackend is a Backend whose current run's job is in flight, with
-// the guest's memory call answered by the file it returns.
-func runningBackend(t *testing.T) (b *Backend, answer, calls string) {
+// samplingBackend is a Backend whose current run's job is in flight, with
+// its memory sampled every 10 ms through the fake tart, which answers each
+// sample with what the file answer holds. end finishes the job with final;
+// Stop ends it as cancelled, as the job's goroutine in Create would.
+func samplingBackend(t *testing.T) (b *Backend, answer, calls string, end func(final warden.StatusResponse)) {
 	t.Helper()
 	tart, calls := fakeTart(t, "")
 	answer = filepath.Join(t.TempDir(), "memory")
 	t.Setenv("FAKE_TART_STUB", "memory")
 	t.Setenv("FAKE_TART_STUB_OUT", answer)
 	b = nativeBackend(t, tart, t.TempDir())
-	b.current.status = warden.StatusResponse{State: warden.StateRunning, LogPath: "run.log"}
-	b.current.finished = make(chan struct{})
-	return b, answer, calls
+	b.sampleEvery = 10 * time.Millisecond
+	r := b.current
+	r.status = warden.StatusResponse{State: warden.StateRunning, LogPath: "run.log"}
+	r.finished = make(chan struct{})
+	live, cancel := context.WithCancel(context.Background())
+	r.cancel = cancel
+	var once sync.Once
+	end = func(final warden.StatusResponse) {
+		once.Do(func() {
+			r.final = final
+			close(r.finished)
+		})
+	}
+	go func() {
+		<-live.Done()
+		end(guestState(-1, live.Err(), "run.log"))
+	}()
+	b.startSampling(live, r)
+	t.Cleanup(func() {
+		cancel()
+		<-r.sampled
+	})
+	return b, answer, calls, end
 }
 
 func guestAnswers(t *testing.T, path, text string) {
@@ -169,212 +193,240 @@ func guestAnswers(t *testing.T, path, text string) {
 	}
 }
 
-func pollMemory(t *testing.T, ctx context.Context, b *Backend) warden.StatusResponse {
+func status(t *testing.T, b *Backend) warden.StatusResponse {
 	t.Helper()
-	st, err := b.Status(ctx, b.current.id)
+	st, err := b.Status(t.Context(), "r-0123456789abcdef")
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
 	return st
 }
 
-// TestStatusReportsGuestMemory: a poll of a running native job answers
+// awaitUsage waits for the sampling to bring Status to want.
+func awaitUsage(t *testing.T, b *Backend, want warden.Usage) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		st := status(t, b)
+		if st.Usage == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Status usage %+v, want %+v", st.Usage, want)
+		}
+	}
+}
+
+// guestCalls is how many guest commands the fake tart has run.
+func guestCalls(t *testing.T, calls string) int {
+	t.Helper()
+	got, err := os.ReadFile(calls)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bytes.Count(got, []byte("\n"))
+}
+
+// awaitGuestCalls waits until the fake tart has run more than n guest
+// commands.
+func awaitGuestCalls(t *testing.T, calls string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); guestCalls(t, calls) <= n; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no guest call after the first %d", n)
+		}
+	}
+}
+
+// awaitHangingCall waits until a guest call has started after the hang
+// was set and no other has started for many sampling intervals: one is
+// hanging. A call already started when the hang was set does not hang.
+func awaitHangingCall(t *testing.T, calls string) {
+	t.Helper()
+	n := guestCalls(t, calls)
+	awaitGuestCalls(t, calls, n)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		n = guestCalls(t, calls)
+		time.Sleep(50 * time.Millisecond)
+		if guestCalls(t, calls) == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no guest call hung")
+		}
+	}
+}
+
+// assertNoMoreGuestCalls checks that no guest command runs for a while,
+// many sampling intervals.
+func assertNoMoreGuestCalls(t *testing.T, calls, after string) {
+	t.Helper()
+	n := guestCalls(t, calls)
+	time.Sleep(100 * time.Millisecond)
+	if got := guestCalls(t, calls); got != n {
+		t.Errorf("%d guest calls after %s", got-n, after)
+	}
+}
+
+// TestSamplingReportsGuestMemory: Status for a running native job answers
 // with the sum the guest measured, and no CPU.
-func TestStatusReportsGuestMemory(t *testing.T) {
-	b, answer, _ := runningBackend(t)
+func TestSamplingReportsGuestMemory(t *testing.T) {
+	b, answer, _, _ := samplingBackend(t)
 	guestAnswers(t, answer, "1073741824\n")
-	st := pollMemory(t, t.Context(), b)
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 1 << 30, MemoryPeak: 1 << 30})
 	want := warden.StatusResponse{State: warden.StateRunning, LogPath: "run.log", Usage: warden.Usage{MemoryCurrent: 1 << 30, MemoryPeak: 1 << 30}}
-	if st != want {
+	if st := status(t, b); st != want {
 		t.Fatalf("Status = %+v, want %+v", st, want)
 	}
 }
 
-// TestStatusKeepsThePeak: the peak is the largest sum so far, the current
-// figure the latest.
-func TestStatusKeepsThePeak(t *testing.T) {
-	b, answer, _ := runningBackend(t)
+// TestSamplingKeepsThePeak: the peak is the largest sum so far, the
+// current figure the latest.
+func TestSamplingKeepsThePeak(t *testing.T) {
+	b, answer, _, _ := samplingBackend(t)
 	guestAnswers(t, answer, "300\n")
-	pollMemory(t, t.Context(), b)
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 300, MemoryPeak: 300})
 	guestAnswers(t, answer, "100\n")
-	if st := pollMemory(t, t.Context(), b); st.MemoryCurrent != 100 || st.MemoryPeak != 300 {
-		t.Fatalf("second Status usage = %+v, want current 100, peak 300", st.Usage)
-	}
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 100, MemoryPeak: 300})
 }
 
-// TestStatusKeepsFiguresWhenTheGuestCallFails: a guest call that fails,
-// says nothing, says something that is not a size, or outlasts the poll is
-// a missing sample: the poll answers with the last figures and no error.
-func TestStatusKeepsFiguresWhenTheGuestCallFails(t *testing.T) {
-	b, answer, _ := runningBackend(t)
+// TestSamplingKeepsFiguresWhenTheGuestCallFails: a sample that fails, says
+// nothing, or says something that is not a size is a missing one: Status
+// keeps answering with the last figures.
+func TestSamplingKeepsFiguresWhenTheGuestCallFails(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t)
 	guestAnswers(t, answer, "300\n")
-	pollMemory(t, t.Context(), b)
 	want := warden.Usage{MemoryCurrent: 300, MemoryPeak: 300}
+	awaitUsage(t, b, want)
 
 	t.Setenv("FAKE_TART_FAIL", "memory")
-	if st := pollMemory(t, t.Context(), b); st.Usage != want || st.State != warden.StateRunning {
-		t.Errorf("after a failed call: %+v, want the running job with %+v", st, want)
+	awaitGuestCalls(t, calls, guestCalls(t, calls)+2)
+	if st := status(t, b); st.Usage != want || st.State != warden.StateRunning {
+		t.Errorf("after failed samples: %+v, want the running job with %+v", st, want)
 	}
 	t.Setenv("FAKE_TART_FAIL", "")
 	for _, said := range []string{"", "12x\n", "-5\n", "1 2\n"} {
 		guestAnswers(t, answer, said)
-		if st := pollMemory(t, t.Context(), b); st.Usage != want {
+		awaitGuestCalls(t, calls, guestCalls(t, calls)+2)
+		if st := status(t, b); st.Usage != want {
 			t.Errorf("after the guest said %q: %+v, want %+v", said, st.Usage, want)
 		}
 	}
+}
+
+// TestStopEndsAHangingSample: while a sample hangs, Status answers at once
+// with the last figures; Stop ends the sample in flight, well inside
+// memoryCallLimit, reports the peak, and no sample is taken after it.
+func TestStopEndsAHangingSample(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t)
+	guestAnswers(t, answer, "300\n")
+	want := warden.Usage{MemoryCurrent: 300, MemoryPeak: 300}
+	awaitUsage(t, b, want)
 
 	t.Setenv("FAKE_TART_HANG", "memory")
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+	awaitHangingCall(t, calls)
 	start := time.Now()
-	st := pollMemory(t, ctx, b)
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("a hanging guest call held the poll for %v", d)
+	st := status(t, b)
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("Status took %v while a sample hung", d)
 	}
 	if st.Usage != want {
-		t.Errorf("after a hanging call: %+v, want %+v", st.Usage, want)
+		t.Errorf("Status while a sample hung: %+v, want %+v", st.Usage, want)
 	}
-
-	// The runner's main poll passes its own lifetime's context, which has
-	// no deadline: the call is bounded all the same.
+	r := b.current
 	start = time.Now()
-	st = pollMemory(t, t.Context(), b)
-	if d := time.Since(start); d > memoryCallLimit+2*time.Second {
-		t.Errorf("a hanging guest call held a poll with no deadline for %v", d)
+	resp, err := b.Stop(t.Context(), "r-0123456789abcdef")
+	if d := time.Since(start); d > memoryCallLimit/2 {
+		t.Errorf("Stop took %v with a sample hanging, want it ended well inside %v", d, memoryCallLimit)
 	}
-	if st.Usage != want {
-		t.Errorf("after a hanging call with no deadline: %+v, want %+v", st.Usage, want)
+	if err != nil || resp.MemoryPeak != 300 {
+		t.Errorf("Stop = %+v, %v; want peak 300", resp, err)
 	}
+	select {
+	case <-r.sampled:
+	default:
+		t.Error("Stop returned while the sampling could still record")
+	}
+	assertNoMoreGuestCalls(t, calls, "Stop")
 }
 
 // TestFinishedStatusAndStopCarryThePeak: once the job has finished, the
-// poll answers with its final state and the peak without asking the guest,
-// and Stop reports the same peak.
+// sampling ends, Status answers with the final state and the peak, and
+// Stop reports the same peak.
 func TestFinishedStatusAndStopCarryThePeak(t *testing.T) {
-	b, answer, calls := runningBackend(t)
+	b, answer, calls, end := samplingBackend(t)
 	guestAnswers(t, answer, "300\n")
-	pollMemory(t, t.Context(), b)
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 300, MemoryPeak: 300})
 	guestAnswers(t, answer, "100\n")
-	pollMemory(t, t.Context(), b)
-	r := b.current
-	r.final = guestState(0, nil, "run.log")
-	close(r.finished)
-	st := pollMemory(t, t.Context(), b)
-	if st.State != warden.StateExited || st.MemoryPeak != 300 {
+	awaitUsage(t, b, warden.Usage{MemoryCurrent: 100, MemoryPeak: 300})
+	end(guestState(0, nil, "run.log"))
+	select {
+	case <-b.current.sampled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sampling went on after the job finished")
+	}
+	assertNoMoreGuestCalls(t, calls, "the job finished")
+	if st := status(t, b); st.State != warden.StateExited || st.MemoryPeak != 300 {
 		t.Errorf("finished Status = %+v, want exited with peak 300", st)
 	}
-	if got, err := os.ReadFile(calls); err != nil || string(got) != "memory\nmemory\n" {
-		t.Errorf("guest commands %q (%v), want none after the job finished", got, err)
-	}
-	resp, err := b.Stop(t.Context(), r.id)
+	resp, err := b.Stop(t.Context(), "r-0123456789abcdef")
 	if err != nil || resp.MemoryPeak != 300 {
 		t.Errorf("Stop = %+v, %v; want peak 300", resp, err)
 	}
 }
 
-// pollHeldByGuest starts a poll of b's current run whose guest call waits
-// on the FIFO at answer, and returns once the call has been made. say then
-// answers the call with text and returns what the poll answered; it fails
-// the test, rather than waiting for ever, when the call has gone.
-func pollHeldByGuest(t *testing.T, b *Backend, answer, calls string) (say func(text string) warden.StatusResponse) {
-	t.Helper()
+// TestSampleDoesNotLandOnAnotherRun: a sample is recorded on its own run
+// only, even when another run under the same ID has taken the guest
+// meanwhile.
+func TestSampleDoesNotLandOnAnotherRun(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t)
 	if err := syscall.Mkfifo(answer, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	polled := make(chan warden.StatusResponse, 1)
-	id := b.current.id
-	go func() {
-		st, _ := b.Status(t.Context(), id)
-		polled <- st
-	}()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if got, _ := os.ReadFile(calls); string(got) == "memory\n" {
+	first := b.current
+	awaitGuestCalls(t, calls, 0)
+	next := &run{id: first.id, guestDir: first.guestDir, status: first.status, finished: make(chan struct{})}
+	b.mu.Lock()
+	b.setCurrent(next)
+	b.mu.Unlock()
+	answerFIFO(t, answer, "500\n")
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, peak := first.usage(); peak == 500 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("the poll never asked the guest")
+			t.Fatal("the sample never came back")
 		}
 	}
-	return func(text string) warden.StatusResponse {
-		t.Helper()
-		// A non-blocking open finds no reader, rather than waiting for
-		// one, once the guest call has gone.
-		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-			f, err := os.OpenFile(answer, os.O_WRONLY|syscall.O_NONBLOCK, 0)
-			if err == nil {
-				_, err = f.WriteString(text)
-				if err = errors.Join(err, f.Close()); err != nil {
-					t.Fatal(err)
-				}
-				break
-			}
-			if !errors.Is(err, syscall.ENXIO) {
+	if memory, peak := next.usage(); memory != 0 || peak != 0 {
+		t.Errorf("the other run has figures %d/%d, want none", memory, peak)
+	}
+	if st := status(t, b); st.Usage != (warden.Usage{}) {
+		t.Errorf("Status for the other run = %+v, want no figures", st)
+	}
+}
+
+// answerFIFO writes text to the FIFO at path for a guest call blocked
+// reading it. The open does not block, so a call that has gone fails the
+// test rather than hanging it.
+func answerFIFO(t *testing.T, path, text string) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err == nil {
+			_, err = f.WriteString(text)
+			if err = errors.Join(err, f.Close()); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case st := <-polled:
-				t.Fatalf("the poll answered %+v before the guest did", st)
-			default:
-			}
-			if time.Now().After(deadline) {
-				t.Fatal("the guest call never read its answer")
-			}
+			return
 		}
-		select {
-		case st := <-polled:
-			return st
-		case <-time.After(5 * time.Second):
-			t.Fatal("the poll did not answer after the guest did")
-			return warden.StatusResponse{}
+		if !errors.Is(err, syscall.ENXIO) {
+			t.Fatal(err)
 		}
-	}
-}
-
-// lockWithin takes b.mu, failing the test if a poll keeps it.
-func lockWithin(t *testing.T, b *Backend) {
-	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); !b.mu.TryLock(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("a poll held the backend's lock across its guest call")
+			t.Fatal("no guest call read its answer")
 		}
-	}
-}
-
-// TestStatusSampleDoesNotLandOnAnotherRun: a sample that comes back after
-// its run was stopped and another took the guest, even under the same ID,
-// is dropped.
-func TestStatusSampleDoesNotLandOnAnotherRun(t *testing.T) {
-	b, answer, calls := runningBackend(t)
-	first := b.current
-	say := pollHeldByGuest(t, b, answer, calls)
-	next := &run{id: first.id, guestDir: first.guestDir, status: first.status, finished: make(chan struct{})}
-	lockWithin(t, b)
-	b.setCurrent(next)
-	b.mu.Unlock()
-	if st := say("500\n"); st.MemoryCurrent != 0 || st.MemoryPeak != 0 {
-		t.Errorf("Status = %+v, want no figures from the earlier run's sample", st)
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if next.memory != 0 || next.peak != 0 || first.memory != 0 || first.peak != 0 {
-		t.Errorf("the sample landed: next %d/%d, earlier %d/%d", next.memory, next.peak, first.memory, first.peak)
-	}
-}
-
-// TestStatusAnswersAsTheGuestCallBegan: a job that finishes while a poll
-// waits on the guest is still running in that poll's answer, so that the
-// runner sees a time limit that passed meanwhile before it sees the exit;
-// the next poll reports the exit, with the sample in its peak.
-func TestStatusAnswersAsTheGuestCallBegan(t *testing.T) {
-	b, answer, calls := runningBackend(t)
-	r := b.current
-	say := pollHeldByGuest(t, b, answer, calls)
-	r.final = guestState(0, nil, "run.log")
-	close(r.finished)
-	if st := say("500\n"); st.State != warden.StateRunning || st.MemoryPeak != 500 {
-		t.Errorf("the poll held by the guest answered %+v, want running with peak 500", st)
-	}
-	if st := pollMemory(t, t.Context(), b); st.State != warden.StateExited || st.MemoryPeak != 500 {
-		t.Errorf("the next poll answered %+v, want exited with peak 500", st)
 	}
 }
