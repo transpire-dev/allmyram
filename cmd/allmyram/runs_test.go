@@ -395,6 +395,33 @@ func TestRunsRefusedSubmit(t *testing.T) {
 	}
 }
 
+// A run whose ending has usage with a peak of 0 measured nothing: its
+// MEMORY is -, never 0 B.
+func TestRunsShowsNoMemoryForARunThatMeasuredNone(t *testing.T) {
+	config := ledgerConfig(t)
+	end := endedLine(4*time.Minute, "run-mac", "Completed", 0)
+	end.End.Usage = &ledger.Usage{}
+	appendLines(t, config,
+		submitted(6*time.Minute, "k-mac", "macbook", "rk", "swift", "test"),
+		startedLine(5*time.Minute, "k-mac", "run-mac", "macbook"),
+		end,
+	)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	rows := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(rows) != 2 {
+		t.Fatalf("want a header and one row:\n%s", out)
+	}
+	f := strings.Fields(rows[1])
+	// WHEN is two fields; then RUNNER, STATE two, RUN, TIME, MEMORY,
+	// ARTIFACTS, REPO, COMMAND two.
+	if len(f) != 12 || f[7] != "-" {
+		t.Errorf("row %q; want MEMORY -", rows[1])
+	}
+}
+
 // REPO is the repo's name from its origin, else from its path, else -.
 func TestRunsRepoName(t *testing.T) {
 	for _, c := range []struct {
@@ -733,6 +760,19 @@ func TestPrintRunsTable(t *testing.T) {
 	}
 	if !strings.HasPrefix(rows["r-00000000000000c1"], fixedSeen.Local().Format("2006-01-02 15:04")) {
 		t.Errorf("elsewhere run's row %q; want WHEN from when the sink saw it", rows["r-00000000000000c1"])
+	}
+}
+
+// A running run whose live memory is 0 has not been measured yet, as a
+// native macOS run before its first sample: its MEMORY is -, never 0 B.
+func TestPrintRunsShowsNoLiveMemoryBeforeTheFirstMeasurement(t *testing.T) {
+	list := tableRunList()
+	list.Runs[1].Live.MemoryBytes = 0
+	rows, _ := printedRows(t, list)
+	f := strings.Fields(rows["r-00000000000000a1"])
+	// WHEN two fields, RUNNER, STATE, RUN, TIME, MEMORY, ...
+	if len(f) < 7 || f[6] != "-" {
+		t.Errorf("running run's row %q; want - for its memory", rows["r-00000000000000a1"])
 	}
 }
 

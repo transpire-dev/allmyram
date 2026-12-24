@@ -231,7 +231,9 @@ message about how the run ended, whatever its exit status:
 allmyram: run RUN used MEM of memory at its peak and CPU of CPU time; /tmp held at most TMP in memory, and at most DISK sat on disk outside /workspace and pads
 ```
 
-- `MEM` is the most memory the job's cgroup held. It includes `/tmp`.
+- `MEM` is the most memory the job's cgroup held. It includes `/tmp`. For
+  a native macOS run it is a sampled sum over the guest's processes, as the
+  [Mac runner reference](mac-runner.md#native-macos-jobs) says.
 - `CPU` is the CPU time the job's cgroup used.
 - `TMP` is the most `/tmp` held, when it is a memory filesystem of its own,
   which it is unless the image declares `VOLUME /tmp` or has files in its
@@ -243,6 +245,10 @@ allmyram: run RUN used MEM of memory at its peak and CPU of CPU time; /tmp held 
 
 Without the measurement, as from a runner that doesn't make it, the line
 is left out; a run measured only by its cgroup ends the line after `CPU`.
+A `MEM` or `CPU` of 0 was not measured and is left out with its words: a
+native macOS run, which measures no CPU, ends the line after `at its peak`.
+`TMP` and `DISK` print even at `0 B`; a `TMP` of `0 B` can also mean `/tmp`
+is not a memory filesystem of its own, as above.
 When `TMP` or `DISK` is over 256 MiB there is one more line for each:
 
 ```
@@ -362,8 +368,8 @@ A JSON object:
 
 | Field | Meaning |
 |---|---|
-| `memory_peak_bytes` | the most memory the job's cgroup held, `/tmp` included |
-| `cpu_seconds` | CPU time the job's cgroup used |
+| `memory_peak_bytes` | the most memory the job's cgroup held, `/tmp` included; for a native macOS run, the largest [sampled sum](mac-runner.md#native-macos-jobs) |
+| `cpu_seconds` | CPU time the job's cgroup used; 0 for a native macOS run, which measures no CPU |
 | `discarded` | what the job left behind; absent when no measurement worked |
 | `discarded.tmp_peak_bytes` | the most `/tmp` held in memory; 0 when `/tmp` is part of the root filesystem or a `VOLUME` |
 | `discarded.overlay_peak_bytes` | the most the job had written to its root filesystem, outside `/workspace` and pads: disk |
@@ -467,7 +473,7 @@ The table has these columns:
 | `STATE` | the run's state, as below |
 | `RUN` | the run ID, `-` for a refused submit, or `key` and the submit's idempotency key for a run with no reply |
 | `TIME` | how long the run took, or has run so far, as `45s`, `12m` or `1h04m`; `-` when not known. A `running` run well past the same command's [usual time](hoard-json.md#usual-time) shows that time too, as `36m (usually 2m)` |
-| `MEMORY` | the run's peak memory, or for a `running` or `unknown` run its memory at its runner's latest heartbeat, as `31.8 MiB`; `-` when not known |
+| `MEMORY` | the run's peak memory, or for a `running` or `unknown` run its memory at its runner's latest heartbeat, as `31.8 MiB`; `-` when not known, as for an ended run whose peak is 0 or a run whose latest memory is 0, not yet measured. A native macOS run's peak is [sampled](mac-runner.md#native-macos-jobs) |
 | `ARTIFACTS` | the artifacts the runner kept when the run ended, as `3 files, 2.0 KiB, until 2006-01-02 15:04`: the archive's size and when the runner deletes it unfetched, in local time. It shows what was kept, also after a fetch has deleted them. `none kept` when the runner kept none, and `-` when this laptop recorded none, as for a job that wrote no files |
 | `REPO` | the last element of the origin's path without a trailing `.git` (`x` for `git@example.org:team/x.git`); when the origin gives no name, or there is none, the last element of the repo's path; `-` when neither gives a name, as for a run this laptop did not submit |
 | `COMMAND` | the command, joined with spaces and cut to 40 characters with `…`; `sent from elsewhere` for a run from another machine; `-` for a run this laptop did not submit that one `attach` saw end |

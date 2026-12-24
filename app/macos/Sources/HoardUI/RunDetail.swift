@@ -102,17 +102,21 @@ public struct RunDetail: Sendable, Hashable {
             }
         }
 
+        // A memory, CPU figure, peak or used GiB·min of 0 was not measured
+        // (a native macOS run measures no CPU, and no memory before its
+        // first sample), so it is left out rather than shown as 0.
         if let live = run.live {
-            groups.append(FieldGroup(title: run.state == .running ? "Now" : "When last seen", fields: [
-                Field("Memory", Format.bytes(live.memoryBytes)),
-                Field("CPU time", Format.duration(live.cpuSeconds)),
-                Field("Reading", time(live.seen) ?? "–"),
-            ]))
+            var f: [Field] = []
+            if live.memoryBytes > 0 { f.append(Field("Memory", Format.bytes(live.memoryBytes))) }
+            if live.cpuSeconds > 0 { f.append(Field("CPU time", Format.duration(live.cpuSeconds))) }
+            f.append(Field("Reading", time(live.seen) ?? "–"))
+            groups.append(FieldGroup(title: run.state == .running ? "Now" : "When last seen", fields: f))
         }
 
         if let u = run.end?.usage {
-            var f = [Field("Peak memory", Format.bytes(u.memoryPeakBytes)),
-                     Field("CPU time", Format.duration(u.cpuSeconds))]
+            var f: [Field] = []
+            if u.memoryPeakBytes > 0 { f.append(Field("Peak memory", Format.bytes(u.memoryPeakBytes))) }
+            if u.cpuSeconds > 0 { f.append(Field("CPU time", Format.duration(u.cpuSeconds))) }
             if let d = u.discarded {
                 f.append(Field("Peak in /tmp", Format.bytes(d.tmpPeakBytes)))
                 f.append(Field("Peak written", Format.bytes(d.overlayPeakBytes)))
@@ -122,11 +126,11 @@ public struct RunDetail: Sendable, Hashable {
                 // container's memory limit, which a VM does not have.
                 let vm = run.submit?.target == Submit.macOS
                 if !vm { f.append(Field("Memory limit", Format.bytes(s.memoryLimitBytes))) }
-                if let used = s.usedGibMinutes { f.append(Field("Used", String(format: "%.1f GiB·min", used))) }
+                if let used = s.usedGibMinutes, used > 0 { f.append(Field("Used", String(format: "%.1f GiB·min", used))) }
                 if !vm { f.append(Field("Reserved", String(format: "%.1f GiB·min", s.reservedGibMinutes))) }
-                f.append(Field("CPU", String(format: "%.1f core·min", s.coreMinutes)))
+                if s.coreMinutes > 0 { f.append(Field("CPU", String(format: "%.1f core·min", s.coreMinutes))) }
             }
-            groups.append(FieldGroup(title: "Usage", fields: f))
+            if !f.isEmpty { groups.append(FieldGroup(title: "Usage", fields: f)) }
         }
 
         if let s = run.submit {

@@ -35,6 +35,16 @@ func TestUsageReport(t *testing.T) {
 			usage: base(),
 			want:  []string{used},
 		},
+		// A native macOS run measures memory and no CPU: no 0s of CPU time.
+		"memory only": {
+			usage: &runner.RunUsage{MemoryPeakBytes: 2 * gib},
+			want:  []string{"allmyram: run " + run + " used 2.0 GiB of memory at its peak"},
+		},
+		"figures of 0": {usage: &runner.RunUsage{}},
+		"CPU only": {
+			usage: &runner.RunUsage{CPUSeconds: 90},
+			want:  []string{"allmyram: run " + run + " used 1m30s of CPU time"},
+		},
 		// Nothing notable: the figures, and no advice.
 		"quiet": {
 			usage: withDiscarded(runner.Discarded{TmpPeakBytes: 5 * mib, OverlayPeakBytes: 30 * mib}),

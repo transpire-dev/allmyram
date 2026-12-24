@@ -284,6 +284,19 @@ in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM,
 which is all the memory a native job can have, whatever `HOARDABLE` says.
 A native job takes no memory limit: `run` refuses `--memory` with
 `--target macos`.
+
+A native run's memory figure (`MEMORY` in `allmyram runs`,
+`memory_peak_bytes` in its usage) is the largest of samples the runner
+takes once a second while the job runs. Each sample sums the resident
+memory of every guest process that was not running just before the job
+started, leaving out the sampling call's own processes, so macOS itself is
+left out and what launchd starts for the job is counted. A spike between
+samples can be missed, a page shared between processes counts once for
+each, and a system service that starts during the run is counted. A very
+short job may have no figure. The samples also give the run's used
+GiB-minutes. A native run measures no CPU: its `cpu_seconds` and core-minutes
+are 0, and `run`'s usage line and Hoard leave CPU time out.
+
 The runner stops idle Lima first. Active Linux jobs prevent a native start.
 While the native VM is reserved, the runner refuses other starts. After
 teardown, the next Linux job can start Lima again. There is no wait queue.

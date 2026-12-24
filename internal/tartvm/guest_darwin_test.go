@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -799,17 +800,25 @@ func TestGuestStopJobWithNoGroup(t *testing.T) {
 	}
 }
 
-// fakeTart stands in for tart: it records each guest command's name and
-// runs it on this host, failing the one named in FAKE_TART_FAIL.
+// fakeTart stands in for tart: it lists no guests, records each guest
+// command's name and runs it on this host, failing the one named in
+// FAKE_TART_FAIL, hanging in the one in FAKE_TART_HANG (noted in the log
+// file's name with .hung added), and answering the
+// one in FAKE_TART_STUB with the contents of the file FAKE_TART_STUB_OUT.
+// The one in FAKE_TART_HANG_HELD hangs too, with a child of its own that
+// keeps its stdout open after it is killed, as a child of tart's could.
 func fakeTart(t *testing.T, fail string) (tart, log string) {
 	t.Helper()
 	dir := t.TempDir()
 	tart, log = filepath.Join(dir, "tart"), filepath.Join(dir, "calls")
 	script := `#!/bin/bash
+[ "$1" = list ] && { echo '[]'; exit 0; }
 [ "$1" = exec ] || exit 64
 echo "$6" >> "$FAKE_TART_LOG"
 [ "$6" = "$FAKE_TART_FAIL" ] && exit 1
-[ "$6" = "$FAKE_TART_HANG" ] && exec /bin/sleep 30
+[ "$6" = "$FAKE_TART_HANG" ] && { echo "$6" >> "$FAKE_TART_LOG.hung"; exec /bin/sleep 30; }
+[ "$6" = "$FAKE_TART_HANG_HELD" ] && { /bin/sleep 5 & wait; exit 1; }
+[ "$6" = "$FAKE_TART_STUB" ] && exec /bin/cat "$FAKE_TART_STUB_OUT"
 shift 2
 exec "$@"
 `
@@ -819,6 +828,8 @@ exec "$@"
 	t.Setenv("FAKE_TART_LOG", log)
 	t.Setenv("FAKE_TART_FAIL", fail)
 	t.Setenv("FAKE_TART_HANG", "")
+	t.Setenv("FAKE_TART_HANG_HELD", "")
+	t.Setenv("FAKE_TART_STUB", "")
 	return tart, log
 }
 
@@ -936,5 +947,218 @@ func TestGuestStopJobMidUnpack(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dest, "artifacts")); err != nil || !info.IsDir() {
 		t.Errorf("no artifacts directory for the archive: %v", err)
+	}
+}
+
+// TestGuestListsProcessesBeforeTheJob: the run script lists the guest's
+// processes before it starts the job: the list holds processes already
+// running and not the job.
+func TestGuestListsProcessesBeforeTheJob(t *testing.T) {
+	t.Parallel()
+	dest := unpackEmpty(t)
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest, "sh", "-c", `printf %s $$ > jobpid; sleep 0.5`)
+	if err := runLogged(cmd, filepath.Join(t.TempDir(), "run.log")); err != nil {
+		t.Fatal(err)
+	}
+	jobPID, err := os.ReadFile(filepath.Join(dest, "work", "jobpid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := listedPIDs(t, filepath.Join(dest, "before.pids"))
+	if !listed[strconv.Itoa(os.Getpid())] {
+		t.Errorf("before.pids leaves out the test's own process %d", os.Getpid())
+	}
+	if listed[string(jobPID)] {
+		t.Errorf("before.pids holds the job's process %s", jobPID)
+	}
+}
+
+// TestGuestRunsTheJobWithoutAList: a list that can't be written (here a
+// directory stands where it goes) leaves no list, still runs the job, and
+// puts nothing in the job's log.
+func TestGuestRunsTheJobWithoutAList(t *testing.T) {
+	t.Parallel()
+	dest := unpackEmpty(t)
+	if err := os.Mkdir(filepath.Join(dest, "before.pids.new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest, "touch", "ran")
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	if err := runLogged(cmd, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "work", "ran")); err != nil {
+		t.Errorf("the job did not run: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "status")); err != nil || string(b) != "0" {
+		t.Errorf("status %q %v, want 0", b, err)
+	}
+	assertNoFile(t, filepath.Join(dest, "before.pids"))
+	assertLog(t, logPath, "", "")
+}
+
+func listedPIDs(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := map[string]bool{}
+	for _, f := range strings.Fields(string(data)) {
+		pids[f] = true
+	}
+	return pids
+}
+
+// listEveryPIDBut writes a before.pids that holds every process ID macOS
+// can give (it never gives one above 99999) except those in unlisted, so
+// that only those count as new: a test measures only what it started,
+// whatever else this machine starts meanwhile.
+func listEveryPIDBut(t *testing.T, dest string, unlisted ...int) {
+	t.Helper()
+	var list bytes.Buffer
+	for pid := range 100000 {
+		if !slices.Contains(unlisted, pid) {
+			fmt.Fprintf(&list, "%5d\n", pid)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dest, "before.pids"), list.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// guestMemorySum runs memoryScript on this host as the guest would and
+// returns what it printed.
+func guestMemorySum(t *testing.T, dest string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "/bin/bash", "-ec", memoryScript, "memory", dest).Output()
+	if err != nil {
+		t.Fatalf("memory script: %v", err)
+	}
+	return string(out)
+}
+
+func guestMemoryBytes(t *testing.T, dest string) int64 {
+	t.Helper()
+	said := guestMemorySum(t, dest)
+	n, err := strconv.ParseInt(strings.TrimSpace(said), 10, 64)
+	if err != nil {
+		t.Fatalf("memory script printed %q: %v", said, err)
+	}
+	return n
+}
+
+// residentBytes is the summed resident memory ps reports for the
+// processes which picks out: "-A" for every one, "-p", ID for one.
+func residentBytes(t *testing.T, which ...string) int64 {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "/bin/ps", append([]string{"-o", "rss="}, which...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum int64
+	for _, f := range strings.Fields(string(out)) {
+		kib, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			t.Fatalf("ps rss %q: %v", f, err)
+		}
+		sum += kib << 10
+	}
+	return sum
+}
+
+// TestGuestMemoryCountsOnlyNewProcesses: the sum covers a process that is
+// not on the list, at the resident size ps gives it, and none of those on
+// it.
+func TestGuestMemoryCountsOnlyNewProcesses(t *testing.T) {
+	t.Parallel()
+	dest := t.TempDir()
+	ready := filepath.Join(dest, "ready")
+	child := exec.Command("/usr/bin/perl", "-e", `$x = "a" x (64 << 20); open(F, ">", $ARGV[0]) or die; close F; sleep 30`, ready)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the child never set up its memory")
+		}
+	}
+	held := residentBytes(t, "-p", strconv.Itoa(child.Process.Pid))
+	if held < 64<<20 {
+		t.Fatalf("the child holds %d bytes, want at least 64 MiB", held)
+	}
+	listEveryPIDBut(t, dest, child.Process.Pid)
+	sum := guestMemoryBytes(t, dest)
+	if sum < held*9/10 || sum > held*11/10 {
+		t.Fatalf("sum %d, want about the child's %d", sum, held)
+	}
+	if all := residentBytes(t, "-A"); sum >= all {
+		t.Fatalf("sum %d, want less than every process's %d", sum, all)
+	}
+	listEveryPIDBut(t, dest)
+	if sum := guestMemoryBytes(t, dest); sum != 0 {
+		t.Fatalf("with the child listed the sum is %d, want 0", sum)
+	}
+}
+
+// TestGuestMemoryLeavesOutItself: the measuring call's own bash, the ps
+// and awk it starts, and the processes that started that bash, which may
+// all have begun after the list, count for nothing; a new process that is
+// none of those counts. The program is fed a process table, since a real
+// one measured on this machine would count whatever else it starts.
+func TestGuestMemoryLeavesOutItself(t *testing.T) {
+	t.Parallel()
+	list := filepath.Join(t.TempDir(), "before.pids")
+	if err := os.WriteFile(list, []byte("    0\n    1\n  100\n  200\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// pid ppid rss, in KiB: 0, 1, 100 and 200 are on the list; 150 started
+	// the measuring bash 160, which started ps 170 and awk 171; the job 300
+	// and its child 301 are new.
+	table := `    0     0     1
+    1     0  1000
+  100     1  2000
+  150   100     4
+  160   150     8
+  170   160    16
+  171   160    32
+  200     1   256
+  300     1    64
+  301   300   128
+`
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/awk", "-v", "self=160", "-v", "list="+list, memorySum)
+	cmd.Stdin = strings.NewReader(table)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(out), fmt.Sprintf("%d\n", (64+128)<<10); got != want {
+		t.Fatalf("sum %q, want %q: only the job and its child", got, want)
+	}
+}
+
+// TestGuestMemoryWithoutTheList: before the job starts there is no list,
+// and the script says nothing; nor does it for a list the job emptied or
+// wrote something other than process IDs into.
+func TestGuestMemoryWithoutTheList(t *testing.T) {
+	t.Parallel()
+	dest := t.TempDir()
+	if said := guestMemorySum(t, dest); said != "" {
+		t.Errorf("with no list the script printed %q, want nothing", said)
+	}
+	for _, list := range []string{"", "invalid\n", "    1\n  100\nx\n", "1 2\n"} {
+		if err := os.WriteFile(filepath.Join(dest, "before.pids"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if said := guestMemorySum(t, dest); said != "" {
+			t.Errorf("with the list %q the script printed %q, want nothing", list, said)
+		}
 	}
 }
