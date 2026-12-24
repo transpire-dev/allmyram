@@ -52,6 +52,9 @@ type run struct {
 	finished chan struct{}
 	final    warden.StatusResponse
 	status   warden.StatusResponse
+	// memory and peak are the latest and the largest of the guest's
+	// memory sums for the job, in bytes; b.mu guards them.
+	memory, peak int64
 }
 
 func (b *Backend) command(ctx context.Context, args ...string) *exec.Cmd {
@@ -267,18 +270,46 @@ func guestState(exit int, err error, path string) warden.StatusResponse {
 	return st
 }
 
-func (b *Backend) Status(_ context.Context, id string) (warden.StatusResponse, error) {
+// Status answers for the current run. While its job is in flight, each
+// poll asks the guest for the job's memory, without b.mu held, bounded by
+// ctx; a call that fails or runs out ctx leaves the last figures. A sample
+// that comes back after its run stopped being the current one is dropped.
+func (b *Backend) Status(ctx context.Context, id string) (warden.StatusResponse, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	r := b.current
 	if r == nil || r.id != id {
 		return warden.StatusResponse{State: warden.StateUnknown}, nil
 	}
+	if st, done := r.answer(); done || st.State != warden.StateRunning {
+		return st, nil
+	}
+	b.mu.Unlock()
+	sum, ok := b.guestMemory(ctx, r.id, r.guestDir)
+	b.mu.Lock()
+	if b.current != r {
+		return warden.StatusResponse{State: warden.StateUnknown}, nil
+	}
+	if ok {
+		r.memory, r.peak = sum, max(r.peak, sum)
+	}
+	st, _ := r.answer()
+	return st, nil
+}
+
+// answer is the run's status with its memory figures, and whether its job
+// has finished; a finished job has a peak and no current figure. b.mu must
+// be held.
+func (r *run) answer() (warden.StatusResponse, bool) {
 	select {
 	case <-r.finished:
-		return r.final, nil
+		st := r.final
+		st.MemoryPeak = r.peak
+		return st, true
 	default:
-		return r.status, nil
+		st := r.status
+		st.MemoryCurrent, st.MemoryPeak = r.memory, r.peak
+		return st, false
 	}
 }
 
@@ -354,6 +385,7 @@ func (b *Backend) Stop(ctx context.Context, id string) (warden.StopResponse, err
 	if r == nil || r.id != id {
 		return resp, nil
 	}
+	resp.MemoryPeak = r.peak
 	if r.cancel != nil {
 		r.cancel()
 		for _, done := range []chan struct{}{r.done, r.finished} {

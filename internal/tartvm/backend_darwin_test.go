@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -144,5 +145,167 @@ func TestRemoveLogs(t *testing.T) {
 		if err := b.RemoveLogs(ctx, id); err == nil {
 			t.Errorf("RemoveLogs(%q) succeeded", id)
 		}
+	}
+}
+
+// runningBackend is a Backend whose current run's job is in flight, with
+// the guest's memory call answered by the file it returns.
+func runningBackend(t *testing.T) (b *Backend, answer, calls string) {
+	t.Helper()
+	tart, calls := fakeTart(t, "")
+	answer = filepath.Join(t.TempDir(), "memory")
+	t.Setenv("FAKE_TART_STUB", "memory")
+	t.Setenv("FAKE_TART_STUB_OUT", answer)
+	b = nativeBackend(t, tart, t.TempDir())
+	b.current.status = warden.StatusResponse{State: warden.StateRunning, LogPath: "run.log"}
+	b.current.finished = make(chan struct{})
+	return b, answer, calls
+}
+
+func guestAnswers(t *testing.T, path, text string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func pollMemory(t *testing.T, ctx context.Context, b *Backend) warden.StatusResponse {
+	t.Helper()
+	st, err := b.Status(ctx, b.current.id)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	return st
+}
+
+// TestStatusReportsGuestMemory: a poll of a running native job answers
+// with the sum the guest measured, and no CPU.
+func TestStatusReportsGuestMemory(t *testing.T) {
+	b, answer, _ := runningBackend(t)
+	guestAnswers(t, answer, "1073741824\n")
+	st := pollMemory(t, t.Context(), b)
+	want := warden.StatusResponse{State: warden.StateRunning, LogPath: "run.log", Usage: warden.Usage{MemoryCurrent: 1 << 30, MemoryPeak: 1 << 30}}
+	if st != want {
+		t.Fatalf("Status = %+v, want %+v", st, want)
+	}
+}
+
+// TestStatusKeepsThePeak: the peak is the largest sum so far, the current
+// figure the latest.
+func TestStatusKeepsThePeak(t *testing.T) {
+	b, answer, _ := runningBackend(t)
+	guestAnswers(t, answer, "300\n")
+	pollMemory(t, t.Context(), b)
+	guestAnswers(t, answer, "100\n")
+	if st := pollMemory(t, t.Context(), b); st.MemoryCurrent != 100 || st.MemoryPeak != 300 {
+		t.Fatalf("second Status usage = %+v, want current 100, peak 300", st.Usage)
+	}
+}
+
+// TestStatusKeepsFiguresWhenTheGuestCallFails: a guest call that fails,
+// says nothing, says something that is not a size, or outlasts the poll is
+// a missing sample: the poll answers with the last figures and no error.
+func TestStatusKeepsFiguresWhenTheGuestCallFails(t *testing.T) {
+	b, answer, _ := runningBackend(t)
+	guestAnswers(t, answer, "300\n")
+	pollMemory(t, t.Context(), b)
+	want := warden.Usage{MemoryCurrent: 300, MemoryPeak: 300}
+
+	t.Setenv("FAKE_TART_FAIL", "memory")
+	if st := pollMemory(t, t.Context(), b); st.Usage != want || st.State != warden.StateRunning {
+		t.Errorf("after a failed call: %+v, want the running job with %+v", st, want)
+	}
+	t.Setenv("FAKE_TART_FAIL", "")
+	for _, said := range []string{"", "12x\n", "-5\n", "1 2\n"} {
+		guestAnswers(t, answer, said)
+		if st := pollMemory(t, t.Context(), b); st.Usage != want {
+			t.Errorf("after the guest said %q: %+v, want %+v", said, st.Usage, want)
+		}
+	}
+
+	t.Setenv("FAKE_TART_HANG", "memory")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	st := pollMemory(t, ctx, b)
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("a hanging guest call held the poll for %v", d)
+	}
+	if st.Usage != want {
+		t.Errorf("after a hanging call: %+v, want %+v", st.Usage, want)
+	}
+
+	// The runner's main poll passes its own lifetime's context, which has
+	// no deadline: the call is bounded all the same.
+	start = time.Now()
+	st = pollMemory(t, t.Context(), b)
+	if d := time.Since(start); d > memoryCallLimit+2*time.Second {
+		t.Errorf("a hanging guest call held a poll with no deadline for %v", d)
+	}
+	if st.Usage != want {
+		t.Errorf("after a hanging call with no deadline: %+v, want %+v", st.Usage, want)
+	}
+}
+
+// TestFinishedStatusAndStopCarryThePeak: once the job has finished, the
+// poll answers with its final state and the peak without asking the guest,
+// and Stop reports the same peak.
+func TestFinishedStatusAndStopCarryThePeak(t *testing.T) {
+	b, answer, calls := runningBackend(t)
+	guestAnswers(t, answer, "300\n")
+	pollMemory(t, t.Context(), b)
+	guestAnswers(t, answer, "100\n")
+	pollMemory(t, t.Context(), b)
+	r := b.current
+	r.final = guestState(0, nil, "run.log")
+	close(r.finished)
+	st := pollMemory(t, t.Context(), b)
+	if st.State != warden.StateExited || st.MemoryPeak != 300 {
+		t.Errorf("finished Status = %+v, want exited with peak 300", st)
+	}
+	if got, err := os.ReadFile(calls); err != nil || string(got) != "memory\nmemory\n" {
+		t.Errorf("guest commands %q (%v), want none after the job finished", got, err)
+	}
+	resp, err := b.Stop(t.Context(), r.id)
+	if err != nil || resp.MemoryPeak != 300 {
+		t.Errorf("Stop = %+v, %v; want peak 300", resp, err)
+	}
+}
+
+// TestStatusSampleDoesNotLandOnAnotherRun: a sample that comes back after
+// its run was stopped and another took the guest, even under the same ID,
+// is dropped.
+func TestStatusSampleDoesNotLandOnAnotherRun(t *testing.T) {
+	b, answer, calls := runningBackend(t)
+	if err := syscall.Mkfifo(answer, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	first := b.current
+	polled := make(chan warden.StatusResponse, 1)
+	go func() {
+		st, _ := b.Status(t.Context(), first.id)
+		polled <- st
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if got, _ := os.ReadFile(calls); string(got) == "memory\n" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the poll never asked the guest")
+		}
+	}
+	next := &run{id: first.id, guestDir: first.guestDir, status: first.status, finished: make(chan struct{})}
+	b.mu.Lock()
+	b.setCurrent(next)
+	b.mu.Unlock()
+	guestAnswers(t, answer, "500\n") // blocks until the guest call reads it
+	st := <-polled
+	if st.MemoryCurrent != 0 || st.MemoryPeak != 0 {
+		t.Errorf("Status = %+v, want no figures from the earlier run's sample", st)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if next.memory != 0 || next.peak != 0 || first.memory != 0 || first.peak != 0 {
+		t.Errorf("the sample landed: next %d/%d, earlier %d/%d", next.memory, next.peak, first.memory, first.peak)
 	}
 }

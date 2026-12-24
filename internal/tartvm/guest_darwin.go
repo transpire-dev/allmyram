@@ -42,6 +42,12 @@ cd "$1/work"
 // stopped by TERM would. wait's stderr is hidden: with job control on,
 // bash reports a job ended by a signal there, and it would read as the
 // job's own output.
+//
+// Just before the job starts, the guest's process IDs go in before.pids,
+// for memoryScript to leave out. The list is written whole under another
+// name and moved into place, so memoryScript never reads half of one. A
+// list that can't be made is no reason to fail the job: the run then has
+// no memory figure.
 const runScript = `
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 dir=$1
@@ -49,6 +55,7 @@ shift
 export ALLMYRAM_ARTIFACTS="$dir/artifacts"
 cd "$dir/work"
 /bin/mkdir "$dir/started" 2>/dev/null || { printf 143 > "$dir/status"; exit 0; }
+/bin/ps -A -o pid= > "$dir/before.pids.new" && /bin/mv -f "$dir/before.pids.new" "$dir/before.pids" || true
 set -m
 (exec -- "$@") </dev/null &
 job=$!
@@ -59,6 +66,35 @@ status=0
 wait "$job" 2>/dev/null || status=$?
 printf '%d' "$status" > "$dir/status"
 `
+
+// memoryScript prints the summed resident memory, in bytes, of every guest
+// process whose ID is not in $1/before.pids, or nothing when there is no
+// list: before the job starts, or when the job removed or emptied it. ps
+// reports rss in KiB. pipefail fails the call when ps does, rather than
+// letting awk sum nothing into a 0 that reads as a measurement.
+const memoryScript = `
+set -o pipefail
+/bin/ps -A -o pid=,ppid=,rss= | /usr/bin/awk -v self=$$ -v list="$1/before.pids" '` + memorySum + `'
+`
+
+// memorySum is memoryScript's awk program. It reads lines of pid, ppid
+// and rss in KiB, with self the measuring bash and list the before.pids
+// file. The measuring call's own processes are left out: self, the ps and
+// awk it starts (their parent is self), and whatever started self for the
+// call, its ancestors, which may have begun after the list. The walk up
+// stops at a process already seen, so a parent loop (pid 0 is its own
+// parent) ends it.
+const memorySum = `
+BEGIN { while ((getline line < list) > 0) if (split(line, f, " ") > 0) { before[f[1]] = 1; listed++ } }
+{ parent[$1] = $2; rss[$1] = $3 }
+END {
+  if (!listed || !NR) exit
+  skip[self] = 1
+  for (p = parent[self]; (p in parent) && !(p in skip); p = parent[p]) skip[p] = 1
+  sum = 0
+  for (pid in rss) if (!(pid in before) && !(pid in skip) && parent[pid] != self) sum += rss[pid]
+  printf "%.0f\n", sum * 1024
+}`
 
 // stopJobScript ends the job's process group: TERM, then, after $2 tenths
 // of a second, KILL. Optional $3 bounds the 0.1s wait iterations for
@@ -142,6 +178,36 @@ const maxGuestTrailer = 64 << 10
 // guestWaitDelay bounds how long Wait waits for a guest command's pipes
 // once it has exited or been killed: a tart child can hold them open.
 var guestWaitDelay = 5 * time.Second
+
+// memoryCallLimit bounds a memory call even when its context has no
+// deadline, as the runner's main status poll's has not: a guest that does
+// not answer must not hold up the poll that notices a run's end. It is the
+// runner's poll interval; the call takes about 20 ms on a real guest.
+const memoryCallLimit = time.Second
+
+// memoryWaitDelay bounds how long a memory call waits for its pipes once
+// it has exited or been killed.
+const memoryWaitDelay = 100 * time.Millisecond
+
+// guestMemory asks the guest for memoryScript's sum for the run whose
+// directory is dir. Any failure, including ctx ending or the call
+// outlasting memoryCallLimit, and any answer that is not a size, is a
+// missing sample (ok false).
+func (b *Backend) guestMemory(ctx context.Context, vm, dir string) (bytes int64, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, memoryCallLimit)
+	defer cancel()
+	cmd := b.command(ctx, "exec", vm, "/bin/bash", "-ec", memoryScript, "memory", dir)
+	cmd.WaitDelay = memoryWaitDelay
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(strings.TrimSuffix(string(out), "\n"), 10, 64)
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
 
 // newGuestDir names a fresh directory for a run on the guest disk.
 func newGuestDir() string {
