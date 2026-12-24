@@ -102,6 +102,17 @@ reference say what a native run's figure is: sampled each second, summed
 resident memory of processes that began after the job, macOS itself left
 out. The sink-queries `usage` note and the changelog follow.
 
+## Changed while building
+
+Review found that a guest call inside `Status` sits on the path that decides
+when a run ends: a slow call could shift a time-limit or cancel decision. So
+the backend samples on its own one-second loop, in the runner process, while
+the job runs, and `Status` answers from the figures it has kept. Sampling
+ends before artifacts are collected. Nothing runs in the guest between
+samples, and the runner's poll still carries the figures, so the rest of
+this design stands. Each sample keeps at most 32 bytes of the guest's
+answer. A live figure of 0 is also shown as no figure.
+
 ## Limits to state in the docs
 
 - A spike between two polls can be missed, and a job shorter than a poll
