@@ -60,7 +60,10 @@ runs.
   after any stop that wasn't a clean shutdown, and after a failed start-up
   egress self-check, which it then runs again.
 - **Size.** `vm_cpus` (default 4) and `vm_memory` (default `8GiB`) in
-  `runner.json`.
+  `runner.json`. A job cannot have more memory than the VM has, whatever
+  `HOARDABLE` says: the runner accepts a `--memory` above `vm_memory`
+  without a word, and the VM's memory, less what the VM's own system
+  uses, is then the most the job can have.
 - **Job data disk.** A 100 GiB sparse Lima disk, `allmyram-data`, formatted
   XFS in the VM and mounted at `/var/lib/allmyram/warden`. Lima keeps it
   apart from the instance, so it survives a recreate. There is no
@@ -169,7 +172,8 @@ differs from a Linux runner:
   warden runs inside the VM) or pressure stall percentages, which macOS
   does not have. Because the host cannot yet measure the VM, hoardable
   memory (`TOTAL`) does not add back what running jobs hold, as it does on
-  Linux: it falls while a job runs. See
+  Linux: it falls while a job runs. For the same reason idle cores count
+  the CPU the VM uses, its jobs' included, as busy. See
   [Heartbeat metrics](linux-runner.md#heartbeat-metrics).
 
 ## Host tools
@@ -276,7 +280,9 @@ allmyram run --runner macbook --target macos -- /usr/bin/xcodebuild -version
 ```
 
 A native job runs its argument vector at the root of the submitted snapshot
-in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM.
+in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM,
+which is all the memory a native job can have, whatever `--memory` or
+`HOARDABLE` says.
 The runner stops idle Lima first. Active Linux jobs prevent a native start.
 While the native VM is reserved, the runner refuses other starts. After
 teardown, the next Linux job can start Lima again. There is no wait queue.

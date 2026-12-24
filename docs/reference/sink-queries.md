@@ -58,7 +58,7 @@ One row per runner with a heartbeat in the window, by runner name.
 | `uptime_seconds` | how long the runner had run at that heartbeat |
 | `hoardable_bytes` | bytes of memory the runner lends to jobs in all, counting what its running jobs hold, at its latest heartbeat. A Mac runner adds nothing back for what its running jobs hold, so its figure can fall while a job runs. Null when that heartbeat could not read the host, whatever earlier ones read |
 | `available_for_jobs_bytes` | bytes of that memory left for new jobs, at its latest heartbeat; null as above, and when that heartbeat came from an older runner |
-| `idle_cores` | average idle cores since the heartbeat before; null as above, and when that heartbeat had no reading of them: a runner's first, or one whose host CPU tick counters did not advance. An older runner's first heartbeat gives 0 instead |
+| `idle_cores` | average idle cores since the last heartbeat whose host CPU ticks advanced, which is the heartbeat before unless ticks repeated; null as above, and when that heartbeat had no reading of them: a runner's first, or one whose host CPU tick counters did not advance. An older runner's first heartbeat gives 0 instead |
 | `memory_pressure_some` | memory pressure stall, `some`, 10-second average, in percent; null as above, and from a Mac runner |
 | `memory_pressure_level` | a Mac runner's memory pressure level: `normal`, `warn` or `critical`; null as above, and from a Linux runner. A sink older than it leaves the key out |
 | `cpu_pressure_some` | CPU pressure stall, `some`, 10-second average, in percent; null as above, and from a Mac runner |
@@ -110,6 +110,11 @@ idle, how much jobs used. Runs count in the window they end in.
 | `idle_core_hours` | idle CPU over the window, in core-hours; null with no heartbeat in the window |
 | `used_core_hours` | CPU jobs used, in core-hours |
 | `used_of_idle_cpu` | `used_core_hours` over `idle_core_hours`, as a fraction; null when that is null or 0 |
+
+For a Mac runner, `used_of_hoardable` and `used_of_idle_cpu` overstate: its
+hoardable and idle sums leave out the memory and CPU its jobs used, which
+the VM holds. A native macOS run reports no memory or CPU use, so it adds 0
+to `used_gib_hours` and `used_core_hours`.
 
 ### `output`
 
