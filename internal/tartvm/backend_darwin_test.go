@@ -272,18 +272,19 @@ func TestFinishedStatusAndStopCarryThePeak(t *testing.T) {
 	}
 }
 
-// TestStatusSampleDoesNotLandOnAnotherRun: a sample that comes back after
-// its run was stopped and another took the guest, even under the same ID,
-// is dropped.
-func TestStatusSampleDoesNotLandOnAnotherRun(t *testing.T) {
-	b, answer, calls := runningBackend(t)
+// pollHeldByGuest starts a poll of b's current run whose guest call waits
+// on the FIFO at answer, and returns once the call has been made. say then
+// answers the call with text and returns what the poll answered; it fails
+// the test, rather than waiting for ever, when the call has gone.
+func pollHeldByGuest(t *testing.T, b *Backend, answer, calls string) (say func(text string) warden.StatusResponse) {
+	t.Helper()
 	if err := syscall.Mkfifo(answer, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	first := b.current
 	polled := make(chan warden.StatusResponse, 1)
+	id := b.current.id
 	go func() {
-		st, _ := b.Status(t.Context(), first.id)
+		st, _ := b.Status(t.Context(), id)
 		polled <- st
 	}()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -294,18 +295,86 @@ func TestStatusSampleDoesNotLandOnAnotherRun(t *testing.T) {
 			t.Fatal("the poll never asked the guest")
 		}
 	}
+	return func(text string) warden.StatusResponse {
+		t.Helper()
+		// A non-blocking open finds no reader, rather than waiting for
+		// one, once the guest call has gone.
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			f, err := os.OpenFile(answer, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err == nil {
+				_, err = f.WriteString(text)
+				if err = errors.Join(err, f.Close()); err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+			if !errors.Is(err, syscall.ENXIO) {
+				t.Fatal(err)
+			}
+			select {
+			case st := <-polled:
+				t.Fatalf("the poll answered %+v before the guest did", st)
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the guest call never read its answer")
+			}
+		}
+		select {
+		case st := <-polled:
+			return st
+		case <-time.After(5 * time.Second):
+			t.Fatal("the poll did not answer after the guest did")
+			return warden.StatusResponse{}
+		}
+	}
+}
+
+// lockWithin takes b.mu, failing the test if a poll keeps it.
+func lockWithin(t *testing.T, b *Backend) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); !b.mu.TryLock(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a poll held the backend's lock across its guest call")
+		}
+	}
+}
+
+// TestStatusSampleDoesNotLandOnAnotherRun: a sample that comes back after
+// its run was stopped and another took the guest, even under the same ID,
+// is dropped.
+func TestStatusSampleDoesNotLandOnAnotherRun(t *testing.T) {
+	b, answer, calls := runningBackend(t)
+	first := b.current
+	say := pollHeldByGuest(t, b, answer, calls)
 	next := &run{id: first.id, guestDir: first.guestDir, status: first.status, finished: make(chan struct{})}
-	b.mu.Lock()
+	lockWithin(t, b)
 	b.setCurrent(next)
 	b.mu.Unlock()
-	guestAnswers(t, answer, "500\n") // blocks until the guest call reads it
-	st := <-polled
-	if st.MemoryCurrent != 0 || st.MemoryPeak != 0 {
+	if st := say("500\n"); st.MemoryCurrent != 0 || st.MemoryPeak != 0 {
 		t.Errorf("Status = %+v, want no figures from the earlier run's sample", st)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if next.memory != 0 || next.peak != 0 || first.memory != 0 || first.peak != 0 {
 		t.Errorf("the sample landed: next %d/%d, earlier %d/%d", next.memory, next.peak, first.memory, first.peak)
+	}
+}
+
+// TestStatusAnswersAsTheGuestCallBegan: a job that finishes while a poll
+// waits on the guest is still running in that poll's answer, so that the
+// runner sees a time limit that passed meanwhile before it sees the exit;
+// the next poll reports the exit, with the sample in its peak.
+func TestStatusAnswersAsTheGuestCallBegan(t *testing.T) {
+	b, answer, calls := runningBackend(t)
+	r := b.current
+	say := pollHeldByGuest(t, b, answer, calls)
+	r.final = guestState(0, nil, "run.log")
+	close(r.finished)
+	if st := say("500\n"); st.State != warden.StateRunning || st.MemoryPeak != 500 {
+		t.Errorf("the poll held by the guest answered %+v, want running with peak 500", st)
+	}
+	if st := pollMemory(t, t.Context(), b); st.State != warden.StateExited || st.MemoryPeak != 500 {
+		t.Errorf("the next poll answered %+v, want exited with peak 500", st)
 	}
 }

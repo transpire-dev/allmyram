@@ -69,7 +69,8 @@ printf '%d' "$status" > "$dir/status"
 
 // memoryScript prints the summed resident memory, in bytes, of every guest
 // process whose ID is not in $1/before.pids, or nothing when there is no
-// list: before the job starts, or when the job removed or emptied it. ps
+// list: before the job starts, or when the job removed, emptied or
+// garbled it. ps
 // reports rss in KiB. pipefail fails the call when ps does, rather than
 // letting awk sum nothing into a 0 that reads as a measurement.
 const memoryScript = `
@@ -83,9 +84,15 @@ set -o pipefail
 // awk it starts (their parent is self), and whatever started self for the
 // call, its ancestors, which may have begun after the list. The walk up
 // stops at a process already seen, so a parent loop (pid 0 is its own
-// parent) ends it.
+// parent) ends it. The job can rewrite the list: one with a line that is
+// not a process ID counts as no list.
 const memorySum = `
-BEGIN { while ((getline line < list) > 0) if (split(line, f, " ") > 0) { before[f[1]] = 1; listed++ } }
+BEGIN {
+  while ((getline line < list) > 0) {
+    if (line !~ /^ *[0-9]+ *$/) { listed = 0; break }
+    before[line + 0] = 1; listed++
+  }
+}
 { parent[$1] = $2; rss[$1] = $3 }
 END {
   if (!listed || !NR) exit

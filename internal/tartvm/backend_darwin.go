@@ -281,7 +281,8 @@ func (b *Backend) Status(ctx context.Context, id string) (warden.StatusResponse,
 	if r == nil || r.id != id {
 		return warden.StatusResponse{State: warden.StateUnknown}, nil
 	}
-	if st, done := r.answer(); done || st.State != warden.StateRunning {
+	st, done := r.answer()
+	if done || st.State != warden.StateRunning {
 		return st, nil
 	}
 	b.mu.Unlock()
@@ -293,7 +294,11 @@ func (b *Backend) Status(ctx context.Context, id string) (warden.StatusResponse,
 	if ok {
 		r.memory, r.peak = sum, max(r.peak, sum)
 	}
-	st, _ := r.answer()
+	// The state is the one seen before the call, even if the job finished
+	// during it: the runner checks its time limit between polls, so a job
+	// that ends after its limit passed is still reported as timed out. The
+	// next poll reports the exit.
+	st.MemoryCurrent, st.MemoryPeak = r.memory, r.peak
 	return st, nil
 }
 

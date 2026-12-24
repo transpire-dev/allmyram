@@ -1116,17 +1116,20 @@ func TestGuestMemoryLeavesOutItself(t *testing.T) {
 }
 
 // TestGuestMemoryWithoutTheList: before the job starts there is no list,
-// and the script says nothing; so does an empty list.
+// and the script says nothing; nor does it for a list the job emptied or
+// wrote something other than process IDs into.
 func TestGuestMemoryWithoutTheList(t *testing.T) {
 	t.Parallel()
 	dest := t.TempDir()
 	if said := guestMemorySum(t, dest); said != "" {
 		t.Errorf("with no list the script printed %q, want nothing", said)
 	}
-	if err := os.WriteFile(filepath.Join(dest, "before.pids"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if said := guestMemorySum(t, dest); said != "" {
-		t.Errorf("with an empty list the script printed %q, want nothing", said)
+	for _, list := range []string{"", "invalid\n", "    1\n  100\nx\n", "1 2\n"} {
+		if err := os.WriteFile(filepath.Join(dest, "before.pids"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if said := guestMemorySum(t, dest); said != "" {
+			t.Errorf("with the list %q the script printed %q, want nothing", list, said)
+		}
 	}
 }
