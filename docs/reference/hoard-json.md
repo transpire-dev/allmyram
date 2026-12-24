@@ -202,7 +202,7 @@ words that name `allmyram renew-day-key`.
 | `state` | `up`, `quiet` or `lost`, as below; null when the sink did not answer |
 | `last_heartbeat` | the time of its latest heartbeat; null when the sink has none from it in the last 7 days, or did not answer |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock; null as above |
-| `hoardable_bytes` | bytes of memory it lends to jobs in all at that heartbeat, counting what its running jobs hold; null as above, or when the heartbeat could not read the host |
+| `hoardable_bytes` | bytes of memory it lends to jobs in all at that heartbeat, counting what its running jobs hold. A Mac runner adds nothing back for what its running jobs hold, so its figure can fall while a job runs. Null as above, or when the heartbeat could not read the host |
 | `available_for_jobs_bytes` | bytes of that memory left for new jobs; null as `hoardable_bytes` is, and when the runner or the sink is older than this field, which the verdict then points out while the runner is up |
 | `active_runs` | the runs its latest heartbeat lists that have not ended, each `run_id`, `memory_bytes` and `cpu_seconds`; `[]` when none, or when the sink did not answer. For a runner that is not up they are as of `last_heartbeat`: unknown since then, not running |
 | `host_cert` | its host certificate, as the laptop last saw it on connecting |

@@ -339,6 +339,11 @@ select cast(runner as varchar) as runner,
            as idle_cores,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.memory.pressure' and "window" = 'some'
                                           and time_ns = latest) as double) as memory_pressure_some,
+       -- A Mac's level in place of Linux's percentages, as a word; any
+       -- value but 1, 2 or 4 is no level.
+       cast(case arg_max(value, time) filter (where name = 'allmyram.host.memory.pressure_level' and time_ns = latest)
+                when 1 then 'normal' when 2 then 'warn' when 4 then 'critical' end as varchar)
+           as memory_pressure_level,
        cast(arg_max(value, time) filter (where name = 'allmyram.host.cpu.pressure' and "window" = 'some'
                                           and time_ns = latest) as double) as cpu_pressure_some
 from (select *, max(time_ns) over (partition by runner) as latest

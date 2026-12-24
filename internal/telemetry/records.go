@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/hostmetrics"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -52,7 +53,11 @@ type Heartbeat struct {
 	At, PrevAt time.Time
 	Uptime     time.Duration
 
+	// The pressure percentages are Linux's stall averages. PressureLevel
+	// is a Mac's memory pressure level instead, and PressureUnknown on
+	// Linux: a heartbeat with a level has no percentages.
 	MemPressureSome, MemPressureFull, CPUPressureSome float64
+	PressureLevel                                     hostmetrics.PressureLevel
 	// Hoardable is the memory the runner lends to jobs in all, counting
 	// what they hold; AvailableForJobs is what is left of it for new jobs.
 	Hoardable, AvailableForJobs          int64
@@ -66,6 +71,12 @@ type Heartbeat struct {
 	// NoHost marks a heartbeat taken without a host reading: the host and
 	// process memory metrics are left out rather than sent as zeros.
 	NoHost bool
+	// NoIdleCores marks a heartbeat with no idle-cores reading: the first,
+	// which has no previous sample, and one whose CPU ticks did not
+	// advance since the previous sample, as macOS can give two reads under
+	// about a second apart the same ticks. The gauge is left out rather
+	// than sent as 0.
+	NoIdleCores bool
 }
 
 // RunEnd describes a finished run. Used GiB-minutes come from the status
@@ -130,16 +141,31 @@ func HeartbeatMetrics(r Resource, h Heartbeat) []byte {
 
 	metrics := []*metricspb.Metric{gauge("allmyram.runner.uptime", "s", d(h.Uptime.Seconds()))}
 	if !h.NoHost {
+		// A host that gives a pressure level (a Mac) has no stall
+		// percentages, and its warden runs inside the VM, out of the
+		// host's reading: each is left out rather than sent as 0. A host
+		// without a level has both.
+		stallsAndWarden := h.PressureLevel == hostmetrics.PressureUnknown
+		if stallsAndWarden {
+			metrics = append(metrics,
+				gauge("allmyram.host.memory.pressure", "%", d(h.MemPressureSome, window("some")), d(h.MemPressureFull, window("full"))),
+				gauge("allmyram.host.cpu.pressure", "%", d(h.CPUPressureSome, window("some"))))
+		} else {
+			metrics = append(metrics, gauge("allmyram.host.memory.pressure_level", "{level}", i(int64(h.PressureLevel))))
+		}
 		metrics = append(metrics,
-			gauge("allmyram.host.memory.pressure", "%", d(h.MemPressureSome, window("some")), d(h.MemPressureFull, window("full"))),
-			gauge("allmyram.host.cpu.pressure", "%", d(h.CPUPressureSome, window("some"))),
 			gauge("allmyram.host.memory.hoardable", "By", i(h.Hoardable)),
-			gauge("allmyram.host.memory.available_for_jobs", "By", i(h.AvailableForJobs)),
-			gauge("allmyram.host.cpu.idle_cores", "{core}", d(h.IdleCores)),
+			gauge("allmyram.host.memory.available_for_jobs", "By", i(h.AvailableForJobs)))
+		if !h.NoIdleCores {
+			metrics = append(metrics, gauge("allmyram.host.cpu.idle_cores", "{core}", d(h.IdleCores)))
+		}
+		metrics = append(metrics,
 			sum("allmyram.host.memory.hoardable_gib_minutes", "GiBy.min", d(h.HoardableGiBMinutes)),
 			sum("allmyram.host.cpu.idle_core_minutes", "{core}.min", d(h.IdleCoreMinutes)),
-			gauge("allmyram.runner.memory", "By", i(h.RunnerMemory)),
-			gauge("allmyram.warden.memory", "By", i(h.WardenMemory)))
+			gauge("allmyram.runner.memory", "By", i(h.RunnerMemory)))
+		if stallsAndWarden {
+			metrics = append(metrics, gauge("allmyram.warden.memory", "By", i(h.WardenMemory)))
+		}
 	}
 	metrics = append(metrics,
 		gauge("allmyram.shipper.ram", "By", i(h.Shipper.RAMBytes)),

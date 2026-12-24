@@ -73,6 +73,9 @@ jobs:
       # The go job runs on Linux, so this is the only place the darwin-only Go tests run.
       - name: Go tests (darwin)
         run: go test ./...
+      # The shipped Mac binary is built without cgo, where purego uses its own runtime shim, unlike the cgo build above.
+      - name: Host reader tests without cgo
+        run: CGO_ENABLED=0 go test ./internal/hostmetrics/ ./internal/telemetry/
       - name: Swift tests
         run: just app-test
       - name: Build app

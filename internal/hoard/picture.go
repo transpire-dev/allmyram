@@ -521,6 +521,13 @@ func (p *picture) runnersListing(runIDs map[string]bool, now time.Time) []Event 
 
 // health is the hoard's health as the picture has it at the laptop's now.
 func (p *picture) health(now time.Time) Health {
+	rows, active := p.sinkRows()
+	return healthOf(p.ex, now, SinkStatus{Name: p.sinkName, Asked: true, Answered: true}, sinkHostCert(p.ex, p.sinkName, now), rows, active, p.unheard)
+}
+
+// sinkRows are the runners and active rows the sink's queries would give
+// for the heartbeats the picture holds, in runner order.
+func (p *picture) sinkRows() ([]sinkquery.Runner, []sinkquery.ActiveRun) {
 	var rows []sinkquery.Runner
 	var active []sinkquery.ActiveRun
 	for _, name := range slices.Sorted(maps.Keys(p.runners)) {
@@ -529,7 +536,8 @@ func (p *picture) health(now time.Time) Health {
 		rows = append(rows, sinkquery.Runner{
 			Runner: name, LastHeartbeat: h.hb.Time, AgeSeconds: age, UptimeSeconds: h.hb.UptimeSeconds,
 			HoardableBytes: h.hb.HoardableBytes, AvailableForJobsBytes: h.hb.AvailableForJobsBytes, IdleCores: h.hb.IdleCores,
-			MemoryPressureSome: h.hb.MemoryPressureSome, CPUPressureSome: h.hb.CPUPressureSome,
+			MemoryPressureSome: h.hb.MemoryPressureSome, MemoryPressureLevel: h.hb.MemoryPressureLevel,
+			CPUPressureSome: h.hb.CPUPressureSome,
 		})
 		for _, a := range h.hb.ActiveRuns {
 			if !p.ended(a.RunID) {
@@ -539,7 +547,7 @@ func (p *picture) health(now time.Time) Health {
 			}
 		}
 	}
-	return healthOf(p.ex, now, SinkStatus{Name: p.sinkName, Asked: true, Answered: true}, sinkHostCert(p.ex, p.sinkName, now), rows, active, p.unheard)
+	return rows, active
 }
 
 // age is the seconds from h's heartbeat to the sink's clock now, as the

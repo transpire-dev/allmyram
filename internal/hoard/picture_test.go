@@ -185,6 +185,32 @@ func TestPictureSnapshotIsHealth(t *testing.T) {
 	}
 }
 
+// The picture's runner rows carry each heartbeat's pressure readings as
+// the sink's runners query gives them: a Mac's level, a Linux runner's
+// percentages.
+func TestPictureRowsCarryThePressureReadings(t *testing.T) {
+	mac := beat("alpha", sinkNow.Add(-10*time.Second))
+	warn := "warn"
+	mac.MemoryPressureLevel = &warn
+	linux := beat("bravo", sinkNow.Add(-10*time.Second))
+	mem, cpu := 1.5, 0.25
+	linux.MemoryPressureSome, linux.CPUPressureSome = &mem, &cpu
+	p := newTestPicture()
+	followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-time.Hour), mac, linux), testNow)
+
+	rows, _ := p.sinkRows()
+	if len(rows) != 2 {
+		t.Fatalf("rows = %+v; want alpha and bravo", rows)
+	}
+	if a := rows[0]; a.MemoryPressureLevel == nil || *a.MemoryPressureLevel != "warn" || a.MemoryPressureSome != nil {
+		t.Errorf("alpha = %+v; want level warn and no percentage", a)
+	}
+	if b := rows[1]; b.MemoryPressureLevel != nil || b.MemoryPressureSome == nil || *b.MemoryPressureSome != 1.5 ||
+		b.CPUPressureSome == nil || *b.CPUPressureSome != 0.25 {
+		t.Errorf("bravo = %+v; want percentages 1.5 and 0.25 and no level", b)
+	}
+}
+
 func TestPictureYoungSinkLeavesUnheardRunnersNull(t *testing.T) {
 	p := newTestPicture()
 	events := followLine(t, p, snapshotLine(sinkNow, sinkNow.Add(-10*time.Second), beat("alpha", sinkNow)), testNow)

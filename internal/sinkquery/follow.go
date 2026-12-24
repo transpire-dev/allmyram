@@ -68,6 +68,7 @@ type Heartbeat struct {
 	AvailableForJobsBytes *int64         `json:"available_for_jobs_bytes"`
 	IdleCores             *float64       `json:"idle_cores"`
 	MemoryPressureSome    *float64       `json:"memory_pressure_some"`
+	MemoryPressureLevel   *string        `json:"memory_pressure_level"`
 	CPUPressureSome       *float64       `json:"cpu_pressure_some"`
 	ActiveRuns            []HeartbeatRun `json:"active_runs"` // [] when none
 }

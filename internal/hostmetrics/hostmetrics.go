@@ -1,8 +1,8 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
-// Package hostmetrics reads Linux host memory, pressure and CPU, and works out
-// how much memory the host could lend to jobs.
+// Package hostmetrics reads a Linux or macOS host's memory, pressure and CPU,
+// and works out how much memory the host could lend to jobs.
 package hostmetrics
 
 import "time"
@@ -19,8 +19,35 @@ type Pressure struct {
 	SomeAvg10, FullAvg10 float64
 }
 
+// PressureLevel is macOS's memory pressure level, as
+// kern.memorystatus_vm_pressure_level gives it. Linux has no level and
+// leaves it PressureUnknown.
+type PressureLevel int
+
+const (
+	PressureUnknown  PressureLevel = 0
+	PressureNormal   PressureLevel = 1
+	PressureWarn     PressureLevel = 2
+	PressureCritical PressureLevel = 4
+)
+
+// String is the level's name, or "" for PressureUnknown or a value that is
+// no level.
+func (l PressureLevel) String() string {
+	switch l {
+	case PressureNormal:
+		return "normal"
+	case PressureWarn:
+		return "warn"
+	case PressureCritical:
+		return "critical"
+	}
+	return ""
+}
+
 // Sample is one reading of the host. Memory is in bytes. CPUIdle and CPUTotal
-// are cumulative jiffies; JobsCPUUsec is cumulative microseconds.
+// are cumulative ticks (jiffies on Linux, Mach ticks on macOS); JobsCPUUsec
+// is cumulative microseconds.
 type Sample struct {
 	MemTotal, MemAvailable int64
 	ARCSize, ARCMin        int64
@@ -34,6 +61,7 @@ type Sample struct {
 	CPUPressure       Pressure
 	CPUIdle, CPUTotal uint64
 	Cores             int
+	PressureLevel     PressureLevel
 }
 
 // Hoardable is the memory the runner lends to jobs in all, counting what

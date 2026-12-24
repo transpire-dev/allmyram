@@ -606,7 +606,10 @@ that can't be reclaimed, as read from `jobs_cgroup`; without it, the whole
 limits). `TOTAL` is all the memory the runner offers,
 counting what its running jobs hold; with `jobs_cgroup` set, as an install
 sets it, it does not fall as jobs take memory, so it says how much the
-runner offers, not how much room is left. Each is `-` with no reading. An
+runner offers, not how much room is left. A Mac runner adds nothing back
+for what its running jobs hold, so its `TOTAL` can fall while a job runs.
+On a Mac a job cannot have more memory than the runner's VM has, whatever
+`HOARDABLE` says; see [the Mac runner's VM](mac-runner.md#the-vm). Each is `-` with no reading. An
 older runner, or one whose heartbeats go through an older sink, does not
 report what is left: its `HOARDABLE` is `-`, and while it is up and
 reports its total, `hoard` lists an `attention` problem saying so until

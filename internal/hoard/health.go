@@ -66,7 +66,9 @@ type RunnerHealth struct {
 	LastHeartbeat *Time    `json:"last_heartbeat"`
 	AgeSeconds    *float64 `json:"age_seconds"`
 	// HoardableBytes is the memory the runner lends to jobs in all,
-	// counting what its running jobs hold; AvailableForJobsBytes is what is
+	// counting what its running jobs hold, except on a Mac, whose host
+	// cannot yet measure its VM and so adds nothing back: there it can
+	// fall while a job runs. AvailableForJobsBytes is what is
 	// left of it for new jobs. Both are null as LastHeartbeat is, or when
 	// the heartbeat could not read the host; AvailableForJobsBytes is also
 	// null from a runner older than it, which judge points out.
