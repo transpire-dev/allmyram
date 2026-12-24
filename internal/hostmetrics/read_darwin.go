@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"syscall"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"golang.org/x/sys/unix"
@@ -38,14 +40,18 @@ type rusageInfo struct {
 }
 
 // libSystem holds the libSystem calls Read makes, bound without cgo.
+// proc_pid_rusage stays a bare symbol called through purego.SyscallN, which
+// on darwin also returns the errno the call left.
 type libSystem struct {
 	machHostSelf   func() uint32
 	hostStatistics func(host uint32, flavor int32, info *[cpuStateMax]uint32, count *uint32) int32
-	procPIDRusage  func(pid int32, flavor int32, info *rusageInfo) int32
+	procPIDRusage  uintptr
 }
 
+const libSystemPath = "/usr/lib/libSystem.B.dylib"
+
 var loadLibSystem = sync.OnceValues(func() (*libSystem, error) {
-	h, err := purego.Dlopen("/usr/lib/libSystem.B.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+	h, err := purego.Dlopen(libSystemPath, purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	if err != nil {
 		return nil, fmt.Errorf("hostmetrics: load libSystem: %w", err)
 	}
@@ -53,13 +59,15 @@ var loadLibSystem = sync.OnceValues(func() (*libSystem, error) {
 	for name, fptr := range map[string]any{
 		"mach_host_self":  &l.machHostSelf,
 		"host_statistics": &l.hostStatistics,
-		"proc_pid_rusage": &l.procPIDRusage,
 	} {
 		sym, err := purego.Dlsym(h, name)
 		if err != nil {
 			return nil, fmt.Errorf("hostmetrics: find %s: %w", name, err)
 		}
 		purego.RegisterFunc(fptr, sym)
+	}
+	if l.procPIDRusage, err = purego.Dlsym(h, "proc_pid_rusage"); err != nil {
+		return nil, fmt.Errorf("hostmetrics: find proc_pid_rusage: %w", err)
 	}
 	return &l, nil
 })
@@ -137,8 +145,9 @@ func Read(Paths) (Sample, error) {
 	}
 
 	var ru rusageInfo
-	if rc := l.procPIDRusage(int32(os.Getpid()), rusageInfoV2, &ru); rc != 0 {
-		return s, fmt.Errorf("hostmetrics: proc_pid_rusage(RUSAGE_INFO_V2): returned %d", rc)
+	rc, _, errno := purego.SyscallN(l.procPIDRusage, uintptr(os.Getpid()), rusageInfoV2, uintptr(unsafe.Pointer(&ru)))
+	if int32(rc) != 0 {
+		return s, fmt.Errorf("hostmetrics: proc_pid_rusage(RUSAGE_INFO_V2): returned %d: %w", int32(rc), syscall.Errno(errno))
 	}
 	s.SelfRSS = int64(ru.PhysFootprint)
 	return s, nil
