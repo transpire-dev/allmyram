@@ -19,14 +19,14 @@ a job's processes used, even though a native job always gets the whole VM
 - CPU use of a native run. `core_minutes` stays 0 for now.
 - The VM's footprint on the host (kata `1ewf`).
 - Enforcing anything with the figure. It is a report.
-- Live figures while the run is in flight. The peak arrives when the run
-  ends or is stopped.
 
 ## Anti-goals
 
 - A figure that reads as precise. The docs say it is sampled and summed.
-- A sampler that can keep a run from ending, or that the job can stop by
-  ending its own process group.
+- A second sampler beside the runner's own. The runner already polls each
+  run's status every second and keeps its peak, used GiB-minutes and live
+  gauges from the answers (`internal/runner/usage.go`).
+- Anything left running in the guest that could keep a run from ending.
 
 ## What was measured
 
@@ -63,35 +63,49 @@ them.
 
 ## Design
 
-**In the guest.** `runScript` (`internal/tartvm/guest_darwin.go`) lists the
-guest's process IDs just before it starts the job. A sampler loop, started
-by the script outside the job's process group and with its output closed,
-then every 2 seconds sums the resident memory of every process not on that
-list, leaving out itself and the script's own shell, and keeps the largest
-sum in `$dir/memory.peak`, written by rename. The script ends the sampler
-when the job's command returns. A job that ends before the first sample
-gets one sample taken at start, so a started job always has a figure.
+**How usage is gathered today.** The runner asks its backend for each run's
+status every second and feeds the answer's `warden.Usage` to its usage
+book. On Linux the warden answers from the job's cgroup; Lima passes the
+call to the warden in its VM. `tartvm.Backend.Status` answers with no usage,
+which is the whole cause of `0 B`. This design makes it answer.
 
-**In the runner.** Where the backend reads `$dir/status` it also reads
-`$dir/memory.peak`, and puts it in the run's final `warden.Usage.MemoryPeak`.
-`Stop` reads it too, so a cancelled or timed-out run keeps its figure. A
-missing or unreadable file leaves the peak at 0 and the run otherwise
-unchanged: the figure never fails a run.
+**In the guest.** `runScript` (`internal/tartvm/guest_darwin.go`) writes the
+guest's process IDs to `$dir/before.pids` just before it starts the job.
+Nothing else changes there, and nothing is left running.
+
+**In the backend.** While a native job is in flight, `Status` makes one call
+into the guest that sums the resident memory of every process not in
+`before.pids`, leaving out the processes of the call itself. It reports the
+sum as `MemoryCurrent` and the largest sum so far as `MemoryPeak`. The run's
+final status and `Stop` carry the same peak, so a cancelled or timed-out
+run keeps its figure. Measured on `gavins-mac-mini` during a run: such a
+call takes about 20 ms, so every poll can make one.
+
+A call that fails or outlasts the poll is a missing sample: `Status`
+answers with the last figures and the run is otherwise unchanged. Before
+the job starts there is no list, and the figures stay 0. The backend's lock
+is not held across the call.
+
+**What comes with it.** Because the figures arrive through the existing
+poll, a native run also gets used GiB-minutes and the live per-run memory
+gauge, with no further code.
 
 **Showing no measurement.** `fillFigures` (`internal/hoard/runs.go`) sets
 `PeakMemoryBytes` only when the end record's peak is above 0. A job that
 ran cannot have held 0 bytes, on either platform, so 0 only ever means not
 measured. `allmyram runs` and Hoard already show `-` for a run without the
-figure. Native runs recorded before this change then show `-` too.
+figure. Native runs recorded before this change then show `-` too, as does
+a native job that ends before its first poll.
 
 **Docs.** The Mac runner reference and the `runs` MEMORY entry in the CLI
-reference say what a native run's figure is: sampled every 2 seconds, summed
+reference say what a native run's figure is: sampled each second, summed
 resident memory of processes that began after the job, macOS itself left
 out. The sink-queries `usage` note and the changelog follow.
 
 ## Limits to state in the docs
 
-- A spike shorter than the sampling interval can be missed.
+- A spike between two polls can be missed, and a job shorter than a poll
+  may have no figure.
 - Shared pages are counted once per process.
 - A system daemon that starts during the run is counted.
 - A process ID reused during the run for a process on the starting list
@@ -99,10 +113,9 @@ out. The sink-queries `usage` note and the changelog follow.
 
 ## Left to the builder
 
-- How the sampler is written in the script (`ps` and `awk` are in the
-  guest), as long as it holds no descriptor of the job's output.
-- Whether the peak is read in the same guest call as the status or its own.
-- Test shape. The script's sampling can be exercised on a developer Mac
+- How the guest call sums and excludes itself (`ps` and `awk` are in the
+  guest).
+- Test shape. The summing script can be exercised on a developer Mac
   without a VM; the end-to-end check is `just app-e2e-fast` on the Mac mini
   showing a MEMORY near the 1.3 GiB measured above.
 
