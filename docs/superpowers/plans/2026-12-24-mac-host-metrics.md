@@ -23,6 +23,7 @@
 - Where the design and the code differ, the code's existing meaning stands:
   - The design's "total memory" is `Sample.MemTotal`, which caps `Hoardable`. No heartbeat metric carries physical memory on Linux, and none is added for a Mac. The TOTAL column stays what the runner lends to jobs.
   - The design says `allmyram hoard` shows the level "in the place it shows a Linux runner's memory pressure". That place is the sink's rows (`memory_pressure_some` in the `runners` query and the follow stream); `hoard.RunnerHealth` and the hoard table carry no pressure for Linux, and gain none here.
+- macOS can return the same CPU tick counters from `host_statistics` to two reads less than about a second apart (measured in Task 1: 9 of 15 reads repeated at 50 ms, 0 of 15 at 1 s). `hostmetrics.IdleCores` then finds no idle time and would report 0 idle cores. A heartbeat whose CPU ticks did not advance since the previous sample sends no `allmyram.host.cpu.idle_cores` point and adds nothing to `allmyram.host.cpu.idle_core_minutes`, on either platform; the sink's row then has `idle_cores` null, as it already is for a first heartbeat's missing reading.
 - New metric: `allmyram.host.memory.pressure_level`, a gauge with unit `{level}` and integer value 1, 2 or 4, sent only when the host reports a level.
 - New JSON field beside every `memory_pressure_some`: `memory_pressure_level`, a string `normal`, `warn` or `critical`, null when the heartbeat had none.
 - The new metric is additive, so an older sink ignores it. Say so in the changelog entry under `## Unreleased`.
@@ -157,6 +158,7 @@ Expected: PASS, and both builds clean.
   - a heartbeat with `PressureLevel: hostmetrics.PressureWarn` yields a metric named `allmyram.host.memory.pressure_level` with unit `{level}` and int value 2, and no metric named `allmyram.host.memory.pressure` or `allmyram.host.cpu.pressure`;
   - a heartbeat with `PressureLevel` zero yields both percentage metrics and no `pressure_level` metric (today's Linux list, unchanged);
   - the same two heartbeats: the Mac one has no `allmyram.warden.memory` metric, the Linux one has it;
+  - `HeartbeatSource.Next` given two samples with the same `CPUTotal` yields a heartbeat marked as having no idle-cores reading (a new bool field on `Heartbeat`, named after `NoHost`), and `HeartbeatMetrics` of it has no `allmyram.host.cpu.idle_cores` metric and an `idle_core_minutes` of 0; two samples whose ticks advanced behave as today. Look first at how the first heartbeat, which has no previous sample, is sent today, and treat the two cases the same way if that is already honest; say in the report what you found;
   - `HeartbeatSource.Next` copies `Sample.PressureLevel` into the heartbeat.
 
   In `internal/sink`: `readHeartbeat` of a batch holding `pressure_level` 2 gives `MemoryPressureLevel` pointing at `"warn"` and `MemoryPressureSome` nil; a value other than 1, 2, 4 leaves it nil. The `runners` query in `sink.sql` returns `memory_pressure_level` (extend the existing query test's fixture and expectation). In `internal/hoard`: the picture's runner row carries the level through.
