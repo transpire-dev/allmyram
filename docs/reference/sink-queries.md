@@ -113,8 +113,9 @@ idle, how much jobs used. Runs count in the window they end in.
 
 For a Mac runner, `used_of_hoardable` and `used_of_idle_cpu` overstate: its
 hoardable and idle sums leave out the memory and CPU its jobs used, which
-the VM holds. A native macOS run reports no memory or CPU use, so it adds 0
-to `used_gib_hours` and `used_core_hours`.
+the VM holds. A native macOS run reports its memory, sampled as the
+[Mac runner reference](mac-runner.md#native-macos-jobs) says, and no CPU
+use, so it adds to `used_gib_hours` and adds 0 to `used_core_hours`.
 
 ### `output`
 

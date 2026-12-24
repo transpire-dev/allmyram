@@ -107,10 +107,10 @@ allmyram run --config PATH --runner NAME --target macos --time-limit 5m -- uname
 
 Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Memory covers the job, its services and `/tmp` together, so 4G is too small for most suites with a database.
 
-- **First run:** if you know the local peak, ask for about twice that memory (services and `/tmp` are extra), 8 CPUs, and leave the time limit at its default. With no figure, start at 16G for a suite with a database, or on a Mac runner at no more than its VM has (8 GiB unless the owner set `vm_memory`), sending a suite that needs more to a Linux runner. Expect it to be slow: pads are empty. Do not judge speed from it.
+- **First run:** if you know the local peak, ask for about twice that memory (services and `/tmp` are extra), 8 CPUs, and leave the time limit at its default. With no figure, start at 16G for a suite with a database. Either way, on a Mac runner ask for no more than its VM has (8 GiB unless the owner set `vm_memory`), and send a suite that needs more to a Linux runner. Expect it to be slow: pads are empty. Do not judge speed from it.
 - The time limit counts from submit, so it includes services starting and set-up.
 - **The verdict is the job's exit status, and nothing else.** `runs`, `hoard` and the user's app call a run passed when it exits 0. A script that runs several steps, prints a summary and exits 0 is recorded as passed even when steps failed: make it exit non-zero if any step did (reference.md's driver does).
-- **Every run** ends with a usage line on stderr. Read it:
+- **Every run** ends with a usage line on stderr (a native macOS run's has a sampled memory peak and no CPU time). Read it:
 
   ```
   allmyram: run r-… used 12.7 GiB of memory at its peak and 1h5m of CPU time; /tmp held at most 187 MiB in memory, and at most 0 B sat on disk outside /workspace and pads
