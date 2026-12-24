@@ -247,7 +247,8 @@ Without the measurement, as from a runner that doesn't make it, the line
 is left out; a run measured only by its cgroup ends the line after `CPU`.
 A `MEM` or `CPU` of 0 was not measured and is left out with its words: a
 native macOS run, which measures no CPU, ends the line after `at its peak`.
-A `TMP` or `DISK` of `0 B` was measured and is printed.
+`TMP` and `DISK` print even at `0 B`; a `TMP` of `0 B` can also mean `/tmp`
+is not a memory filesystem of its own, as above.
 When `TMP` or `DISK` is over 256 MiB there is one more line for each:
 
 ```
