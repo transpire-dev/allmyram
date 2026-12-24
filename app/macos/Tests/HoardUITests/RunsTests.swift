@@ -641,6 +641,29 @@ import Testing
         #expect(linux?.contains("Reserved") == true)
     }
 
+    /// A native macOS run measures memory and no CPU: a figure of 0 was not
+    /// measured, so the detail leaves it out rather than show 0s or 0 B.
+    @Test func aRunsUsageLeavesOutWhatWasNotMeasured() {
+        func usage(_ end: String, live: String = "") -> [FieldGroup] {
+            RunDetail(run(#"""
+            {"run_id":"r-1","runner":"macbook","state":"ended","submit":{"target":"macos","repo_path":"/src/example",
+             "repo_key":"rk","snapshot":"9fceb02","image":"","command":["swift","test"],
+             "limits":{"memory_bytes":0,"cpu_millis":0,"pids":0},"client_version":"v0.1.0"},
+             "end":\#(end)\#(live)}
+            """#), clock).groups
+        }
+        let native = usage(#"""
+        {"reason":"Completed","exit_code":0,"from":"sink","usage":{"memory_peak_bytes":1048576,"cpu_seconds":0},
+         "sink":{"memory_limit_bytes":0,"used_gib_minutes":0.1,"reserved_gib_minutes":0,"core_minutes":0}}
+        """#)
+        #expect(native.first { $0.title == "Usage" }?.fields.map(\.label) == ["Peak memory", "Used"])
+        let unmeasured = usage(#"{"reason":"Completed","exit_code":0,"from":"client","usage":{"memory_peak_bytes":0,"cpu_seconds":0}}"#)
+        #expect(!unmeasured.map(\.title).contains("Usage"))
+        let reading = usage(#"{"reason":"Completed","exit_code":0,"from":"client"}"#,
+                            live: #","live":{"seen":"2026-12-24T13:00:00Z","age_seconds":1,"memory_bytes":1048576,"cpu_seconds":0}"#)
+        #expect(reading.first { $0.title == "When last seen" }?.fields.map(\.label) == ["Memory", "Reading"])
+    }
+
     /// A Linux run, and one recorded before targets were, show their image
     /// and limits and no target.
     @Test func detailsOfALinuxRunHaveNoTarget() {
