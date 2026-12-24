@@ -763,6 +763,19 @@ func TestPrintRunsTable(t *testing.T) {
 	}
 }
 
+// A running run whose live memory is 0 has not been measured yet, as a
+// native macOS run before its first sample: its MEMORY is -, never 0 B.
+func TestPrintRunsShowsNoLiveMemoryBeforeTheFirstMeasurement(t *testing.T) {
+	list := tableRunList()
+	list.Runs[1].Live.MemoryBytes = 0
+	rows, _ := printedRows(t, list)
+	f := strings.Fields(rows["r-00000000000000a1"])
+	// WHEN two fields, RUNNER, STATE, RUN, TIME, MEMORY, ...
+	if len(f) < 7 || f[6] != "-" {
+		t.Errorf("running run's row %q; want - for its memory", rows["r-00000000000000a1"])
+	}
+}
+
 func TestRunDuration(t *testing.T) {
 	for _, c := range []struct {
 		seconds float64
