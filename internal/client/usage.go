@@ -5,6 +5,7 @@ package client
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"allmyram.org/internal/runner"
@@ -13,14 +14,28 @@ import (
 // reportUsage prints what the run used, and, when the job held or wrote a
 // lot that was lost when it ended, a line saying where and what to do. A
 // run with no figures (an older runner, or a run nothing was measured for)
-// prints nothing.
+// prints nothing. A figure of 0 was not measured, as a native macOS run's
+// CPU is not, and is left out.
 func (f *follower) reportUsage(u *runner.RunUsage) {
 	if u == nil {
 		return
 	}
-	cpu := time.Duration(u.CPUSeconds * float64(time.Second)).Round(100 * time.Millisecond)
-	line := fmt.Sprintf("allmyram: run %s used %s of memory at its peak and %v of CPU time", f.runID, FormatBytes(u.MemoryPeakBytes), cpu)
+	var used []string
+	if u.MemoryPeakBytes > 0 {
+		used = append(used, FormatBytes(u.MemoryPeakBytes)+" of memory at its peak")
+	}
+	if u.CPUSeconds > 0 {
+		cpu := time.Duration(u.CPUSeconds * float64(time.Second)).Round(100 * time.Millisecond)
+		used = append(used, fmt.Sprintf("%v of CPU time", cpu))
+	}
 	d := u.Discarded
+	if len(used) == 0 && d == nil {
+		return
+	}
+	line := "allmyram: run " + f.runID
+	if len(used) > 0 {
+		line += " used " + strings.Join(used, " and ")
+	}
 	if d == nil {
 		fmt.Fprintln(f.stderr, line)
 		return
