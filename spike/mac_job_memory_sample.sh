@@ -3,7 +3,8 @@
 # to choose how the runner should measure a job's peak.
 #
 # Start it in the background from inside a job; it writes one block every
-# INTERVAL seconds (default 2) to OUT until the job's process group ends:
+# INTERVAL seconds (default 2) to OUT, and goes on after the job's command
+# exits, until the job's process group is killed or the VM goes:
 #
 #   bash spike/mac_job_memory_sample.sh "$ALLMYRAM_ARTIFACTS/memory-samples.txt" >/dev/null 2>&1 &
 #
