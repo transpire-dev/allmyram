@@ -158,7 +158,10 @@ number means anything else.
   A native run still measures no CPU. A run whose peak is 0, such as a
   native run recorded before this, shows `-` in `runs` and Hoard, and
   `run`'s usage line and Hoard's run details leave out a CPU figure or
-  peak of 0 rather than show one that was not measured.
+  peak of 0 rather than show one that was not measured; a live memory of
+  0, before a run's first sample, shows as `-` too. An older client or
+  Hoard reading a native run from a new runner shows `0s of CPU time` for
+  it, since the run now has usage with no CPU measured.
 
 ### The client
 

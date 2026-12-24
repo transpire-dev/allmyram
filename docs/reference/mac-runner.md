@@ -296,6 +296,7 @@ each, and a system service that starts during the run is counted. A very
 short job may have no figure. The samples also give the run's used
 GiB-minutes. A native run measures no CPU: its `cpu_seconds` and core-minutes
 are 0, and `run`'s usage line and Hoard leave CPU time out.
+
 The runner stops idle Lima first. Active Linux jobs prevent a native start.
 While the native VM is reserved, the runner refuses other starts. After
 teardown, the next Linux job can start Lima again. There is no wait queue.
