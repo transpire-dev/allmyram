@@ -162,8 +162,15 @@ differs from a Linux runner:
 
 - Scratch pads: a Mac runner refuses jobs that ask for pads, and a
   `runner.json` that configures them.
-- Host readings in heartbeats: a Mac sends runner, shipper and run metrics
-  only.
+- Some host readings in heartbeats. A Mac sends the host's hoardable
+  memory, memory available for jobs, idle cores and memory pressure level
+  (`allmyram.host.memory.pressure_level`), and its runner's own memory. It
+  does not send the VM's footprint on the host, the warden's memory (the
+  warden runs inside the VM) or pressure stall percentages, which macOS
+  does not have. Because the host cannot yet measure the VM, hoardable
+  memory (`TOTAL`) does not add back what running jobs hold, as it does on
+  Linux: it falls while a job runs. See
+  [Heartbeat metrics](linux-runner.md#heartbeat-metrics).
 
 ## Host tools
 

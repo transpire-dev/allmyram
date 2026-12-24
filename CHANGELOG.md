@@ -88,6 +88,16 @@ number means anything else.
 
 ### Runners
 
+- **A Mac runner's heartbeats carry the host's memory, CPU and memory
+  pressure level**, so `HOARDABLE` and `TOTAL` fill in for Mac runners.
+  The level is a new metric, `allmyram.host.memory.pressure_level`, which
+  the sink's `runners` query and `follow` heartbeats give as
+  `memory_pressure_level` (`normal`, `warn` or `critical`). The metric is
+  additive, so an older sink ignores it. A Mac sends no pressure stall
+  percentages and no warden memory, rather than zeros. On either platform
+  a heartbeat whose CPU tick counters did not advance, and a runner's
+  first heartbeat, leave out `allmyram.host.cpu.idle_cores` rather than
+  reporting 0 idle cores.
 - **Jobs on a Linux runner now yield the CPU to the host's own work.**
   Each job's slice had `cpu.idle`, but the kernel ranks an idle cgroup
   against its siblings only, the other jobs, so jobs as a group shared the

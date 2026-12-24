@@ -488,20 +488,23 @@ two counts, `artifact_files` and `artifact_bytes`, never a name.
 
 The runner sends the sink these OTLP metrics every `heartbeat_interval`. A
 heartbeat taken when the host can't be read leaves out the host and process
-memory metrics (those marked "host" below) instead of sending zeros.
+memory metrics (those marked "host" below) instead of sending zeros. A
+[Mac runner](mac-runner.md) sends the same metrics, less those marked
+"Linux", and adds its memory pressure level.
 
 | Metric | Unit | Meaning |
 |---|---|---|
 | `allmyram.runner.uptime` | `s` | how long the runner has run |
-| `allmyram.host.memory.pressure` | `%` | memory pressure stall, 10-second average; `window` is `some` or `full` (host) |
-| `allmyram.host.cpu.pressure` | `%` | CPU pressure stall, `some`, 10-second average (host) |
+| `allmyram.host.memory.pressure` | `%` | memory pressure stall, 10-second average; `window` is `some` or `full` (host, Linux) |
+| `allmyram.host.cpu.pressure` | `%` | CPU pressure stall, `some`, 10-second average (host, Linux) |
+| `allmyram.host.memory.pressure_level` | `{level}` | macOS's memory pressure level: 1 normal, 2 warn, 4 critical (host, Mac only) |
 | `allmyram.host.memory.hoardable` | `By` | memory the runner lends to jobs in all, counting what running jobs hold; see below (host) |
 | `allmyram.host.memory.available_for_jobs` | `By` | memory left for new jobs; see below (host) |
-| `allmyram.host.cpu.idle_cores` | `{core}` | average idle cores since the last heartbeat, counting the cores jobs used as idle; 0 in the first heartbeat (host) |
+| `allmyram.host.cpu.idle_cores` | `{core}` | average idle cores since the last heartbeat, counting the cores jobs used as idle; left out of the first heartbeat, and of one whose host CPU tick counters did not advance since the last (host) |
 | `allmyram.host.memory.hoardable_gib_minutes` | `GiBy.min` | the previous reading's hoardable memory times the minutes since it; a delta sum (host) |
-| `allmyram.host.cpu.idle_core_minutes` | `{core}.min` | idle cores times the minutes since the last heartbeat; a delta sum (host) |
+| `allmyram.host.cpu.idle_core_minutes` | `{core}.min` | idle cores times the minutes since the last heartbeat; 0 when `idle_cores` is left out; a delta sum (host) |
 | `allmyram.runner.memory` | `By` | the runner's resident memory (host) |
-| `allmyram.warden.memory` | `By` | the warden's memory (host) |
+| `allmyram.warden.memory` | `By` | the warden's memory (host, Linux) |
 | `allmyram.shipper.ram` | `By` | telemetry held in the RAM buffer |
 | `allmyram.shipper.spill` | `By` | telemetry spilled to disk |
 | `allmyram.shipper.oldest_age` | `s` | roughly how long the oldest record the sink hasn't confirmed has waited; it can overstate or understate that |
