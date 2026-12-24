@@ -380,7 +380,8 @@ func TestFinishedStatusAndStopCarryThePeak(t *testing.T) {
 // only, even when another run under the same ID has taken the guest
 // meanwhile.
 func TestSampleDoesNotLandOnAnotherRun(t *testing.T) {
-	b, answer, calls, _ := samplingBackend(t)
+	// The call stays blocked until it is answered.
+	b, answer, calls, _ := samplingBackend(t, func(b *Backend) { b.sampleLimit = time.Minute })
 	if err := syscall.Mkfifo(answer, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -517,4 +518,30 @@ func TestSampleLimitOnALiveJob(t *testing.T) {
 	t.Setenv("FAKE_TART_HANG", "")
 	guestAnswers(t, answer, "100\n")
 	awaitUsage(t, b, warden.Usage{MemoryCurrent: 100, MemoryPeak: 300})
+}
+
+// TestSampleAnswerBounded: a guest that answers a sample with far more than
+// a size can need is a missing sample, even when the answer would parse
+// (leading zeros), and the host keeps no more than the bound of it.
+func TestSampleAnswerBounded(t *testing.T) {
+	b, answer, calls, _ := samplingBackend(t)
+	guestAnswers(t, answer, "500\n")
+	want := warden.Usage{MemoryCurrent: 500, MemoryPeak: 500}
+	awaitUsage(t, b, want)
+	guestAnswers(t, answer, strings.Repeat("0", 1<<20)+"300\n")
+	awaitGuestCalls(t, calls, guestCalls(t, calls)+2)
+	if st := status(t, b); st.Usage != want {
+		t.Errorf("after an oversized answer: %+v, want %+v", st.Usage, want)
+	}
+
+	var kept memoryAnswer
+	if n, err := kept.Write([]byte(strings.Repeat("0", 1<<20))); err == nil || n != 0 {
+		t.Errorf("Write of 1 MiB = %d, %v; want it refused", n, err)
+	}
+	if _, err := kept.Write([]byte("9223372036854775807\n")); err != nil {
+		t.Errorf("Write of the largest size: %v", err)
+	}
+	if _, err := kept.Write([]byte(strings.Repeat("0", maxMemoryAnswer))); err == nil || len(kept) > maxMemoryAnswer {
+		t.Errorf("kept %d bytes, err %v; want at most %d and a refusal", len(kept), err, maxMemoryAnswer)
+	}
 }

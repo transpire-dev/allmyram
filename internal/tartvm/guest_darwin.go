@@ -198,6 +198,23 @@ const memoryCallLimit = time.Second
 // it has exited or been killed.
 const memoryWaitDelay = 100 * time.Millisecond
 
+// maxMemoryAnswer bounds what the host keeps of a memory sample's answer:
+// a decimal byte count and a newline need far less. The job may control
+// the guest, and the call runs every second for the whole run.
+const maxMemoryAnswer = 32
+
+// memoryAnswer keeps a memory sample's answer, refusing it past
+// maxMemoryAnswer, which fails the call.
+type memoryAnswer []byte
+
+func (a *memoryAnswer) Write(p []byte) (int, error) {
+	if len(*a)+len(p) > maxMemoryAnswer {
+		return 0, errors.New("oversized guest memory answer")
+	}
+	*a = append(*a, p...)
+	return len(p), nil
+}
+
 // guestMemory asks the guest for memoryScript's sum for the run whose
 // directory is dir. Any failure, including ctx ending or the call
 // outlasting b.sampleLimit, and any answer that is not a size, is a
@@ -210,9 +227,9 @@ func (b *Backend) guestMemory(ctx context.Context, vm, dir string) (bytes int64,
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	cmd := b.command(ctx, "exec", vm, "/bin/bash", "-ec", memoryScript, "memory", dir)
-	cmd.WaitDelay = memoryWaitDelay
-	out, err := cmd.Output()
-	if err != nil {
+	var out memoryAnswer
+	cmd.Stdout, cmd.WaitDelay = &out, memoryWaitDelay
+	if err := cmd.Run(); err != nil {
 		return 0, false
 	}
 	n, err := strconv.ParseInt(strings.TrimSuffix(string(out), "\n"), 10, 64)
