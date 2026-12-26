@@ -53,6 +53,24 @@ class LinksIntoDevelopment(unittest.TestCase):
         text = "[a](/development/x/) [b](/how-to/run/) [c](//example.org/development/)"
         self.assertEqual(self.found("how-to/x.md", text), [(1, "/development/x/")])
 
+    def test_escaped_backticks_around_a_link_do_not_hide_it(self):
+        text = "a literal \\` here [a](../development/x.md) and \\` there"
+        self.assertEqual(self.found("how-to/x.md", text), [(1, "../development/x.md")])
+
+    def test_a_code_span_does_not_run_on_into_the_next_paragraph(self):
+        text = "a stray ` here\n\n[a](../development/x.md)\n\nand ` there"
+        self.assertEqual(self.found("how-to/x.md", text), [(3, "../development/x.md")])
+
+    def test_a_code_span_wrapped_within_a_paragraph_is_left(self):
+        self.assertEqual(self.found("how-to/x.md", "`see\n[a](../development/x.md)`"), [])
+
+    def test_a_fence_inside_a_list_item_is_left_and_a_link_after_it_is_caught(self):
+        text = "1. item\n\n    ~~~md\n    [a](../development/x.md)\n    ~~~\n\n    [b](../development/y.md)\n"
+        self.assertEqual(self.found("how-to/x.md", text), [(7, "../development/y.md")])
+
+    def test_a_link_in_an_html_comment_is_left(self):
+        self.assertEqual(self.found("how-to/x.md", "<!-- [a](../development/x.md)\n-->"), [])
+
     def test_a_page_of_the_developing_half_may_link_within_it(self):
         self.assertEqual(self.found("development/how-to/a.md", "[b](../reference/b.md) [c](b.md)"), [])
 
@@ -74,9 +92,20 @@ class NavGroups(unittest.TestCase):
     def test_a_page_listed_in_both_groups_is_in_both(self):
         config = {"project": {"nav": [
             {"A": [{"Home": "index.md"}, {"P": "explanation/p.md"}]},
-            {"B": [{"P": "explanation/p.md"}]},
+            {"B": ["development/index.md", {"P": "explanation/p.md"}]},
         ]}}
-        self.assertEqual(check.nav_groups(config), ({"index.md", "explanation/p.md"}, {"explanation/p.md"}))
+        self.assertEqual(
+            check.nav_groups(config),
+            ({"index.md", "explanation/p.md"}, {"development/index.md", "explanation/p.md"}),
+        )
+
+    def test_an_entry_outside_both_groups_is_in_neither(self):
+        config = {"project": {"nav": [
+            {"Using": ["index.md"]},
+            {"Developing": ["development/index.md"]},
+            {"Release": "development/how-to/release.md"},
+        ]}}
+        self.assertEqual(check.nav_groups(config), ({"index.md"}, {"development/index.md"}))
 
 
 class Misplaced(unittest.TestCase):
@@ -118,8 +147,8 @@ class Misplaced(unittest.TestCase):
     def test_a_living_page_in_no_group_is_reported(self):
         using, others = self.groups(["index.md", "how-to/run.md"], ["development/index.md"])
         self.assertEqual(check.misplaced(self.dir.name, using, others), [
-            "development/how-to/release.md: not in the nav",
-            "explanation/why.md: not in the nav",
+            "development/how-to/release.md: not in the developing group of the nav",
+            "explanation/why.md: not in the using group of the nav",
         ])
 
     def test_a_developing_page_in_the_using_group_is_reported(self):
@@ -137,7 +166,7 @@ class Misplaced(unittest.TestCase):
             ["development/index.md", "development/how-to/release.md", "explanation/why.md"],
         )
         self.assertEqual(check.misplaced(self.dir.name, using, others), [
-            "explanation/why.md: a using page is missing from the using group of the nav",
+            "explanation/why.md: not in the using group of the nav",
         ])
 
 
@@ -166,6 +195,20 @@ class Archive(unittest.TestCase):
         self.write("acceptance/b.md", "# record\n\nsearch:\n  exclude: true\n")
         self.assertEqual(check.archive_findings(self.dir.name), [
             "acceptance/b.md: an archive page must start with front matter that sets search.exclude: true",
+        ])
+
+    def test_a_nested_exclude_does_not_count(self):
+        self.write("superpowers/index.md", self.OUT + "[b](../acceptance/b.md)\n")
+        self.write("acceptance/b.md", "---\nsearch:\n  exclude: false\n  other:\n    exclude: true\n---\n# record\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [
+            "acceptance/b.md: an archive page must start with front matter that sets search.exclude: true",
+        ])
+
+    def test_a_commented_out_index_link_does_not_count(self):
+        self.write("superpowers/index.md", self.OUT + "<!-- [b](../acceptance/b.md) -->\n")
+        self.write("acceptance/b.md", self.OUT + "# record\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [
+            "acceptance/b.md: an archive record is not linked from superpowers/index.md or experiments/index.md",
         ])
 
     def test_a_record_in_no_index_is_reported(self):
@@ -208,7 +251,7 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(lines, [
             "index.md:1: a using page links into the developing half: development/index.md",
-            "how-to/run.md: not in the nav",
+            "how-to/run.md: not in the using group of the nav",
         ])
 
     def test_a_missing_docs_directory_fails(self):

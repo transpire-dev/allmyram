@@ -2,11 +2,15 @@
 
 ## Before you offer a change
 
-Run the full local check, which matches CI, from the root of a checkout:
+Run the full local check from the root of a checkout:
 
 ```sh
 just check
 ```
+
+CI also runs the Go tests under the race detector, and on macOS builds the
+app and runs its UI tests. `just test-race` below and [How to build and test
+Hoard](build-and-test-hoard.md) cover those.
 
 If you are iterating on one area, run its part alone:
 

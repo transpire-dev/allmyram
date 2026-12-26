@@ -19,7 +19,7 @@ allmyram does not accept pull requests at the moment. If you have a change
 to offer:
 
 1. Fork the repository and make the change on a branch of your fork.
-2. Run the checks below.
+2. Run the checks below, and push the branch to your fork.
 3. [Open an issue](https://github.com/transpire-dev/allmyram/issues/new/choose)
    that says what the change does and why, with a link to the branch.
 
@@ -46,7 +46,7 @@ and says where each kind of test can run. `just --list` lists every recipe. If y
 read [Writing the docs](../reference/writing-the-docs.md) first.
 
 Every `.go` and `.swift` file carries an SPDX header (`just license-add`
-prepends it to new files):
+prepends it to new files, once you have staged them with `git add`):
 
 ```go
 // Copyright 2026 Gavin Carothers

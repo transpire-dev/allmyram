@@ -6,7 +6,7 @@ test:
 test-ansible:
     python3 -m unittest discover -s development-ansible
 
-# Run the unit tests of the repo helper scripts under scripts/. Needs python3.
+# Run the unit tests of the repo helper scripts under scripts/. Needs python3, 3.11 or newer.
 test-scripts:
     python3 -m unittest discover -s scripts
 

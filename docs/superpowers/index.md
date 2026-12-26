@@ -54,7 +54,7 @@ merges, so none are listed; git history keeps them.
 ## Releasing the Mac app
 
 - [Design](specs/2026-12-17-mac-app-release-design.md) (2026-12-17; Hoard in the release, signed and notarized, and the darwin `allmyram` signed; built)
-- [Acceptance: the first signed rehearsal](../acceptance/mac-app-release.md) (2026-12-18)
+- [Acceptance: the first signed rehearsal](../acceptance/mac-app-release.md) (2026-12-19)
 
 ## Ledger and runs
 
@@ -71,6 +71,16 @@ merges, so none are listed; git history keeps them.
 - [Acceptance: a job's proxy variables, accounts, workspace repository and probe](../acceptance/job-environment.md) (2026-12-07)
 - [Acceptance: what a job left behind](../acceptance/job-probe.md) (2026-12-07)
 
+## Client tunnel sharing
+
+- [Design](specs/2026-12-07-client-tunnel-sharing-design.md) (2026-12-07, with the prototype results)
+- [Acceptance: the laptop, smaug and a Mac mini](../acceptance/client-tunnel.md) (2026-12-07)
+- The evidence is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
+
+## The cluster-integration head
+
+- [Acceptance of the head on smaug and onyx](../acceptance/cluster-head.md) (2026-12-07)
+
 ## Releases
 
 - [Tag a release after its build is accepted: design](specs/2026-12-22-release-tag-after-build-design.md) (2026-12-22)
@@ -86,16 +96,6 @@ merges, so none are listed; git history keeps them.
 
 - [Design](specs/2026-12-01-linux-installer-design.md) (2026-12-01)
 - [Acceptance: Bazzite and smaug](../acceptance/linux-installer.md) (2026-12-02)
-
-## Client tunnel sharing
-
-- [Design](specs/2026-12-07-client-tunnel-sharing-design.md) (2026-12-07, with the prototype results)
-- [Acceptance: the laptop, smaug and a Mac mini](../acceptance/client-tunnel.md) (2026-12-07)
-- The evidence is [experiment 38](../experiments/38-two-clients-one-tailcat-key.md).
-
-## The cluster-integration head
-
-- [Acceptance of the head on smaug and onyx](../acceptance/cluster-head.md) (2026-12-07)
 
 ## Jobs from Compose
 

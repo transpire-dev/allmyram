@@ -13,7 +13,8 @@ fails when:
     Living pages are index.md and every page under how-to/, reference/,
     explanation/ and development/. The using group is the top-level group
     that lists index.md; every using page must be in it, and no page under
-    development/ may be. A development page must be in some other group. A
+    development/ may be. The developing group is the one that
+    lists development/index.md, and every development page must be in it. A
     page for both readers is a using page listed in both. Archive records
     (superpowers/, acceptance/, experiments/, research/) are listed by their
     own index pages instead.
@@ -22,8 +23,8 @@ The archive (superpowers/, acceptance/, experiments/, research/) describes
 allmyram on a past date, so it is kept out of the site's search, which has
 no way to rank a page lower. The check also fails when:
 
-  - an archive page does not start with front matter that sets
-    `search.exclude: true`;
+  - an archive page does not start with exactly the front matter that sets
+    `search.exclude: true`, as writing-the-docs.md gives it;
   - an archive record is not linked from superpowers/index.md or
     experiments/index.md, since without search that link is the way in.
     Index pages and implementation plans need no such link.
@@ -48,20 +49,22 @@ USING = ("how-to/", "reference/", "explanation/")
 DEVELOPING = "development/"
 ARCHIVE = ("superpowers/", "acceptance/", "experiments/", "research/")
 ARCHIVE_INDEXES = ("superpowers/index.md", "experiments/index.md")
-FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
-SEARCH_EXCLUDE = re.compile(r"^search:\n(?:[ \t]+.*\n)*?[ \t]+exclude:[ \t]*true[ \t]*$", re.MULTILINE)
+OUT_OF_SEARCH = "---\nsearch:\n  exclude: true\n---\n"
 
 # An inline link's target, which may sit on the line after `](`, and a
 # reference definition's.
 INLINE = re.compile(r"\]\(\s*<?([^)\s>]+)")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?(\S+?)>?[ \t]*(?:[\"'(].*)?$", re.MULTILINE)
-FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
+# At any indentation, since a fence inside a list item is indented with it.
+FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+# A span may wrap, but not past a blank line, and an escaped backtick opens none.
+CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL)
+COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 
 
 def without_code(text):
-    """The text with fenced blocks and code spans blanked out, every line
-    break kept, so offsets still give line numbers."""
+    """The text with fenced blocks, code spans and HTML comments blanked out,
+    every line break kept, so offsets still give line numbers."""
     lines = []
     fence = None  # the opening marker of the fence we are inside
     for line in text.split("\n"):
@@ -78,7 +81,7 @@ def without_code(text):
             fence = None
         lines.append("")
     blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
-    return CODE_SPAN.sub(blank, "\n".join(lines))
+    return COMMENT.sub(blank, CODE_SPAN.sub(blank, "\n".join(lines)))
 
 
 def is_using(page):
@@ -124,28 +127,28 @@ def collect(entry, pages):
 
 
 def nav_groups(config):
-    """(the pages of the using group, the pages of every other group). The
-    using group is the top-level nav entry that lists index.md."""
-    using, others = set(), set()
+    """(the pages of the using group, the pages of the developing group). They
+    are the top-level nav entries that list index.md and development/index.md."""
+    using, developing = set(), set()
     for entry in config.get("project", {}).get("nav", []):
         pages = collect(entry, set())
         if "index.md" in pages:
             using |= pages
-        else:
-            others |= pages
-    return using, others
+        elif "development/index.md" in pages:
+            developing |= pages
+    return using, developing
 
 
-def misplaced(docs_dir, using, others):
+def misplaced(docs_dir, using, developing):
     """One line for each living page that is not in its reader's group."""
     lines = []
     for page in markdown_pages(docs_dir):
         if is_using(page) and page not in using:
-            lines.append(f"{page}: not in the nav" if page not in others else f"{page}: a using page is missing from the using group of the nav")
+            lines.append(f"{page}: not in the using group of the nav")
         elif page.startswith(DEVELOPING) and page in using:
             lines.append(f"{page}: a developing page is in the using group of the nav")
-        elif page.startswith(DEVELOPING) and page not in others:
-            lines.append(f"{page}: not in the nav")
+        elif page.startswith(DEVELOPING) and page not in developing:
+            lines.append(f"{page}: not in the developing group of the nav")
     return lines
 
 
@@ -157,11 +160,6 @@ def markdown_pages(docs_dir):
                 relative = os.path.relpath(os.path.join(directory, name), docs_dir)
                 pages.append(relative.replace(os.sep, "/"))
     return sorted(pages)
-
-
-def out_of_search(text):
-    front = FRONT_MATTER.match(text)
-    return bool(front and SEARCH_EXCLUDE.search(front.group(1) + "\n"))
 
 
 def archive_findings(docs_dir):
@@ -183,7 +181,7 @@ def archive_findings(docs_dir):
         if not page.startswith(ARCHIVE):
             continue
         with open(os.path.join(docs_dir, page), encoding="utf-8") as f:
-            if not out_of_search(f.read()):
+            if not f.read().startswith(OUT_OF_SEARCH):
                 lines.append(f"{page}: an archive page must start with front matter that sets search.exclude: true")
         record = page not in ARCHIVE_INDEXES and not page.startswith("superpowers/plans/")
         if record and page not in linked:
@@ -201,14 +199,14 @@ def main(argv, say):
         say(f"{args.docs}: no such documentation directory")
         return 1
     with open(args.config, "rb") as f:
-        using, others = nav_groups(tomllib.load(f))
+        using, developing = nav_groups(tomllib.load(f))
 
     findings = []
     for page in markdown_pages(args.docs):
         with open(os.path.join(args.docs, page), encoding="utf-8") as f:
             for number, target in links_into_development(page, f.read()):
                 findings.append(f"{page}:{number}: a using page links into the developing half: {target}")
-    findings.extend(misplaced(args.docs, using, others))
+    findings.extend(misplaced(args.docs, using, developing))
     findings.extend(archive_findings(args.docs))
 
     for line in findings:
