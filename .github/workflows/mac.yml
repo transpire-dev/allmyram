@@ -2,7 +2,8 @@ name: Mac
 
 # Only what needs a Mac, apart from ci.yml, because GitHub's Mac runners can be out of reach for days while the Linux
 # checks are fine. A push that cannot change what runs here starts no run. `just release` wants a pass on the commit
-# it releases; for one that started no run, use: gh workflow run mac.yml --ref main
+# it releases; for one that started no run, use:
+#   gh workflow run mac.yml --repo transpire-dev/allmyram --ref main
 on:
   workflow_dispatch:
   push:
@@ -10,7 +11,9 @@ on:
     # The last pattern a file matches decides. Everything counts but what is listed, so a new directory is tested.
     paths: &paths
       - "**"
-      - "!*.md"
+      - "!**.md"
+      # Embedded in the binary.
+      - "skills/**"
       - "!.agents/**"
       - "!.github/**"
       - ".github/workflows/mac.yml"

@@ -65,9 +65,11 @@ check:
     just test-ansible
     echo "==> test-scripts"
     just test-scripts
+    echo "==> fakeserve-test"
+    just fakeserve-test
     if [[ $(uname -s) == Darwin ]]; then
-        echo "==> app-test"
-        just app-test
+        echo "==> app-swift-test"
+        just app-swift-test
     fi
     echo "==> docs-build"
     just docs-build
