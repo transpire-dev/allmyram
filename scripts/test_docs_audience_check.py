@@ -211,6 +211,13 @@ class Archive(unittest.TestCase):
             "acceptance/b.md: an archive record is not linked from superpowers/index.md or experiments/index.md",
         ])
 
+    def test_a_stray_backtick_in_a_comment_does_not_expose_its_link(self):
+        self.write("superpowers/index.md", self.OUT + "<!-- [b](../acceptance/b.md)\na ` b --> then `code`\n")
+        self.write("acceptance/b.md", self.OUT + "# record\n")
+        self.assertEqual(check.archive_findings(self.dir.name), [
+            "acceptance/b.md: an archive record is not linked from superpowers/index.md or experiments/index.md",
+        ])
+
     def test_a_record_in_no_index_is_reported(self):
         self.write("superpowers/index.md", self.OUT + "nothing\n")
         self.write("acceptance/b.md", self.OUT + "# record\n")

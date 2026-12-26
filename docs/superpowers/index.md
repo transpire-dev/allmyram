@@ -21,6 +21,10 @@ merges, so none are listed; git history keeps them.
 - [Host metrics design](specs/2026-12-24-mac-host-metrics-design.md) (2026-12-24)
 - [A memory peak for a native macOS run: design](specs/2026-12-24-mac-run-memory-peak-design.md) (2026-12-24)
 
+## Tagging a release after its build
+
+- [Design](specs/2026-12-22-release-tag-after-build-design.md) (2026-12-22)
+
 ## Overdue runs
 
 - [Design](specs/2026-12-22-overdue-runs-design.md) (2026-12-22; say when a run is far past its usual time)
@@ -83,7 +87,6 @@ merges, so none are listed; git history keeps them.
 
 ## Releases
 
-- [Tag a release after its build is accepted: design](specs/2026-12-22-release-tag-after-build-design.md) (2026-12-22)
 - [Design](specs/2026-12-04-release-design.md) (2026-12-04)
 - [Acceptance: v0.1.0 and v0.1.1](../acceptance/release.md) (2026-12-05)
 

@@ -45,8 +45,8 @@ just check
 and says where each kind of test can run. `just --list` lists every recipe. If you changed the documentation,
 read [Writing the docs](../reference/writing-the-docs.md) first.
 
-Every `.go` and `.swift` file carries an SPDX header (`just license-add`
-prepends it to new files, once you have staged them with `git add`):
+Every `.go` and `.swift` file carries an SPDX header. For new files, stage
+them, run `just license-add` to prepend it, and stage them again:
 
 ```go
 // Copyright 2026 Gavin Carothers

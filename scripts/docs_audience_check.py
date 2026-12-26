@@ -57,9 +57,10 @@ INLINE = re.compile(r"\]\(\s*<?([^)\s>]+)")
 DEFINITION = re.compile(r"^ {0,3}\[[^\]\n]+\]:[ \t]*<?(\S+?)>?[ \t]*(?:[\"'(].*)?$", re.MULTILINE)
 # At any indentation, since a fence inside a list item is indented with it.
 FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
-# A span may wrap, but not past a blank line, and an escaped backtick opens none.
-CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`)((?:(?!\n[ \t]*\n).)+?)(?<!`)\1(?!`)", re.DOTALL)
-COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
+# A code span or an HTML comment, whichever opens first, so neither's marks
+# count inside the other. A span may wrap, but not past a blank line, and an
+# escaped backtick opens none.
+SPAN_OR_COMMENT = re.compile(r"<!--.*?-->|(?<![`\\])(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\1(?!`)", re.DOTALL)
 
 
 def without_code(text):
@@ -81,7 +82,7 @@ def without_code(text):
             fence = None
         lines.append("")
     blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
-    return COMMENT.sub(blank, CODE_SPAN.sub(blank, "\n".join(lines)))
+    return SPAN_OR_COMMENT.sub(blank, "\n".join(lines))
 
 
 def is_using(page):
