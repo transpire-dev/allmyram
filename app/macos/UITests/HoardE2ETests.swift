@@ -110,8 +110,13 @@ class HoardUITestCase: XCTestCase {
         return replace
     }
 
+    /// Matches an element whose label or value has `text` in it. The value
+    /// is cast because it isn't always a string: it can be a number, or
+    /// another element. CONTAINS raises on those inside Hoard, where the
+    /// exception is swallowed, and the query then waits out XCUITest's 30
+    /// seconds, three times over.
     func shows(_ text: String) -> NSPredicate {
-        NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)
+        NSPredicate(format: "label CONTAINS %@ OR CAST(value, 'NSString') CONTAINS %@", text, text)
     }
 
     /// The key fingerprints `element` shows, in the order shown.
@@ -399,10 +404,11 @@ final class HoardSetupE2ETests: HoardUITestCase {
         replace.click()
         let question = app.descendants(matching: .any).matching(shows("Hoard will make a new owner key")).firstMatch
         XCTAssertTrue(question.waitForExistence(timeout: 15), "The question did not appear: \(app.debugDescription)")
-        let cancel = app.buttons["Cancel"]
+        // In a window: macOS 26 lists the question's buttons in the Touch Bar too.
+        let cancel = app.windows.buttons["Cancel"]
         XCTAssertTrue(cancel.exists, "The question has no Cancel: \(app.debugDescription)")
         cancel.click()
-        XCTAssertFalse(app.buttons["Make New Key"].waitForExistence(timeout: 3), "The question stayed up after Cancel")
+        XCTAssertFalse(app.windows.buttons["Make New Key"].waitForExistence(timeout: 3), "The question stayed up after Cancel")
         XCTAssertFalse(app.descendants(matching: .any).matching(shows("Hoard holds the new owner key")).firstMatch.exists,
                        "Cancel replaced the key")
         // A Hoard opened afresh has read nothing yet, so the key it names
@@ -414,7 +420,7 @@ final class HoardSetupE2ETests: HoardUITestCase {
                       "The laptop no longer trusts the owner key after Cancel: \(said(app))")
 
         replace.click()
-        let confirm = app.buttons["Make New Key"]
+        let confirm = app.windows.buttons["Make New Key"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 15), "The question did not appear again: \(app.debugDescription)")
         confirm.click()
         let replaced = app.descendants(matching: .any).matching(shows("Hoard holds the new owner key")).firstMatch
