@@ -419,11 +419,24 @@ docs-serve *ARGS:
 # while allmyram has no serve command. No test reads ~/.config/allmyram or can prompt for Touch ID.
 [group('app')]
 [positional-arguments]
-[doc("Test the Mac app's core, HoardKit (app/macos), with swift test, and vet and test fakeserve. Use after changing app/macos. ARGS go to swift test, such as --filter HoardStoreTests.")]
+[doc("Test the Mac app: its Swift code (app-swift-test), then the Go server its UI tests talk to (fakeserve-test). Use after changing app/macos. ARGS go to swift test, such as --filter HoardStoreTests.")]
 app-test *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    (cd app/macos/fakeserve && go vet ./... && go test ./...)
+    just fakeserve-test
+    just app-swift-test "$@"
+
+[doc("Vet and test fakeserve, the Go server Hoard's UI tests talk to. Needs no Mac.")]
+[group('app')]
+fakeserve-test:
+    cd app/macos/fakeserve && go vet ./... && go test ./...
+
+[doc("Test the Mac app's Swift code, HoardKit and HoardUI, with swift test (macOS only). ARGS go to swift test.")]
+[group('app')]
+[positional-arguments]
+app-swift-test *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
     # Leave out the line for each test started and passed; failures, skips with their reasons, and the count stay.
     cd app/macos && swift test "$@" 2>&1 | grep -vE '^(◇ |✔ Test [^ (]+\(|✔ Suite |\[[0-9]+/[0-9]+\] |Building for|Build complete|Test Suite .All tests|	 Executed 0 tests)'
 
@@ -648,9 +661,12 @@ release VERSION:
       tags=$(git ls-remote --tags "$remote" "refs/tags/$version") || refuse "git ls-remote $remote failed"
       [[ -z $tags ]] || refuse "tag $version already exists on $remote"
     done
-    conclusions=$(gh run list --repo "$repo" --workflow ci.yml --commit "$head" --json conclusion --jq '.[].conclusion') ||
-      refuse "gh run list failed"
-    grep -qx success <<<"$conclusions" || refuse "CI has not passed on $head on GitHub"
+    for workflow in ci.yml mac.yml; do
+      conclusions=$(gh run list --repo "$repo" --workflow "$workflow" --commit "$head" --json conclusion --jq '.[].conclusion') ||
+        refuse "gh run list --workflow $workflow failed"
+      grep -qx success <<<"$conclusions" ||
+        refuse "$workflow has not passed on $head on GitHub (a commit that changes nothing the Mac runs has no mac.yml run; start one with: gh workflow run mac.yml --repo $repo --ref main)"
+    done
     image=$(sed -n 's/^[[:space:]]*File[[:space:]]*=[[:space:]]*"\(allmyram-vm-.*\.raw\.zst\)"$/\1/p' internal/vmimage/vmimage.go)
     [[ -n $image ]] || refuse "no File = \"allmyram-vm-<ver>.raw.zst\" in internal/vmimage/vmimage.go"
     image_ver=${image#allmyram-vm-}

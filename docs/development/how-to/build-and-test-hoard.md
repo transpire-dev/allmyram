@@ -72,7 +72,7 @@ copies of them: after changing a view, look over the new ones and copy them
 there. The guest's user must be able to write to `/Applications`, where the
 recipe puts Hoard so that Settings shows the usual path.
 
-CI runs the same tests with `just app-e2e-local` on GitHub's macOS
-runner, which is itself a VM. That recipe builds and tests in the
+The Mac workflow runs the same tests with `just app-e2e-local` on GitHub's
+macOS runner, which is itself a VM. That recipe builds and tests in the
 checkout on the machine it starts on, and refuses unless that machine
 is a VM. Never run it on the Mac you develop on.

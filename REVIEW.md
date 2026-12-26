@@ -90,7 +90,7 @@ Look hardest for defects in these five areas:
 
 Do not spend findings on what these catch:
 
-- **CI (`.github/workflows/ci.yml`) and `just check`:** SPDX Apache-2.0 headers
+- **CI (`.github/workflows/ci.yml`, and `mac.yml` for what needs a Mac) and `just check`:** SPDX Apache-2.0 headers
   on tracked `.go` and `.swift` files (`just license-check`), `gofmt`
   formatting (`just fmt-check`), host and cross-OS `go vet ./...` (`linux/amd64`
   and `darwin/arm64`), Go unit tests on Linux and Darwin (`go test ./...`) and

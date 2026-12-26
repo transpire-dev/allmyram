@@ -96,7 +96,9 @@ allmyram, with anything they must do before upgrading first.
     - the checkout is on main, with no uncommitted or untracked files;
     - `github`'s main is the checkout's HEAD;
     - the tag exists neither locally nor on `github` or `origin`;
-    - a CI run on GitHub has passed on HEAD;
+    - the CI and Mac workflows on GitHub have each passed on HEAD (a commit
+      that changes nothing the Mac runs starts no Mac run; start one with
+      `gh workflow run mac.yml --ref main`);
     - the release `vmimage-<ver>` for the image `internal/vmimage/vmimage.go`
       pins exists on GitHub, is not a draft, and has that image file, and the pinned `URL` is
       that file's download link in the release.
