@@ -262,6 +262,13 @@ import Testing
         #expect(m.runners[2].activity == "lost, 1 run in flight when last seen 13:58 UTC")
     }
 
+    @Test func theMemoryShownIsWhatIsLeftForNewJobs() {
+        let busy = Fixtures.decode(RunnerHealth.self, Fixtures.runner("alpha", state: "up", hoardable: 54 << 30, available: 6 << 30))
+        #expect(RunnerLine(busy, sinkAnswered: true, clock).memory == "6 GiB hoardable")
+        let older = Fixtures.decode(RunnerHealth.self, Fixtures.runner("alpha", state: "up", hoardable: 54 << 30, available: .some(nil)))
+        #expect(RunnerLine(older, sinkAnswered: true, clock).memory == nil)
+    }
+
     @Test func anIdleRunnerAndOneTheSinkSaidNothingOf() {
         let r = Fixtures.decode(RunnerHealth.self, Fixtures.runner("charlie", state: "up", hoardable: 12 << 30))
         #expect(RunnerLine(r, sinkAnswered: true, clock).activity == "idle")
@@ -281,6 +288,21 @@ import Testing
         #expect(m.running[2].elsewhere)
         #expect(m.running[2].words == "sent from elsewhere, running on charlie")
         #expect(m.runningEmpty == nil)
+    }
+
+    /// As the run list's Duration column says it; while the picture is not
+    /// live, by when the run was last heard from.
+    @Test func aRunPastItsUsualTimeSaysTheUsualTimeBesideItsDuration() {
+        let m = MenuContent(picture(Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong), clock)
+        let long = m.running.first { $0.id == "k-e2e" }
+        #expect(long?.duration == "36m")
+        #expect(long?.usual == "(usually 2m)")
+        #expect(long?.words == "example: just app-e2e, running on bravo, 36m (usually 2m)")
+        #expect(m.running.filter { $0.id != "k-e2e" }.allSatisfy { $0.usual == nil })
+        let s = Fixtures.store(health: Fixtures.healthAllWell, runs: Fixtures.runsWithOneLong)
+        s.serveLost("gone")
+        let stale = MenuContent(HoardPicture(health: s.health, runs: s.runs, freshness: s.freshness, serve: ready), clock)
+        #expect(stale.running.first { $0.id == "k-e2e" }.map { "\($0.duration) \($0.usual ?? "")" } == "since 13:31 UTC (usually 2m)")
     }
 
     @Test func aRunOfUnknownFateSaysSinceWhen() {

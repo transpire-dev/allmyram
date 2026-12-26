@@ -16,6 +16,32 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Host metrics and memory on a Mac runner
+
+- [Host metrics design](specs/2026-12-24-mac-host-metrics-design.md) (2026-12-24)
+- [A memory peak for a native macOS run: design](specs/2026-12-24-mac-run-memory-peak-design.md) (2026-12-24)
+
+## Overdue runs
+
+- [Design](specs/2026-12-22-overdue-runs-design.md) (2026-12-22; say when a run is far past its usual time)
+
+## Fast Hoard UI tests, previews, and screenshots
+
+- [Design](specs/2026-12-22-fast-hoard-ui-tests-design.md) (2026-12-22)
+
+## Fast Go unit test suite
+
+- [Design](specs/2026-12-21-fast-go-tests-design.md) (2026-12-21)
+
+## The owner key in Hoard
+
+- [Design](specs/2026-12-21-hoard-owner-key-design.md) (2026-12-21)
+- [Acceptance: setting the laptop up from Hoard alone](../acceptance/hoard-owner-key.md)
+
+## Agent guidelines and repo automation
+
+- [Design](specs/2026-12-21-agent-guidelines-and-automation-design.md) (2026-12-21)
+
 ## Docs split by reader
 
 - [Design](specs/2026-12-19-docs-audience-split-design.md) (2026-12-19; a using half and a developing half, Diátaxis inside each)
@@ -47,6 +73,7 @@ merges, so none are listed; git history keeps them.
 
 ## Releases
 
+- [Tag a release after its build is accepted: design](specs/2026-12-22-release-tag-after-build-design.md) (2026-12-22)
 - [Design](specs/2026-12-04-release-design.md) (2026-12-04)
 - [Acceptance: v0.1.0 and v0.1.1](../acceptance/release.md) (2026-12-05)
 

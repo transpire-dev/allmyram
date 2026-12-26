@@ -12,6 +12,7 @@ import (
 	"io"
 
 	"allmyram.org/internal/hoard"
+	"allmyram.org/internal/laptopdir"
 )
 
 // Ready is the one line serve prints on stdout once it is listening.
@@ -24,6 +25,9 @@ type Ready struct {
 // ErrorBody is the body of every HTTP error answer, 4xx and 5xx.
 type ErrorBody struct {
 	Error string `json:"error"` // why, in words for a person
+	// DayKeyProblem names what is wrong with the laptop's day key when only
+	// a new day key mends it, as hoard.SinkStatus's does. Left out otherwise.
+	DayKeyProblem laptopdir.DayKeyProblem `json:"day_key_problem,omitempty"`
 }
 
 // RunAnswer is GET /v1/runs/ID.

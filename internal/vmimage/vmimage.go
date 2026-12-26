@@ -29,15 +29,15 @@ import (
 	"allmyram.org/internal/vmpayload"
 )
 
-// The image: Garden Linux 2150.15.0, revision 4 of deploy/vmimage (image
+// The image: Garden Linux 2150.15.0, revision 5 of deploy/vmimage (image
 // mac's revision in deploy/components.toml), as `just vm-image` writes it.
 //
 // URL is the release asset's download link on GitHub Releases:
 // /{owner}/{repo}/releases/download/{tag}/{file}.
 const (
-	File   = "allmyram-vm-2150.15.0-4.raw.zst"
-	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-4/" + File
-	SHA512 = "ac952b33d87ce886b79e5ed698b5276f05367c8a9592267ad1fe74645c81e67089873f45f85b427261621a7327a52da1b21eb2931d8ad4c9e77f8620cbacccfe"
+	File   = "allmyram-vm-2150.15.0-5.raw.zst"
+	URL    = "https://github.com/transpire-dev/allmyram/releases/download/vmimage-2150.15.0-5/" + File
+	SHA512 = "47b3c36421ff2ccc77a76f73938da1971033b39d29d6f847a4838faf70c546d1675770a193904055e07ee97e9dcfc015370835e713be11d0954c27ccf05c0e3e"
 )
 
 // stagedSources is the sha256 of each file deploy/vmimage/build.sh built
@@ -47,19 +47,20 @@ const (
 // keyed by path and part. A test fails when one of them changes, since the
 // image no longer matches its sources until it is rebuilt and repinned.
 var stagedSources = map[string]string{
-	"deploy/components.toml":                      "2c627f96dd4b70dfe05f1db18507c34f98ed3a2c053cf1c4e2fffd7b1d38dc06",
-	"deploy/linux/containerd.toml":                "47f89f45b37a70e8334e95429fe1c708cfb5f3502485c72607ca4ff5d62298c4",
-	"deploy/linux/allmyram-runsc.toml":            "3f973286875eb3ba7309a1cf9105749a1464060947f79b76247cebc729903767",
-	"deploy/linux/05-allmyram-egress.conflist":    "d3a569bf13708214c4e8dc504cfb07756ea62b085058b8604dc94ae20492978c",
-	"deploy/linux/egress.nft":                     "b6440fb761c68a9611addf92e3ed6ce71a14099759979c64d17057c023d9dadc",
-	"deploy/linux/allmyram.slice":                 "d36aaa8d30e8f7d98ea3799c212c8db3e9ee09a025961ec0caa06e3671c45470",
-	"deploy/linux/allmyram-jobs.slice":            "17ec90a6e32996d2c3705dcf4177d2f1662503b6b9e174e2685b784f272b4724",
-	"deploy/linux/50-allmyram.rules":              "5efaae4569366744fee87b8478108c13c6d66ff01e9f8204b397c71413d5a610",
-	"deploy/linux/allmyram-containerd.service":    "05cd8c5cc31212a339d39f342f4e32a800140328dc9456de1753e674be0b8666",
-	"deploy/linux/allmyram-egress.service":        "419c3cfb03b720df1592f082d0f9f308e3f7a933eff04ac32c8a015cf11f96ae",
-	"deploy/linux/allmyram-warden.service":        "b0f5afba4971093b8b5bb0fb27063e4542b9fd5d74c66f26fc21caa098a2f725",
-	"deploy/linux/allmyram-proxy.service":         "a934c195a7dd1dbad281fa8217b3d5e2922e874a22abf27ecb71c2b144235f13",
-	"deploy/vmimage/feature/allmyram/exec.config": "89103949b2cec8f81d360e9f01a048709b406b5d50f61c83531dbde017e86ec6",
+	"deploy/components.toml":                             "c57f54275f996628f5842f3c1e15f3ea49f49780017191022268d79683598ac3",
+	"deploy/linux/containerd.toml":                       "47f89f45b37a70e8334e95429fe1c708cfb5f3502485c72607ca4ff5d62298c4",
+	"deploy/linux/allmyram-runsc.toml":                   "3f973286875eb3ba7309a1cf9105749a1464060947f79b76247cebc729903767",
+	"deploy/linux/05-allmyram-egress.conflist":           "d3a569bf13708214c4e8dc504cfb07756ea62b085058b8604dc94ae20492978c",
+	"deploy/linux/egress.nft":                            "b6440fb761c68a9611addf92e3ed6ce71a14099759979c64d17057c023d9dadc",
+	"deploy/linux/allmyram.slice":                        "d36aaa8d30e8f7d98ea3799c212c8db3e9ee09a025961ec0caa06e3671c45470",
+	"deploy/linux/allmyram-jobs.slice":                   "17ec90a6e32996d2c3705dcf4177d2f1662503b6b9e174e2685b784f272b4724",
+	"deploy/linux/50-allmyram.rules":                     "5efaae4569366744fee87b8478108c13c6d66ff01e9f8204b397c71413d5a610",
+	"deploy/linux/allmyram-containerd.service":           "05cd8c5cc31212a339d39f342f4e32a800140328dc9456de1753e674be0b8666",
+	"deploy/linux/allmyram-containerd-egress-proxy.conf": "7f781a593cd487effb9f4a9351ac821f53232a2da9fa964c93108ed0fd6b8c9c",
+	"deploy/linux/allmyram-egress.service":               "419c3cfb03b720df1592f082d0f9f308e3f7a933eff04ac32c8a015cf11f96ae",
+	"deploy/linux/allmyram-warden.service":               "b0f5afba4971093b8b5bb0fb27063e4542b9fd5d74c66f26fc21caa098a2f725",
+	"deploy/linux/allmyram-proxy.service":                "384e499c27b66fbe83e1ea2e7531c188d35bcb0d008af36269df7ae454629ec0",
+	"deploy/vmimage/feature/allmyram/exec.config":        "89103949b2cec8f81d360e9f01a048709b406b5d50f61c83531dbde017e86ec6",
 	"deploy/vmimage/feature/allmyram/file.include/etc/kernel/cmdline.d/50-allmyram-init-on-free.cfg":               "5b28a9d8ed66ae82258879014023b26c617e5e3fb6d51f5914185b154d022c11",
 	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-binaries.service":                "2c548db762d155f660f1578c6c91002c97443828fd949e6d091335b75bc8dc70",
 	"deploy/vmimage/feature/allmyram/file.include/usr/lib/systemd/system/allmyram-data-makefs.service":             "ee3a5b8ec58a4b7abbfbd5e3ad862d9c70123246fb9bd7f1a27fe23de827dc4c",
@@ -83,8 +84,8 @@ var stagedSources = map[string]string{
 // the sha256 of deploy/components.toml, and hostrender.Digest of the files
 // hostrender.MacImage renders for it.
 const (
-	ComponentsDigest = "2c627f96dd4b70dfe05f1db18507c34f98ed3a2c053cf1c4e2fffd7b1d38dc06"
-	RenderedDigest   = "6967d79a58f4d4a99ccba5a1913b9e0f2bebbfa4cbbeb968a9e6953b3f16ce7c"
+	ComponentsDigest = "c57f54275f996628f5842f3c1e15f3ea49f49780017191022268d79683598ac3"
+	RenderedDigest   = "fb8b13b3d9fc8901211e203adb38eb0f1d76eda085c52a849066d26c232a1d42"
 )
 
 // The pin, variables so tests can use small stand-ins.
@@ -92,7 +93,7 @@ var (
 	url        = URL
 	sha512Want = SHA512
 	// maxBytes bounds the download, and so the disk it can fill. The sha512
-	// pins the exact bytes, 267,478,195 of them; anything bigger can't
+	// pins the exact bytes, some 255 MiB of them; anything bigger can't
 	// match, so 288 MiB stops a runaway download not long after that.
 	maxBytes int64 = 288 << 20
 )
@@ -176,7 +177,7 @@ func ensurePinned(ctx context.Context, cacheDir string, fetch vmpayload.Fetch) (
 // interrupted download or unpack of either, whose suffix is the digits os.CreateTemp
 // makes, or the one `just vm-image-cache` uses. The match is on the whole name, so a file someone else
 // put in the directory stays. Groups: dot, the four numbers of
-// <tag>-<rev> (2150.15.0-4), .zst, tmp suffix.
+// <tag>-<rev> (2150.15.0-5), .zst, tmp suffix.
 var imageName = regexp.MustCompile(`^(\.?)allmyram-vm-([0-9]+)\.([0-9]+)\.([0-9]+)-([0-9]+)\.raw(\.zst)?(\.tmp-(?:[0-9]+|vm-image-cache))?$`)
 
 // obsoleteGvisor is the file runners from before the VM image carried gVisor

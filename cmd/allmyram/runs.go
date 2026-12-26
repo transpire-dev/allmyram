@@ -30,9 +30,9 @@ const maxCommandColumn = 40
 // runRuns lists the runs this laptop submitted, with what the sink knows of
 // them.
 func runRuns(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSet("runs", fmt.Sprintf("to list the runs this laptop submitted, newest first, from the ledger in the config directory, with each run's duration and peak memory from the sink, whether it is still running, and the runs sent from another machine that are running now. It asks the sink for at most %s and never prompts; when the sink cannot answer, it lists the ledger alone and says why.", hoard.SinkBudget), stderr)
+	fs := newFlagSet("runs", fmt.Sprintf("to list the runs this laptop submitted, newest first, from the ledger in the config directory, with each run's duration and peak memory from the sink (and the usual time of the same command beside a running run's duration once it is well past it), whether it is still running, and the runs sent from another machine that are running now. It asks the sink for at most %s and never prompts; when the sink cannot answer, it lists the ledger alone and says why.", hoard.SinkBudget), stderr)
 	configPath := configFlag(fs)
-	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, or whole days such as 7d")
+	since := fs.String("since", "24h", "list runs from this long ago: a duration such as 90m or 36h, whole days such as 7d, or all")
 	repo := fs.String("repo", "", "list only runs of the repo at this path, from any clone or worktree of it")
 	runnerName := fs.String("runner", "", "list only runs on this runner")
 	state := fs.String("state", "", "list only runs in this state: no_reply (or no-reply), started, running, unknown or ended")
@@ -41,8 +41,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	window, err := hoard.ParseSince(*since)
-	if err != nil {
+	if _, err := hoard.ParseSince(*since, time.Now()); err != nil {
 		fmt.Fprintf(stderr, "allmyram runs: --since: %v\n", err)
 		return 2
 	}
@@ -62,6 +61,7 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "allmyram runs: --repo: the path is empty")
 			return 2
 		}
+		var err error
 		if wantRepoKey, err = snapshot.RepoKey(context.Background(), *repo); err != nil {
 			fmt.Fprintf(stderr, "allmyram runs: --repo: %v\n", err)
 			return 2
@@ -73,12 +73,18 @@ func runRuns(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "allmyram runs: %v\n", err)
 		return 1
 	}
+	// The window ends now, after --repo's git lookup, however long it took.
+	from, _ := hoard.ParseSince(*since, time.Now())
 	list := h.Runs(context.Background(), hoard.RunsFilter{
-		Since: time.Now().Add(-window), RepoKey: wantRepoKey, Runner: *runnerName, State: wantState, NoSink: *noSink,
+		Since: from, RepoKey: wantRepoKey, Runner: *runnerName, State: wantState, NoSink: *noSink,
 	})
-	code := printRuns(stdout, stderr, list, *asJSON)
+	code := printRuns(stdout, stderr, list, *asJSON, time.Now())
 	if code == 0 && !*asJSON && len(list.Runs) == 0 {
-		fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
+		if *since == hoard.SinceAll {
+			fmt.Fprintln(stderr, "no runs")
+		} else {
+			fmt.Fprintf(stderr, "no runs in the last %s\n", *since)
+		}
 	}
 	return code
 }
@@ -97,8 +103,8 @@ func openHoard(configPath string) (*hoard.Hoard, error) {
 
 // printRuns writes list as one JSON object, or as a table with a line on
 // stderr for each part of the picture that is missing. An empty list prints
-// no table.
-func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
+// no table. now decides which runs have run past their usual time.
+func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool, now time.Time) int {
 	if list.Sink.DayKeyBusy {
 		fmt.Fprintf(stderr, "allmyram runs: the sink could not be asked, so this is the ledger alone: %s\n", displayText(list.Sink.Error))
 	} else if list.Sink.Asked && !list.Sink.Answered {
@@ -141,17 +147,18 @@ func printRuns(stdout, stderr io.Writer, list hoard.RunList, asJSON bool) int {
 		case r.Submit != nil:
 			command = strings.Join(r.Submit.Command, " ")
 		}
-		// An ended run's peak, or a running or unknown one's memory so far.
+		// An ended run's peak, or a running or unknown one's memory so far;
+		// a live memory of 0 has not been measured yet.
 		memory := "-"
 		switch {
 		case r.PeakMemoryBytes != nil:
 			memory = client.FormatBytes(*r.PeakMemoryBytes)
-		case r.Live != nil:
+		case r.Live != nil && r.Live.MemoryBytes > 0:
 			memory = client.FormatBytes(r.Live.MemoryBytes)
 		}
 		cells := []string{
 			runWhenText(r), orDash(r.Runner), runStateText(r), runIDText(r.Run),
-			durationText(r.DurationSeconds), memory, artifactsText(r.End), repo, shortCommand(command),
+			runTimeText(r, now), memory, artifactsText(r.End), repo, shortCommand(command),
 		}
 		for i := range cells {
 			cells[i] = displayText(cells[i])
@@ -178,20 +185,21 @@ func runWhenText(r hoard.Run) string {
 	return t.Local().Format("2006-01-02 15:04")
 }
 
-// durationText is the table's TIME: 45s, 12m or 1h04m, cut down to the
-// whole second or minute; "-" for none.
+// runTimeText is the table's TIME: the run's duration, and for a run that
+// has run past its usual time at now, that time too: "36m (usually 2m)".
+func runTimeText(r hoard.Run, now time.Time) string {
+	if r.Overdue(now) && r.UsualSeconds != nil {
+		return durationText(r.DurationSeconds) + " (usually " + durationText(r.UsualSeconds) + ")"
+	}
+	return durationText(r.DurationSeconds)
+}
+
+// durationText is seconds as hoard.DurationText gives it; "-" for none.
 func durationText(seconds *float64) string {
 	if seconds == nil {
 		return "-"
 	}
-	d := time.Duration(*seconds * float64(time.Second))
-	switch {
-	case d < time.Minute:
-		return fmt.Sprintf("%ds", int(d/time.Second))
-	case d < time.Hour:
-		return fmt.Sprintf("%dm", int(d/time.Minute))
-	}
-	return fmt.Sprintf("%dh%02dm", int(d/time.Hour), int(d%time.Hour/time.Minute))
+	return hoard.DurationText(time.Duration(*seconds * float64(time.Second)))
 }
 
 // repoName is the table's REPO: the last element of the origin's path

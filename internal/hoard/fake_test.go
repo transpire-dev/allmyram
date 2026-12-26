@@ -117,7 +117,7 @@ func (f *fakeLaptop) requests() []sinkquery.Request {
 // newTestHoard is a Hoard over f and a laptop directory in t.TempDir()
 // (mode 0700; tests reach it as h.dir), with the clock fixed at now and
 // budget SinkBudget. Tests set h.budget to shorten it.
-func newTestHoard(t *testing.T, f *fakeLaptop, now time.Time) *Hoard {
+func newTestHoard(t testing.TB, f *fakeLaptop, now time.Time) *Hoard {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "allmyram")
 	if err := os.Mkdir(path, 0o700); err != nil {

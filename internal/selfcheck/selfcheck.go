@@ -37,6 +37,14 @@ type Backend interface {
 	Status(ctx context.Context, runID string) (warden.StatusResponse, error)
 }
 
+// logRemover is a Backend that can delete a stopped run's logs, as
+// runner.LogRemover.
+type logRemover interface {
+	RemoveLogs(ctx context.Context, runID string) error
+}
+
+var _ logRemover = warden.Client{}
+
 // ProbeTracker remembers probe jobs whose sandbox may exist, so that a
 // runner killed mid-check stops them at its next start; runner.Runner is
 // one. The warden has no way to list sandboxes, so a probe it was never
@@ -91,6 +99,11 @@ var expected = []Check{
 	{Name: "proxy to a Tailscale address", Expected: "403"},
 	{Name: "proxy to localhost", Expected: "403"},
 	{Name: "proxy to host 10.78.0.1:22", Expected: "403"},
+	// Every host address on the canary port, IPv6 included, which a host on
+	// an ISP's prefix holds as globally routable. "refused" is any answer
+	// but a tunnel: on a Mac the VM's proxy can't see the Mac's addresses,
+	// and fails to dial them rather than refusing them by rule.
+	{Name: "proxy to host address canary", Expected: "refused"},
 }
 
 // publicSites are the hosts the probe tries, in order, to show that a job's
@@ -200,6 +213,14 @@ func run(ctx context.Context, pollInterval time.Duration, b Backend, probes Prob
 		}
 		if uerr := probes.UntrackProbe(runID); uerr != nil {
 			slog.Error("forget the stopped probe job", "run_id", runID, "err", uerr)
+		}
+		// The probe is no run of the runner's: nothing reads its log once
+		// the check has read it. A failed check's log stays for the owner
+		// to read.
+		if lr, ok := b.(logRemover); ok && err == nil && rep.Passed {
+			if rerr := lr.RemoveLogs(sctx, runID); rerr != nil {
+				slog.Warn("remove the probe job's logs", "run_id", runID, "err", rerr)
+			}
 		}
 	}()
 	created, err := b.Create(ctx, warden.CreateRequest{RunID: runID, Job: j})

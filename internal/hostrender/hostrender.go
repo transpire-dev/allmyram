@@ -20,11 +20,16 @@ import (
 	"text/template"
 
 	"allmyram.org/deploy"
+	"allmyram.org/internal/warden"
 )
 
 // ContainerdSocket is the CRI socket of allmyram's own containerd, which
 // warden.json names.
 const ContainerdSocket = "/run/allmyram/containerd/containerd.sock"
+
+// SliceYieldDropIn makes a runner host's allmyram.slice, and so every job,
+// yield the CPU and the disk to the host's own processes.
+const SliceYieldDropIn = "/etc/systemd/system/allmyram.slice.d/50-yield-to-host.conf"
 
 // DefaultDataDir is where job data lives unless an install names another
 // place; it is also where allmyram keeps everything that is not job data.
@@ -35,6 +40,14 @@ const DefaultDataDir = "/var/lib/allmyram"
 const (
 	WardenDataDirDropIn = "/etc/systemd/system/allmyram-warden.service.d/50-data-dir.conf"
 	RunnerDataDirDropIn = "/etc/systemd/system/allmyram-runner.service.d/50-data-dir.conf"
+)
+
+// ContainerdProxyDropIn makes a runner host's containerd pull images through
+// the egress proxy; MacContainerdProxyDropIn does the same in the Mac VM
+// image, beside the image's own units.
+const (
+	ContainerdProxyDropIn    = "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf"
+	MacContainerdProxyDropIn = "usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf"
 )
 
 // RunnerPATH is the runner unit's PATH: systemd's fixed PATH for system
@@ -104,6 +117,7 @@ type values struct {
 	CRISocket      string
 	RegistriesJSON string // the JSON list, or "" for none given
 	RunnerPATH     string
+	ProxyURL       string // the egress proxy containerd pulls through
 }
 
 // spec is one output file and the template it comes from.
@@ -143,7 +157,8 @@ func Runner(v RunnerValues) ([]File, error) {
 	in := values{
 		BinDir: v.BinDir, WardenGID: v.WardenGID, RunnerUID: v.RunnerUID, RunnerGID: v.RunnerGID,
 		Name: v.Name, CRISocket: ContainerdSocket, RunnerPATH: RunnerPATH,
-		DataDir: cmp.Or(v.DataDir, DefaultDataDir),
+		DataDir:  cmp.Or(v.DataDir, DefaultDataDir),
+		ProxyURL: warden.ProxyURL,
 	}
 	if v.DataFreeFloorBytes > 0 {
 		in.FloorLine = fmt.Sprintf("  \"data_free_floor_bytes\": %d,\n", v.DataFreeFloorBytes)
@@ -170,8 +185,10 @@ func Runner(v RunnerValues) ([]File, error) {
 		{"/etc/polkit-1/rules.d/50-allmyram.rules", "50-allmyram.rules", 0o644, ""},
 		{"/etc/tmpfiles.d/allmyram-cni.conf", "allmyram-cni.conf", 0o644, ""},
 		{units + "allmyram.slice", "allmyram.slice", 0o644, ""},
+		{SliceYieldDropIn, "allmyram-slice-yield.conf", 0o644, ""},
 		{units + "allmyram-jobs.slice", "allmyram-jobs.slice", 0o644, ""},
 		{units + "allmyram-containerd.service", "allmyram-containerd.service", 0o644, ""},
+		{ContainerdProxyDropIn, "allmyram-containerd-egress-proxy.conf", 0o644, ""},
 		{units + "allmyram-egress.service", "allmyram-egress.service", 0o644, ""},
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-runner.service", "allmyram-runner.service", 0o644, ""},
@@ -195,7 +212,9 @@ func Sink(v SinkValues) ([]File, error) {
 }
 
 // MacImage returns the files the Mac VM image carries, with paths relative to
-// the image's root.
+// the image's root. Its containerd pulls through the proxy in the VM, as a
+// runner host's does. Any change to what it returns changes the image, which
+// internal/vmimage pins.
 func MacImage(v ImageValues) ([]File, error) {
 	const units = "usr/lib/systemd/system/"
 	return render([]spec{
@@ -207,10 +226,14 @@ func MacImage(v ImageValues) ([]File, error) {
 		{units + "allmyram.slice", "allmyram.slice", 0o644, ""},
 		{units + "allmyram-jobs.slice", "allmyram-jobs.slice", 0o644, ""},
 		{units + "allmyram-containerd.service", "allmyram-containerd.service", 0o644, ""},
+		{MacContainerdProxyDropIn, "allmyram-containerd-egress-proxy.conf", 0o644, ""},
 		{units + "allmyram-egress.service", "allmyram-egress.service", 0o644, ""},
 		{units + "allmyram-warden.service", "allmyram-warden.service", 0o644, ""},
 		{units + "allmyram-proxy.service", "allmyram-proxy.service", 0o644, ""},
-	}, values{BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket, DataDir: DefaultDataDir})
+	}, values{
+		BinDir: v.BinDir, WardenGID: v.WardenGID, Share: vmShare, CRISocket: ContainerdSocket, DataDir: DefaultDataDir,
+		ProxyURL: warden.ProxyURL,
+	})
 }
 
 // Digest returns the sha256, in hex, of files in path order: each file's

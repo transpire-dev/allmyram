@@ -45,6 +45,8 @@ nav = [
             { "Runs and hoard JSON" = "reference/hoard-json.md" },
             { "The hoard over HTTP" = "reference/serve-api.md" },
             { "link-cli" = "reference/link-cli.md" },
+            { "setup-state" = "reference/setup-state.md" },
+            { "link-skill" = "reference/link-skill.md" },
             { "Compose files" = "reference/compose.md" },
             { "Linux runner" = "reference/linux-runner.md" },
             { "Sink queries" = "reference/sink-queries.md" },
@@ -68,6 +70,7 @@ nav = [
         ] },
         { "Reference" = [
             { "Writing the docs" = "development/reference/writing-the-docs.md" },
+            { "Development recipes" = "development/reference/development-recipes.md" },
             { "Mac VM image" = "development/reference/mac-vm-image.md" },
         ] },
         { "Explanation" = [

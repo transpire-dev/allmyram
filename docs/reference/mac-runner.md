@@ -60,7 +60,10 @@ runs.
   after any stop that wasn't a clean shutdown, and after a failed start-up
   egress self-check, which it then runs again.
 - **Size.** `vm_cpus` (default 4) and `vm_memory` (default `8GiB`) in
-  `runner.json`.
+  `runner.json`. A job cannot have more memory than the VM has, whatever
+  `HOARDABLE` says: for a Linux job the runner accepts a `--memory` above
+  `vm_memory` without a word, and the VM's memory, less what the VM's own system
+  uses, is then the most the job can have.
 - **Job data disk.** A 100 GiB sparse Lima disk, `allmyram-data`, formatted
   XFS in the VM and mounted at `/var/lib/allmyram/warden`. Lima keeps it
   apart from the instance, so it survives a recreate. There is no
@@ -69,7 +72,11 @@ runs.
   volume that holds `state_dir`, whose staging directory is where each
   workspace is prepared, and which also holds the VM's sparse disks, so a
   job can still fill the 100 GiB data disk without the floor seeing it; the
-  job then gets ENOSPC. `data_free_floor_bytes` in `runner.json` sets that floor, as on
+  job then gets ENOSPC. Below the floor the runner deletes what it would on
+  Linux, unfetched artifacts and then finished runs' logs: a container
+  run's `vm-share/logs/<run>`, which it deletes on the Mac without starting
+  the VM, and a native run's `macos-logs/<run>.log`.
+  `data_free_floor_bytes` in `runner.json` sets that floor, as on
   Linux (the Mac installer has no flag for it, and rewrites `runner.json` on each install, so a value set by hand is dropped), and a refused submit and a stopped run look the same. containerd's
   image store is in the VM, on its system disk, and is not measured either.
 - **Network.** The runner forwards the warden's socket out of the VM to
@@ -83,18 +90,56 @@ differs from a Linux runner:
 
 - **The share.** The Mac's `vm-share/`, mounted by virtiofs at
   `/var/lib/allmyram/share`. The warden's staging and logs are `staging/`
-  and `logs/` under it, and the runner writes `pods/<pod ip>` files naming
-  each pod's run. The share enforces no permissions in the VM (every entry
+  and `logs/` under it, the runner writes `pods/<pod ip>` files naming
+  each pod's run, and `host-networks` lists the Mac's networks for the
+  proxy. The share enforces no permissions in the VM (every entry
   reads `0:0`; [experiment 18](../experiments/18-crossing-into-lima-vm.md)),
   so there is no `allmyram-stage` group and no setgid staging.
   `/var/lib/allmyram`, above the mount point, is `0750 root:allmyram-share`,
   a group of just the warden and the proxy, which keeps other VM processes
   off the share.
 - **The proxy.** `allmyram-proxy.service` runs
-  `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods` as
+  `allmyram proxy --listen 10.78.0.1:3128 --pods <share>/pods
+  --host-networks <share>/host-networks` as
   `allmyram-proxy`, which reaches the share through `allmyram-share`. It
   isn't in `allmyram-warden`, containerd's socket group, and its unit hides
   `/run/allmyram/containerd`.
+- **The Mac's networks.** The proxy refuses the networks of the VM and of
+  the Mac as the host's own. It cannot see the Mac's interfaces, so the
+  runner lists them in the share's `host-networks`, one prefix per line,
+  before the VM starts, and every 2 seconds reads them again and rewrites
+  the file when they changed or when the file was removed or altered. The
+  list is each Mac interface address's on-link prefix; as on Linux, a
+  prefix shorter than /8 (IPv4) or /32 (IPv6) counts as the address alone.
+  A Mac has no `/proc` route tables, so the list leaves out what only the
+  Mac's routing table shows: an on-link prefix that none of the Mac's
+  addresses is in, and a router whose global address is outside the Mac's
+  prefixes. A network the Mac joins is refused up to 2 seconds after the
+  Mac has an address on it. The proxy reads the file for every request and,
+  while it can't, refuses every request (`local-networks-unknown`); the
+  runner removes the file when it can't read the Mac's interfaces or
+  write the list. The egress self-check also fails if the proxy opens a
+  tunnel to any of the Mac's own addresses (all but loopback and
+  link-local) on its canary port.
+- **The VM's network.** The runner's Lima template sets no `networks`, so
+  the VM is on Lima's built-in user-mode network: `192.168.5.0/24`, with
+  the Mac at `192.168.5.2`. Measured on 2026-12-19 (Lima 2.3.1, image
+  revision 5, a Mac with a global IPv6 /64 on two interfaces): the
+  VM has IPv4 only, an IPv6 link-local address and no IPv6 route out, and a
+  TCP connection to a LAN neighbour's or the Mac's global IPv6 address fails
+  with `Network is unreachable`, while one to a LAN neighbour's IPv4
+  address succeeds. So over IPv4 the VM reaches whatever the Mac reaches,
+  its LAN included, and the proxy's rules are what keep a job off it.
+- **Image pulls.** The VM's containerd pulls through the proxy with the
+  Linux runner's drop-in, built into the image as
+  `/usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf`:
+  it sets `HTTP_PROXY` and `HTTPS_PROXY` to `http://10.78.0.1:3128` and
+  unsets `NO_PROXY`, so a fetch from a registry, its redirects and a
+  layer's URLs go through the proxy and are held to the same checks as a
+  job's request; the proxy logs them with client `10.78.0.1`, and while it
+  is down they fail. Go never sends `localhost` or a loopback address to a
+  proxy, so containerd fetches those directly, from the VM's own loopback,
+  proxy or no proxy.
 - **The warden.** `allowed_uid` is `0`: Lima's guest agent, as root,
   forwards the warden's socket to the Mac, so it is the one caller.
   `warden.json` sets `"in_runner_vm": true`, the only setting under which
@@ -120,8 +165,16 @@ differs from a Linux runner:
 
 - Scratch pads: a Mac runner refuses jobs that ask for pads, and a
   `runner.json` that configures them.
-- Host readings in heartbeats: a Mac sends runner, shipper and run metrics
-  only.
+- Some host readings in heartbeats. A Mac sends the host's hoardable
+  memory, memory available for jobs, idle cores and memory pressure level
+  (`allmyram.host.memory.pressure_level`), and its runner's own memory. It
+  does not send the VM's footprint on the host, the warden's memory (the
+  warden runs inside the VM) or pressure stall percentages, which macOS
+  does not have. Because the host cannot yet measure the VM, hoardable
+  memory (`TOTAL`) does not add back what running jobs hold, as it does on
+  Linux: it falls while a job runs. For the same reason idle cores count
+  the CPU the VM uses, its jobs' included, as busy. See
+  [Heartbeat metrics](linux-runner.md#heartbeat-metrics).
 
 ## Host tools
 
@@ -165,7 +218,7 @@ allmyram install: git 2.39.5 at /usr/bin/git is too old. The runner needs git 2.
 | `--limactl PATH` | absolute path of limactl, Lima 2.3 or later |
 | `--name NAME` | runner name; default the short host name, lowercased |
 | `--host-key FILE` | use this host key and `FILE.pub`; a new key needs a new join |
-| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden |
+| `--registries FILE` | registry allowlist, one `host[:port]` per line (`#` comments allowed), given to the VM's warden; read as [on Linux](linux-runner.md#allmyram-warden-install) |
 
 `--limactl`, `--name`, `--host-key` and `--registries` are kept for reruns.
 `install` first checks the [host tools](#host-tools), then waits up
@@ -227,7 +280,23 @@ allmyram run --runner macbook --target macos -- /usr/bin/xcodebuild -version
 ```
 
 A native job runs its argument vector at the root of the submitted snapshot
-in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM.
+in a fresh offline macOS VM. The VM has four virtual CPUs and 6 GiB of RAM,
+which is all the memory a native job can have, whatever `HOARDABLE` says.
+A native job takes no memory limit: `run` refuses `--memory` with
+`--target macos`.
+
+A native run's memory figure (`MEMORY` in `allmyram runs`,
+`memory_peak_bytes` in its usage) is the largest of samples the runner
+takes once a second while the job runs. Each sample sums the resident
+memory of every guest process that was not running just before the job
+started, leaving out the sampling call's own processes, so macOS itself is
+left out and what launchd starts for the job is counted. A spike between
+samples can be missed, a page shared between processes counts once for
+each, and a system service that starts during the run is counted. A very
+short job may have no figure. The samples also give the run's used
+GiB-minutes. A native run measures no CPU: its `cpu_seconds` and core-minutes
+are 0, and `run`'s usage line and Hoard leave CPU time out.
+
 The runner stops idle Lima first. Active Linux jobs prevent a native start.
 While the native VM is reserved, the runner refuses other starts. After
 teardown, the next Linux job can start Lima again. There is no wait queue.

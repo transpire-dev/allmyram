@@ -13,6 +13,9 @@ down, eats their memory or reaches their network breaks that deal, and no
 amount of throughput makes up for it.
 
 - Jobs run at idle priority, so the owner's own work always wins the CPU.
+  On a Linux runner the same goes for the disk where the kernel can rank
+  disk I/O, which needs the BFQ scheduler or `io.cost`; install says when
+  a host has neither.
 - A runner admits a job only when the memory free right now covers the job,
   its sandbox overhead and a reserve for the owner. Under memory pressure it
   stops admitting, then preempts the newest jobs.
@@ -76,7 +79,14 @@ installs as the owner's user, and the only root is inside its VM.
 - The warden stays small enough to read in one sitting, because through
   containerd it is effectively root.
 - Image pulls are limited to registries on the owner's allowlist, which the
-  warden reads from root-owned config, never from a request.
+  warden reads from root-owned config, never from a request. The warden
+  checks the registry an image names, but the registry still decides where
+  its blobs come from, so on a Linux runner containerd fetches them through
+  the jobs' egress proxy, and a redirect is held to the same address
+  checks as a job's request. Go never sends `localhost` or a loopback
+  address to a proxy, so containerd fetches those directly: a registry the
+  owner allowed on loopback, and a redirect to the host's own loopback. The
+  Mac runner's VM does the same with the proxy in the VM.
 
 ## Closed unless deliberately opened
 
@@ -87,8 +97,11 @@ enforced by the network, not by asking jobs to behave.
 - A job or service is reachable only over tailcat, by the keys on its allow
   list. Its tailcat key stays with the runner, outside the sandbox.
 - A job's only way out is the runner's proxy, which allows the public
-  internet and refuses private, link-local and tailnet addresses. It decides
-  on the resolved address, never the name, and logs every decision.
+  internet and refuses private, link-local and tailnet addresses, and the
+  networks of the machine it runs on even when they are globally routable
+  (on a Mac runner, the VM's and the Mac's, which the runner hands the VM; see
+  [Inside the VM](../reference/mac-runner.md#inside-the-vm)). It decides on
+  the resolved address, never the name, and logs every decision.
 - Tailcat addresses carry a secret, so they're never logged in full.
 
 ## Check it, don't assume it
@@ -99,7 +112,8 @@ before anything depends on them.
 - Every measured claim in the design cites an experiment in
   [the spike](../experiments/index.md).
 - Every runner checks its own egress when it starts (direct connections fail;
-  the proxy allows public and refuses private targets) and takes no jobs
+  the proxy allows public targets, refuses private ones, and opens no tunnel
+  to the host's own addresses) and takes no jobs
   until it passes. That covers machines the spike never tested.
 - What hasn't been verified is written down as unverified.
 

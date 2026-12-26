@@ -4,14 +4,21 @@
 import AppKit
 import SwiftUI
 
-/// Settings: the path to `allmyram`, and the command-line tool.
+/// Settings: the path to `allmyram`, the owner key, the command-line tool
+/// and the agent skill.
 public struct SettingsView: View {
     @Bindable var settings: SettingsModel
     @Bindable var commandLineTool: CommandLineToolModel
+    var agentSkill: AgentSkillModel
+    var ownerKey: OwnerKeyModel?
 
-    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel) {
+    /// With no `ownerKey` the Owner Key section is not shown.
+    public init(settings: SettingsModel, commandLineTool: CommandLineToolModel, agentSkill: AgentSkillModel,
+                ownerKey: OwnerKeyModel? = nil) {
         self.settings = settings
         self.commandLineTool = commandLineTool
+        self.agentSkill = agentSkill
+        self.ownerKey = ownerKey
     }
 
     public var body: some View {
@@ -44,6 +51,9 @@ public struct SettingsView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let ownerKey {
+                OwnerKeySection(model: ownerKey)
+            }
             if commandLineTool.isShown {
                 Section("Command-Line Tool") {
                     ForEach(commandLineTool.lines) { line in
@@ -65,11 +75,40 @@ public struct SettingsView: View {
                     }
                 }
             }
+            if agentSkill.isShown {
+                Section("Agent Skill") {
+                    ForEach(agentSkill.lines) { line in
+                        NoticeRow(line)
+                            .font(.callout)
+                    }
+                    HStack {
+                        Spacer()
+                        Button(agentSkill.buttonTitle) {
+                            Task { await agentSkill.install() }
+                        }
+                        .disabled(!agentSkill.canInstall)
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
-        .task { await commandLineTool.refresh() }
+        .task {
+            async let tool: Void = commandLineTool.refresh()
+            async let skill: Void = agentSkill.refresh()
+            async let owner: Void? = ownerKey?.refresh()
+            _ = await (tool, skill, owner)
+        }
         .frame(width: 540)
+        // As tall as its sections, but no taller than the screen: past that
+        // the form scrolls. Clamped before fixedSize, which asks for the
+        // ideal height.
+        .frame(maxHeight: Self.tallest)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// The screen's height, less room for the title bar.
+    private static var tallest: CGFloat {
+        (NSScreen.main?.visibleFrame.height ?? 800) - 40
     }
 
     private func choose() {

@@ -15,6 +15,7 @@ import (
 )
 
 func TestMacOSOnlyConfig(t *testing.T) {
+	t.Parallel()
 	trust := writeTrustFile(t, t.TempDir(), validTrustFile(t))
 	base := `{"name":"mac","backend":"macos","repo_dir":"/r","host_key":"/hk","trust_file":"` + trust + `","state_dir":"/state"`
 	good := base + `,"tart":"/tools/tart"`
@@ -48,6 +49,7 @@ func TestMacOSOnlyConfig(t *testing.T) {
 }
 
 func TestMacOSOnlyAdmission(t *testing.T) {
+	t.Parallel()
 	r := New(Config{Backend: BackendMacOS, StateDir: t.TempDir()}, nil)
 	defer r.Close()
 	r.SetEgressReady(true)
@@ -68,6 +70,7 @@ func TestMacOSOnlyAdmission(t *testing.T) {
 }
 
 func TestMacOSOnlyRejectsStaleLinuxState(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"probe", "damaged", "active", "pending"} {
 		t.Run(kind, func(t *testing.T) {
 			dir := t.TempDir()

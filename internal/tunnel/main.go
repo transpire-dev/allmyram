@@ -145,7 +145,7 @@ func becomeHolder(s *Setup, lock *fileLock, pipe *os.File, stderr io.Writer) int
 		return fail(err)
 	}
 	defer logFile.Close()
-	h := &holder{s: s, lock: lock, log: log.New(logFile, "", log.Ltime|log.Lmicroseconds), dests: map[string]*dest{}}
+	h := &holder{s: s, lock: lock, log: log.New(logFile, "", 0), dests: map[string]*dest{}}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()

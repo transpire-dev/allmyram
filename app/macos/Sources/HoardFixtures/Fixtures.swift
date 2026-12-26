@@ -38,27 +38,57 @@ public enum Fixtures {
     public static let longCert = cert(t("00:00", day: 14, month: 1, year: 2027), daysLeft: 29)
 
     public static func runner(_ name: String, state: String?, lastHeartbeat: String? = t("14:06:59"), age: Double? = 1,
-                              hoardable: Int64? = 41 << 30, active: [(String, Int64, Double)] = [],
+                              hoardable: Int64? = 41 << 30, available: Int64?? = nil, active: [(String, Int64, Double)] = [],
                               hostCert: String = longCert) -> String {
+        // `available` left out is the same as `hoardable`; .some(nil) is a
+        // runner too old to say.
+        let left = available ?? hoardable
         func q(_ s: String?) -> String { s.map { "\"\($0)\"" } ?? "null" }
         let runs = active.map { #"{"run_id":"\#($0.0)","memory_bytes":\#($0.1),"cpu_seconds":\#($0.2)}"# }
             .joined(separator: ",")
         return #"""
         {"name":"\#(name)","state":\#(q(state)),"last_heartbeat":\#(q(lastHeartbeat)),"age_seconds":\#(age.map { String($0) } ?? "null"),
-         "hoardable_bytes":\#(hoardable.map { String($0) } ?? "null"),"active_runs":[\#(runs)],"host_cert":\#(hostCert)}
+         "hoardable_bytes":\#(hoardable.map { String($0) } ?? "null"),"available_for_jobs_bytes":\#(left.map { String($0) } ?? "null"),
+         "active_runs":[\#(runs)],"host_cert":\#(hostCert)}
         """#
     }
 
+    /// The laptop's day key and client certificate end at `dayKeyEnds`.
     public static func health(verdict: String, problems: [(String, String)], runners: [String],
-                              sinkAnswered: Bool = true, sinkError: String? = nil, sinkCert: String = longCert) -> String {
+                              sinkAnswered: Bool = true, sinkError: String? = nil, sinkCert: String = longCert,
+                              sinkDayKeyEnded: Bool = false, dayKeyEnds: (String, Int) = (t("09:00", day: 16), 0)) -> String {
         let ps = problems.map { #"{"level":"\#($0.0)","text":"\#($0.1)"}"# }.joined(separator: ",")
         let err = sinkError.map { #","error":"\#($0)""# } ?? ""
+        let ended = sinkDayKeyEnded ? #","day_key_problem":"ended""# : ""
+        let day = cert(dayKeyEnds.0, daysLeft: dayKeyEnds.1)
         return #"""
         {"time":"\#(t("14:07"))","verdict":"\#(verdict)","problems":[\#(ps)],"runners":[\#(runners.joined(separator: ","))],
-         "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false\#(err),"host_cert":\#(sinkCert)},
-         "laptop":{"day_key":\#(cert(t("09:00", day: 16), daysLeft: 0)),"client_cert":\#(cert(t("09:00", day: 16), daysLeft: 0))}}
+         "sink":{"name":"collector","asked":true,"answered":\#(sinkAnswered),"day_key_busy":false\#(ended)\#(err),"host_cert":\#(sinkCert)},
+         "laptop":{"day_key":\#(day),"client_cert":\#(day)}}
         """#
     }
+
+    /// The words serve gives when the day key has ended: the CLI's, for a
+    /// terminal.
+    public static let dayKeyEndedError = "the day key has expired; run an allmyram command at a terminal to renew it (or run `allmyram renew-day-key`)"
+
+    /// As all well, but the day key ends at 18:00, within the 8 hours in
+    /// which the menu offers to renew it.
+    public static let healthDayKeyEndsSoon = health(verdict: "ok", problems: [], runners: [
+        runner("alpha", state: "up", active: alphaActive),
+        runner("bravo", state: "quiet", lastHeartbeat: t("14:02"), age: 300, hoardable: nil),
+        runner("charlie", state: "up", hoardable: 12 << 30, active: charlieActive),
+    ], dayKeyEnds: (t("18:00"), 0))
+
+    /// The day key ended at 09:00, so serve could not ask the sink: what
+    /// `GET /v1/hoard` gives then.
+    public static let healthDayKeyEnded = health(verdict: "attention", problems: [
+        ("attention", "the sink did not answer: " + dayKeyEndedError),
+    ], runners: [
+        runner("alpha", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil),
+        runner("bravo", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil),
+        runner("charlie", state: nil, lastHeartbeat: nil, age: nil, hoardable: nil),
+    ], sinkAnswered: false, sinkError: dayKeyEndedError, sinkDayKeyEnded: true, dayKeyEnds: (t("09:00"), -1))
 
     // The runs alpha's heartbeat lists in every state but wrong.
     static let alphaActive: [(String, Int64, Double)] = [("r-00000000000000a1", 3_435_973_837, 1520), ("r-00000000000000a2", 512 << 20, 95)]
@@ -135,6 +165,15 @@ public enum Fixtures {
      "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":536870912,"cpu_seconds":95},"duration_seconds":120}
     """#
 
+    /// Running for 36m, on a command that usually takes 2m on bravo: past
+    /// its usual time since 13:38, its start plus the 5-minute floor.
+    public static let runRunningLong = #"""
+    {"key":"k-e2e","run_id":"r-00000000000000a3","runner":"bravo","state":"running",
+     "submitted":"\#(t("13:30:58"))","started":"\#(t("13:31"))","submit":\#(submit(repo: "example", command: ["just", "app-e2e"])),
+     "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":1073741824,"cpu_seconds":410},"duration_seconds":2160,
+     "usual_seconds":124.5,"overdue_at":"\#(t("13:38:04"))"}
+    """#
+
     public static let runElsewhere = #"""
     {"run_id":"r-00000000000000e1","runner":"charlie","state":"running","elsewhere":true,
      "live":{"seen":"\#(t("14:06:59"))","age_seconds":1,"memory_bytes":2147483648,"cpu_seconds":610}}
@@ -191,9 +230,29 @@ public enum Fixtures {
         """#
     }
 
+    /// The ledger's runs alone, as asked with sink=0: the sink not asked,
+    /// or, with `noSink`, a laptop that has none.
+    public static func ledgerRunList(_ runs: [String], noSink: Bool = false) -> String {
+        let sink = noSink
+            ? #"{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}"#
+            : #"{"name":"collector","asked":false,"answered":false,"day_key_busy":false,"skipped":"not asked (--no-sink)"}"#
+        return #"{"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},"sink":\#(sink)}"#
+    }
+
+    /// The ledger's runs, without the sink's figures: the day key ended.
+    public static func runListDayKeyEnded(_ runs: [String]) -> String {
+        #"""
+        {"runs":[\#(runs.joined(separator: ","))],"ledger":{"skipped_lines":0,"unread_files":[]},
+         "sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_problem":"ended",
+                 "error":"\#(dayKeyEndedError)"}}
+        """#
+    }
+
     /// The runs of every state but wrong.
     public static let runsAllWell = [runRunningCheck, runRunningTest, runElsewhere, runFailed, runPassed,
                                      runCancelled, runOutOfMemory, runNoReply]
+    /// Those runs and one past its usual time.
+    public static let runsWithOneLong = [runRunningLong] + runsAllWell
     /// The runs of the wrong state: charlie's are unknown, not running.
     public static let runsWrong = [runRunningCheck, runRunningTest, runUnknown, runFailed, runPassed,
                                    runCancelled, runOutOfMemory, runNoReply]
@@ -310,6 +369,81 @@ public enum Fixtures {
 
     public static func event(_ type: String, _ body: String) -> Event {
         decode(Event.self, #"{"type":"\#(type)","time":"\#(t("14:07"))",\#(body)}"#)
+    }
+
+    // MARK: the owner key
+
+    /// Hoard's agent socket on the fixtures' laptop.
+    public static let agentSocket = "/Users/someone/Library/Application Support/Hoard/agent.sock"
+
+    /// What `allmyram setup-state` says of the fixtures' laptop: set up from
+    /// `owner` in the agent at `socket`, with its runners and sink joined.
+    public static func setupState(setUp: Bool = true, owner: String = "SHA256:k2Jd6XqfVv0m3tqG1n2b8YbW7sCq5c1o9GJ9m0eTZ4E",
+                                  socket: String = agentSocket) -> SetupState {
+        setUp ? SetupState(setUp: true, ownerFingerprint: owner, ownerAgentSocket: socket,
+                           runners: ["alpha", "bravo", "charlie"], sinks: ["collector"])
+              : SetupState(setUp: false, ownerFingerprint: "", ownerAgentSocket: "", runners: [], sinks: [])
+    }
+
+    /// The handles of two fixed software keys, so the previews' fingerprints
+    /// are the same each time: the owner key's, then a candidate's.
+    static let ownerHandle = Data(repeating: 0x11, count: 32)
+    static let candidateHandle = Data(repeating: 0x22, count: 32)
+
+    public static var ownerKeyFingerprint: String { fingerprint(ownerHandle) }
+    public static var candidateKeyFingerprint: String { fingerprint(candidateHandle) }
+
+    private static func fingerprint(_ handle: Data) -> String {
+        do {
+            return SSHWire.fingerprint(try SoftwareKeyMaker().load(handle: handle, prompts: false).publicKeyX963)
+        } catch {
+            fatalError("fixture key does not load: \(error)")
+        }
+    }
+
+    /// A store of software keys in a new directory inside `parent`, holding
+    /// the fixed owner key when `owner` is given and the fixed candidate
+    /// when `candidate` is, each with that prompt policy. The caller removes
+    /// `parent` when done with it.
+    public static func ownerKeyStore(in parent: URL, owner: Bool? = nil, candidate: Bool? = nil) -> OwnerKeyStore {
+        let dir = parent.appendingPathComponent(UUID().uuidString)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            // The store's own file format: {"prompts": Bool, "handle": base64}.
+            for (name, prompts, handle) in [("owner-key", owner, ownerHandle), ("owner-key.new", candidate, candidateHandle)] {
+                guard let prompts else { continue }
+                let json = #"{"prompts":\#(prompts),"handle":"\#(handle.base64EncodedString())"}"#
+                try Data(json.utf8).write(to: dir.appendingPathComponent(name))
+            }
+        } catch {
+            fatalError("cannot write the fixture key store: \(error)")
+        }
+        return OwnerKeyStore(directory: dir, maker: SoftwareKeyMaker())
+    }
+
+    /// An owner key model over `store`, whose agent answered `agent` at
+    /// launch, whose `setup-state` answers `state`
+    /// and whose `init` answers `initAnswer`, or fails as when Hoard has no
+    /// `allmyram` inside it.
+    @MainActor
+    public static func ownerKey(store: OwnerKeyStore?, agent: OwnerKeyHost.Started? = nil, state: SetupState,
+                                initAnswer: Result<InitOutcome, CLILinkError> = .failure(CLILinkError("no allmyram inside Hoard")),
+                                buildPrompts: Bool = OwnerKeyBuild.prompts) -> OwnerKeyModel {
+        OwnerKeyModel(store: store, agent: agent, agentSocket: agentSocket, buildPrompts: buildPrompts,
+                      state: { state }, initLaptop: { _, _ in try initAnswer.get() })
+    }
+
+    /// The store while the day key has ended, as serve tells it: its
+    /// Health, the stream lost to the same cause, and the ledger's runs.
+    @MainActor
+    public static func storeDayKeyEnded(runs: [String] = [runFailed, runPassed]) -> HoardStore {
+        let s = HoardStore()
+        s.applyHealth(decode(Health.self, healthDayKeyEnded), asked: s.beginHealth())
+        s.apply(event("disconnected", #""error":"\#(dayKeyEndedError)","sink":{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_problem":"ended","error":"\#(dayKeyEndedError)"}"#))
+        s.beginRunList()
+        s.applyRunList(decode(RunList.self, runListDayKeyEnded(runs)))
+        return s
     }
 
     /// A store that has had a snapshot of `health` and the run list `runs`,

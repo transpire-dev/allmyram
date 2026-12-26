@@ -60,19 +60,67 @@ func (l *Ledger) weekNames() ([]string, error) {
 	return slices.Compact(weeks), nil
 }
 
+// FileStamp is a ledger file as a listing of the directory sees it. The
+// ledger only appends to a file, which changes its size, and compression
+// replaces a plain file with a compressed one of another name, so two
+// listings with equal stamps saw the same lines.
+type FileStamp struct {
+	Name    string
+	Size    int64
+	ModTime int64 // nanoseconds since the epoch
+}
+
+// Stamps lists the stamps of every week file, plain and compressed, by
+// name. A missing directory has none.
+func (l *Ledger) Stamps() ([]FileStamp, error) {
+	entries, err := os.ReadDir(l.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var stamps []FileStamp
+	for _, e := range entries {
+		if weekOf(e.Name()) == "" || e.IsDir() {
+			continue
+		}
+		info, err := e.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // compression just replaced it
+		}
+		if err != nil {
+			return nil, err
+		}
+		stamps = append(stamps, FileStamp{Name: e.Name(), Size: info.Size(), ModTime: info.ModTime().UnixNano()})
+	}
+	return stamps, nil
+}
+
 // Read returns the lines of every week that could hold a line at or after
 // since, oldest first, from plain and compressed files. skipped counts the
 // lines that were not a JSON object with a kind. unread names the files that
 // could not be opened, decompressed or read to the end; the lines they gave
 // before failing are kept. err is only a failure to list the directory.
 func (l *Ledger) Read(since time.Time) (lines []Line, skipped int, unread []string, err error) {
+	return l.readWeeks(weekOf(weekFile(since)), "")
+}
+
+// ReadBefore is Read of the weeks from since's up to, and not including,
+// before's: the weeks a Read(before) leaves out.
+func (l *Ledger) ReadBefore(since, before time.Time) (lines []Line, skipped int, unread []string, err error) {
+	return l.readWeeks(weekOf(weekFile(since)), weekOf(weekFile(before)))
+}
+
+// readWeeks is Read of the weeks from first on and, unless end is "",
+// before end.
+func (l *Ledger) readWeeks(first, end string) (lines []Line, skipped int, unread []string, err error) {
 	weeks, err := l.weekNames()
 	if err != nil {
 		return nil, 0, nil, err
 	}
-	first := weekOf(weekFile(since))
 	for _, w := range weeks {
-		if w < first {
+		if w < first || end != "" && w >= end {
 			continue
 		}
 		// The compressed part of a week holds the older lines, so it is

@@ -22,6 +22,7 @@ import (
 
 	"tailscale.com/types/key"
 
+	"allmyram.org/internal/hostmetrics"
 	"allmyram.org/internal/otlplink"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/shipper"
@@ -87,6 +88,13 @@ func newTelemetryRigIn(t *testing.T, stateDir string, rec *trust.SinkRecord, sin
 // newTelemetryRigWith is newTelemetryRigIn over a runner that has backend.
 func newTelemetryRigWith(t *testing.T, stateDir string, backend runner.Backend, rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
 	t.Helper()
+	return newTelemetryRigReading(t, stateDir, backend, nil, rec, sinkKeys...)
+}
+
+// newTelemetryRigReading is newTelemetryRigWith whose heartbeats read the
+// host with readHost, or with hostmetrics.Read when readHost is nil.
+func newTelemetryRigReading(t *testing.T, stateDir string, backend runner.Backend, readHost func() (hostmetrics.Sample, error), rec *trust.SinkRecord, sinkKeys ...key.NodePublic) *telemetryRig {
+	t.Helper()
 	cfg := runner.Config{
 		Name:              "smaug",
 		StateDir:          stateDir,
@@ -116,6 +124,9 @@ func newTelemetryRigWith(t *testing.T, stateDir string, backend runner.Backend, 
 		g.ports[k] = ln.Addr().String()
 	}
 	tel.peerIs = func(c net.Conn, k key.NodePublic) bool { return c.LocalAddr().String() == g.ports[k] }
+	if readHost != nil {
+		tel.readHost = readHost
+	}
 	tel.start()
 
 	var accepting sync.WaitGroup
@@ -163,11 +174,16 @@ func (g *telemetryRig) checkLogs() {
 }
 
 // hostReadable reports whether the heartbeat can read this host's metrics:
-// Linux with the pressure files hostmetrics reads. A gVisor sandbox is Linux
-// without them. This tests only that the files can be opened; whether the
-// heartbeat then carries the gauges is what the caller checks.
+// macOS, or Linux with the pressure files hostmetrics reads. A gVisor
+// sandbox is Linux without them. On Linux this tests only that the files can
+// be opened; whether the heartbeat then carries the gauges is what the
+// caller checks.
 func hostReadable() bool {
-	if runtime.GOOS != "linux" {
+	switch runtime.GOOS {
+	case "darwin":
+		return true
+	case "linux":
+	default:
 		return false
 	}
 	for _, name := range []string{"/proc/pressure/memory", "/proc/pressure/cpu"} {
@@ -328,6 +344,7 @@ func newNodeKey() key.NodePublic { return key.NewNode().Public() }
 // A runner without a sink record keeps nothing: no heartbeats or log lines
 // are buffered, nothing is spilled, and the telemetry port refuses everyone.
 func TestNoSinkRecordCollectsNothing(t *testing.T) {
+	t.Parallel()
 	k := newNodeKey()
 	g := newTelemetryRig(t, nil, k)
 	log := slog.New(g.tel.Handler(slog.NewTextHandler(io.Discard, nil)))
@@ -345,6 +362,7 @@ func TestNoSinkRecordCollectsNothing(t *testing.T) {
 // Spill files left by a runner that has since lost its sink are deleted at
 // start.
 func TestNoSinkRecordDeletesLeftoverSpill(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	dir := filepath.Join(stateDir, "telemetry")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -367,25 +385,60 @@ func TestNoSinkRecordDeletesLeftoverSpill(t *testing.T) {
 	}
 }
 
-// With a sink record, heartbeats reach the sink. hostmetrics.Read is
-// Linux-only and needs /proc/pressure: where it can't read, the heartbeat
+// With a sink record, heartbeats reach the sink. hostmetrics.Read reads
+// Linux with /proc/pressure and macOS: where it can't read, the heartbeat
 // carries the runner and shipper metrics only.
 func TestHeartbeatReachesSink(t *testing.T) {
+	t.Parallel()
 	k := newNodeKey()
 	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
 	s := g.startSink(k)
 	parts := []string{`"allmyram.runner.uptime"`, `"allmyram.shipper.ram"`, `"allmyram-runner"`, `"smaug"`}
 	host := hostReadable()
 	if host {
-		parts = append(parts, `"allmyram.host.memory.hoardable"`)
+		parts = append(parts, `"allmyram.host.memory.hoardable"`, `"allmyram.host.memory.available_for_jobs"`)
+	}
+	mac := runtime.GOOS == "darwin"
+	if mac {
+		parts = append(parts, `"allmyram.host.memory.pressure_level"`)
 	}
 	line := s.waitForLine(t, parts...)
 	if !host && strings.Contains(line, "allmyram.host.") {
 		t.Errorf("heartbeat without a host reading carries host metrics: %s", line)
 	}
+	// A Mac has a pressure level in place of stall percentages, and its
+	// warden runs inside the VM.
+	if mac {
+		for _, name := range []string{`"allmyram.host.memory.pressure"`, `"allmyram.host.cpu.pressure"`, `"allmyram.warden.memory"`} {
+			if strings.Contains(line, name) {
+				t.Errorf("a Mac's heartbeat carries %s: %s", name, line)
+			}
+		}
+	}
+}
+
+// A host hostmetrics can't read still gets heartbeats, without host
+// metrics, and the failure is logged once however many heartbeats go out.
+func TestHeartbeatWithoutHostReadingCarriesNoHostMetrics(t *testing.T) {
+	t.Parallel()
+	k := newNodeKey()
+	unsupported := func() (hostmetrics.Sample, error) { return hostmetrics.Sample{}, errors.ErrUnsupported }
+	g := newTelemetryRigReading(t, t.TempDir(), nil, unsupported, sinkRecord(k, time.Now()), k)
+	s := g.startSink(k)
+	s.waitForLine(t, `"allmyram.runner.uptime"`)
+	time.Sleep(3 * g.cfg.HeartbeatInterval)
+	for _, line := range s.lines(t) {
+		if strings.Contains(line, "allmyram.host.") {
+			t.Errorf("heartbeat without a host reading carries host metrics: %s", line)
+		}
+	}
+	if n := strings.Count(g.logs.String(), hostUnsupportedLine); n != 1 {
+		t.Errorf("unsupported host reading logged %d times, want once:\n%s", n, g.logs.String())
+	}
 }
 
 func TestRunEndReachesSink(t *testing.T) {
+	t.Parallel()
 	k := newNodeKey()
 	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
 	s := g.startSink(k)
@@ -401,6 +454,7 @@ func TestRunEndReachesSink(t *testing.T) {
 // attributes given to the logger; Debug lines do not. Every line still goes
 // to the handler the tee wraps.
 func TestRunnerLogsReachSink(t *testing.T) {
+	t.Parallel()
 	k := newNodeKey()
 	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
 	s := g.startSink(k)
@@ -430,6 +484,7 @@ func TestRunnerLogsReachSink(t *testing.T) {
 // Only the node named by the sink record gets the telemetry: a connection
 // from another peer is closed with nothing sent on it.
 func TestOnlySinkKeyAttaches(t *testing.T) {
+	t.Parallel()
 	sinkKey, other := newNodeKey(), newNodeKey()
 	g := newTelemetryRig(t, sinkRecord(sinkKey, time.Now()), sinkKey, other)
 	s := g.startSink(sinkKey)
@@ -449,6 +504,7 @@ func TestOnlySinkKeyAttaches(t *testing.T) {
 // A newer sink record naming another node drops the old sink's connection,
 // and the new sink's connection attaches.
 func TestNewSinkRecordSwitchesSink(t *testing.T) {
+	t.Parallel()
 	oldKey, newKey := newNodeKey(), newNodeKey()
 	signed := time.Now()
 	g := newTelemetryRig(t, sinkRecord(oldKey, signed), oldKey, newKey)
@@ -489,6 +545,7 @@ func TestNewSinkRecordSwitchesSink(t *testing.T) {
 // A sink record with no key stops collection: the spill files are deleted
 // and nothing more is kept.
 func TestNoSinkRecordClearsTelemetry(t *testing.T) {
+	t.Parallel()
 	k := newNodeKey()
 	signed := time.Now()
 	g := newTelemetryRig(t, sinkRecord(k, signed), k)
@@ -592,6 +649,7 @@ func TestRunnerLoggerKeepsJournalFormat(t *testing.T) {
 // With no sink, a run's job output is not followed: no read position is
 // kept.
 func TestJobOutputNotFollowedWithoutSink(t *testing.T) {
+	t.Parallel()
 	g := newTelemetryRig(t, nil)
 	logPath := g.startRun("r-00000000000000dd", "2026-11-25T12:00:00Z stdout F one")
 	g.tel.followRun("r-00000000000000dd", logPath)
@@ -602,6 +660,7 @@ func TestJobOutputNotFollowedWithoutSink(t *testing.T) {
 // Removing the sink stops the job output followers and forgets their read
 // positions: a later sink gets none of the run's output.
 func TestNoSinkRecordStopsJobOutput(t *testing.T) {
+	t.Parallel()
 	oldKey, newKey := newNodeKey(), newNodeKey()
 	signed := time.Now()
 	g := newTelemetryRig(t, sinkRecord(oldKey, signed), oldKey, newKey)
@@ -629,6 +688,7 @@ func TestNoSinkRecordStopsJobOutput(t *testing.T) {
 // A runner that starts without a sink forgets the read positions an earlier
 // sink left, so a later sink doesn't get that old output.
 func TestSinklessStartForgetsPositions(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	runID := "r-00000000000000ff"
 	logPath := filepath.Join(t.TempDir(), "0.log")
@@ -677,6 +737,7 @@ func (a *allowedClients) got() []key.NodePublic {
 // listener is set; later ones are allowed as they come, and no key allows
 // nothing.
 func TestSinkKeyAllowedOnListener(t *testing.T) {
+	t.Parallel()
 	first, second, third := newNodeKey(), newNodeKey(), newNodeKey()
 	signed := time.Now()
 	g := newTelemetryRig(t, sinkRecord(first, signed))
@@ -697,6 +758,7 @@ func TestSinkKeyAllowedOnListener(t *testing.T) {
 // A runner whose telemetry buffer can't open runs without telemetry, with
 // an error in its log: telemetry never stops the runner taking jobs.
 func TestTelemetryOffWhenBufferCannotOpen(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	// A file where the telemetry directory belongs.
 	if err := os.WriteFile(filepath.Join(stateDir, "telemetry"), nil, 0o600); err != nil {
@@ -736,6 +798,7 @@ func TestTelemetryOffWhenBufferCannotOpen(t *testing.T) {
 // once the directory can be made, the runner opens the buffer, logs that
 // telemetry is on, and the sink record it held reaches the sink.
 func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	blocker := filepath.Join(stateDir, "telemetry")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
@@ -779,6 +842,7 @@ func TestTelemetryOpensBufferOnceItCan(t *testing.T) {
 // opens: what an earlier sink left in the spill files is deleted, not sent
 // to the sink that replaced it.
 func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
+	t.Parallel()
 	stateDir := t.TempDir()
 	// The old sink's backlog is in the directory the buffer will open, which
 	// can't open while a directory stands where its spill.1 belongs.
@@ -813,4 +877,25 @@ func TestTelemetryOpeningAfterRetiredSinkDeletesItsSpill(t *testing.T) {
 		t.Errorf("spill files %v left from the retired sink", files)
 	}
 	g.logs.take() // the failed open and the opening, both expected
+}
+
+// Before the runner deletes a run's logs for disk space, telemetry stops
+// shipping them and forgets the run's read position.
+func TestLogsRemovingForgetsTheRunsPosition(t *testing.T) {
+	t.Parallel()
+	k := newNodeKey()
+	g := newTelemetryRig(t, sinkRecord(k, time.Now()), k)
+	sink := g.startSink(k)
+	runID := "r-00000000000000ab"
+	logPath := g.startRun(runID, "2026-11-25T12:00:00Z stdout F one")
+	g.tel.followRun(runID, logPath)
+	sink.waitForLine(t, `"one\n"`, runID)
+	g.tel.forgetRun(context.Background(), runID)
+	data, err := os.ReadFile(g.positionsFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), runID) {
+		t.Errorf("positions file still holds %s: %s", runID, data)
+	}
 }

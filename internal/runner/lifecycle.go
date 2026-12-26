@@ -99,7 +99,9 @@ type Runner struct {
 	egressReady atomic.Bool
 
 	// submitMu makes an idempotency-key lookup and the new record it may
-	// lead to one step, so concurrent duplicates find each other.
+	// lead to one step, so concurrent duplicates find each other. The new
+	// run's owner, and with it its memory reservation, is made in the same
+	// step.
 	submitMu sync.Mutex
 	// runLocks holds a *sync.Mutex per run ID that serialises that run's
 	// record updates: the store's temp file is named by run ID.
@@ -116,6 +118,11 @@ type Runner struct {
 	usage     usageBook
 	onRunEnd  func(telemetry.RunEnd)
 	onLogPath func(runID, logPath string)
+	// onLogsRemoving is called before a run's logs are deleted for disk
+	// space (see OnLogsRemoving).
+	onLogsRemoving func(ctx context.Context, runID string)
+	// removeLogsBudget bounds one pass of freeLogsForFloor's deletions.
+	removeLogsBudget time.Duration
 
 	// ctx outlives any one request: Create, Status and monitors use it. Stop
 	// calls do not, so that shutting down cannot abandon a sandbox half
@@ -167,7 +174,11 @@ type Runner struct {
 // runCtl is this process's handle on a run it owns, from Submit until the run
 // is stopped and recorded (or the runner shuts down).
 type runCtl struct {
-	native       bool
+	native bool
+	// reserved is the run's memory limit while it is reserved: from Submit
+	// until its sandbox is stopped or this process lets go of the run, then
+	// 0 (see ReservedMemory).
+	reserved     atomic.Int64
 	createCtx    context.Context
 	cancelCreate context.CancelFunc
 	cancelOnce   sync.Once
@@ -243,6 +254,7 @@ func New(cfg Config, b Backend) *Runner {
 		outputWait:         defaultStopWait,
 		padResultWait:      defaultPadResultWait,
 		logPathWait:        defaultLogPathWait,
+		removeLogsBudget:   defaultRemoveLogsBudget,
 		artifactsTimeout:   defaultArtifactsTimeout,
 		artifactsWait:      defaultArtifactsWait,
 		artifactSweepEvery: defaultArtifactSweepEvery,
@@ -264,6 +276,28 @@ func New(cfg Config, b Backend) *Runner {
 		}
 	}
 	return r
+}
+
+// SetPollInterval overrides how often running jobs' status is polled. Non-positive
+// values are ignored, preserving the default. Set it before Reconcile. Intended
+// for tests.
+func (r *Runner) SetPollInterval(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	r.poll = d
+}
+
+// SetLogger overrides the runner's loggers (including the run store's logger).
+// A nil logger is ignored. Set it before Reconcile. Intended for tests that
+// isolate runner logs per rig.
+func (r *Runner) SetLogger(l *slog.Logger) {
+	if l == nil {
+		return
+	}
+	r.log = l
+	r.localLog = l
+	r.store.Log = l
 }
 
 // openPads opens the pads store at cfg.PadsRoot and checks, once, whether
@@ -412,9 +446,10 @@ func (r *Runner) clearPodMap() {
 	}
 }
 
-func (r *Runner) newCtl(runID string, native bool) *runCtl {
+func (r *Runner) newCtl(runID string, native bool, memoryLimit int64) *runCtl {
 	ctx, cancel := context.WithCancel(r.ctx)
 	c := &runCtl{native: native, createCtx: ctx, cancelCreate: cancel, cancelReq: make(chan struct{}), diskFull: make(chan struct{}), done: make(chan struct{})}
+	c.reserved.Store(memoryLimit)
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	r.ctls[runID] = c
@@ -652,7 +687,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	}
 	var ctl *runCtl
 	r.submitMu.Lock()
-	prev, found, err := r.store.FindByIdempotencyKey(req.IdempotencyKey)
+	prev, found, err := r.store.FindByIdempotencyKey(rec.ClientKeyID, req.IdempotencyKey)
 	if err == nil && !found {
 		// Only a new run is refused for the disk: a repeated key finds the
 		// run it already has.
@@ -663,8 +698,8 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		// Owned and recorded before anything is started, so a cancel always
 		// finds an owner and a crash from here on leaves a record for
 		// Reconcile.
-		ctl = r.newCtl(rec.RunID, native)
-		if err = r.store.Put(rec); err != nil {
+		ctl = r.newCtl(rec.RunID, native, j.Limits.MemoryBytes)
+		if err = r.store.Create(rec); err != nil {
 			r.releaseCtl(ctl, rec.RunID)
 		}
 	}
@@ -772,20 +807,22 @@ func (r *Runner) diskLow() (low bool, free, floor uint64) {
 }
 
 // relieveFloor reads the data filesystem and, when it is under its floor,
-// deletes unfetched artifacts and reads it again. Its answer is always the
-// last reading, taken after any freeing, its own or another caller's, so a
-// run is refused or stopped only for a shortfall that freeing did not
-// mend.
+// deletes unfetched artifacts, then finished runs' logs if that was not
+// enough, and reads it again. Its answer is always the last reading, taken
+// after any freeing, its own or another caller's, so a run is refused or
+// stopped only for a shortfall that freeing did not mend.
 func (r *Runner) relieveFloor() (low bool, free, floor uint64) {
 	if low, free, floor = r.diskLow(); !low {
 		return low, free, floor
 	}
 	r.freeArtifactsForFloor()
+	r.freeLogsForFloor()
 	return r.diskLow()
 }
 
 // checkDiskFloor refuses a new run while the data filesystem is under its
-// floor, once deleting unfetched artifacts has not lifted it above.
+// floor, once deleting unfetched artifacts and finished runs' logs has not
+// lifted it above.
 func (r *Runner) checkDiskFloor() error {
 	if low, free, floor := r.relieveFloor(); low {
 		return diskNearlyFullError(free, floor)
@@ -946,7 +983,11 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		if waits {
 			cur.State, cur.WaitingFor = WaitingForServices, healthWaitedOn(cur.Job, nil)
 		}
+		// The stored job has no environments (see Record.Job); the
+		// containers still to start need them, so the job held here stays.
+		j := rec.Job
 		rec = *cur
+		rec.Job = j
 		return true
 	})
 	if err == nil && !recorded && ctl.cancelRequested() {
@@ -1254,6 +1295,10 @@ func (r *Runner) endStep(e *ending) error {
 		}
 		r.stopFailed.Delete(e.runID)
 		e.stopped = true
+		// The sandbox is gone, and the memory it could take with it.
+		if c := r.ctl(e.runID); c != nil {
+			c.reserved.Store(0)
+		}
 	}
 	// Retried on every attempt until done: the staged directory it needs
 	// is removed only below.
@@ -1767,6 +1812,11 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := r.store.IndexKeys(recs); err != nil {
+		// A key left out is found by no repeat of its submit, which starts
+		// a new run; refusing to start would stop every run instead.
+		r.log.Error("could not index the idempotency keys of earlier runs", "err", err)
+	}
 	if r.cfg.Backend == BackendMacOS {
 		if err := r.checkNativeState(recs, unreadable); err != nil {
 			return err
@@ -1790,6 +1840,13 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 		if ctx.Err() != nil {
 			r.log.Warn("shut down while reconciling; the next start stops the runs left", "err", ctx.Err())
 			return nil
+		}
+		// A runner from before records kept environments; writing the
+		// record again leaves them out (see Record.Job).
+		if holdsEnvironment(rec.Job) {
+			if _, err := r.update(rec.RunID, func(*Record) bool { return true }); err != nil {
+				r.log.Error("rewrite a run record without its job's environments", "run_id", rec.RunID, "err", err)
+			}
 		}
 		if !active(rec.State) && !rec.TeardownPending {
 			r.removeStaged(rec.RunID)
@@ -1842,6 +1899,12 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 	r.removeOrphanArchives()
 	r.startArtifactSweeper()
 	return nil
+}
+
+// holdsEnvironment reports whether j, or any of its services, sets an
+// environment variable.
+func holdsEnvironment(j job.Job) bool {
+	return len(j.Env) > 0 || slices.ContainsFunc(j.Services, func(s job.Service) bool { return len(s.Env) > 0 })
 }
 
 // jobNeverRan reports whether a run's record says its job never ran: its

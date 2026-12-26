@@ -706,3 +706,91 @@ func TestServeSurvivesTemporaryAcceptErrors(t *testing.T) {
 		t.Error("serve did not stop")
 	}
 }
+
+// A CONNECT to an address on one of the host's own networks is refused, by
+// literal or by name, even when the address is globally routable: on a
+// dual-stack LAN the host and its neighbours hold such addresses.
+func TestConnectToOnLinkGlobalAddressRefused(t *testing.T) {
+	local := func() ([]netip.Prefix, error) {
+		return []netip.Prefix{netip.MustParsePrefix("2a01:4f8:1:2::/64")}, nil
+	}
+	h := startProxy(t, &Proxy{Resolver: resolverOf("router.test", "2a01:4f8:1:2::1"), LocalNetworks: local}, "127.0.0.1:1")
+	for _, c := range []struct{ target, rule string }{
+		{"[2a01:4f8:1:2::99]:22", "local-network:2a01:4f8:1:2::99"},
+		{"router.test:443", "local-network:2a01:4f8:1:2::1"},
+	} {
+		_, resp := connect(t, h.addr, c.target)
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 403 || !strings.Contains(string(body), c.rule) {
+			t.Errorf("%s: status %d body %q, want 403 naming %s", c.target, resp.StatusCode, body, c.rule)
+		}
+	}
+	if d := h.dials(); len(d) != 0 {
+		t.Errorf("dialed %v", d)
+	}
+}
+
+// The host's networks are read for every request, so an address the host
+// gains after the proxy started (a renewed lease, a new temporary IPv6
+// address, an interface coming up) is refused from its first request.
+func TestLocalNetworksAreReadForEveryRequest(t *testing.T) {
+	up := upstreamServer(t, func(w http.ResponseWriter, r *http.Request) {})
+	var reads atomic.Int32
+	local := func() ([]netip.Prefix, error) {
+		if reads.Add(1) == 1 {
+			return nil, nil
+		}
+		return []netip.Prefix{netip.MustParsePrefix("2a01:4f8:1:2::/64")}, nil
+	}
+	h := startProxy(t, &Proxy{Resolver: resolverOf(), LocalNetworks: local}, up)
+	if _, resp := connect(t, h.addr, "[2a01:4f8:1:2::99]:443"); resp.StatusCode != 200 {
+		t.Fatalf("before the address was local: status %d", resp.StatusCode)
+	}
+	if _, resp := connect(t, h.addr, "[2a01:4f8:1:2::99]:443"); resp.StatusCode != 403 {
+		t.Errorf("after the address became local: status %d, want 403", resp.StatusCode)
+	}
+}
+
+// If the host's networks can't be read, the proxy can't tell a neighbour from
+// the internet, so it refuses rather than let a job through to the LAN.
+func TestUnreadableLocalNetworksRefuse(t *testing.T) {
+	local := func() ([]netip.Prefix, error) { return nil, fmt.Errorf("netlink: permission denied") }
+	h := startProxy(t, &Proxy{Resolver: resolverOf("example.test", "93.184.216.34"), LocalNetworks: local}, "127.0.0.1:1")
+	_, resp := connect(t, h.addr, "example.test:443")
+	if resp.StatusCode != 502 || len(h.dials()) != 0 {
+		t.Errorf("status %d dials %v, want 502 and no dial", resp.StatusCode, h.dials())
+	}
+	if !strings.Contains(h.log.String(), `"decision":"error","rule":"local-networks-unknown"`) || strings.Contains(h.log.String(), "netlink") {
+		t.Errorf("log %q", h.log.String())
+	}
+}
+
+// With no LocalNetworks set the proxy uses this machine's interfaces. If it
+// has a globally routable address, a CONNECT to it is refused as local.
+func TestDefaultLocalNetworksRefuseThisHostsGlobalAddress(t *testing.T) {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var global netip.Addr
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, _ := netip.AddrFromSlice(ipn.IP)
+		if ok, _ := Decide([]netip.Addr{ip.Unmap()}, nil); ok {
+			global = ip.Unmap()
+			break
+		}
+	}
+	if !global.IsValid() {
+		t.Skip("this machine has no globally routable interface address")
+	}
+	h := startProxy(t, &Proxy{Resolver: resolverOf()}, "127.0.0.1:1")
+	_, resp := connect(t, h.addr, net.JoinHostPort(global.String(), "22"))
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 403 || !strings.Contains(string(body), "local-network:") || len(h.dials()) != 0 {
+		t.Errorf("status %d body %q dials %v", resp.StatusCode, body, h.dials())
+	}
+}

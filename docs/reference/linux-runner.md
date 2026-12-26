@@ -13,9 +13,9 @@ The Mac runner's VM image is built from the same templates.
 | Unit | Runs as | Does |
 |---|---|---|
 | `allmyram-runner.service` | `allmyram-runner` | `allmyram runner`: serves clients over tailcat, keeps run records, repos and scratch pads, runs the egress proxy on `10.78.0.1:3128`, sends telemetry to the sink that dials it |
-| `allmyram-containerd.service` | root | allmyram's own containerd 2.x, run from `/var/lib/allmyram/bin/<id>/` with `/etc/allmyram/containerd/config.toml`; its socket is `/run/allmyram/containerd/containerd.sock`, group `allmyram-warden`. Restarting it leaves running jobs alone (`KillMode=process`) |
+| `allmyram-containerd.service` | root | allmyram's own containerd 2.x, run from `/var/lib/allmyram/bin/<id>/` with `/etc/allmyram/containerd/config.toml`; its socket is `/run/allmyram/containerd/containerd.sock`, group `allmyram-warden`. Restarting it leaves running jobs alone (`KillMode=process`). Its drop-in `allmyram-containerd.service.d/50-egress-proxy.conf` sets `HTTP_PROXY` and `HTTPS_PROXY` to the egress proxy and unsets `NO_PROXY` and `no_proxy`, so image fetches, and the redirects registries answer with, go through the proxy's checks; while the runner, and with it the proxy, is down, every fetch that goes through it fails. Go sends `localhost` and loopback addresses to no proxy, so those are fetched directly, proxy or not |
 | `allmyram-warden.service` | `allmyram-warden` | `allmyram-warden`: the only process that can reach containerd's socket; accepts requests only from the runner's uid. It requires and follows `allmyram-containerd.service`. It asks systemd to start and stop a slice for each job, so stopping or restarting it leaves running jobs alone |
-| `allmyram.slice`, `allmyram-jobs.slice` | n/a | the slices the units above run in: `allmyram.slice` holds the warden and `allmyram-jobs.slice`, which holds one `allmyram-jobs-r_<16 hex>.slice` per running job, carrying that job's limits. The warden `Wants=` and follows `allmyram-jobs.slice`, so it exists from boot, before any job |
+| `allmyram.slice`, `allmyram-jobs.slice` | n/a | the slices the units above run in: `allmyram.slice` holds the warden and `allmyram-jobs.slice`, which holds one `allmyram-jobs-r_<16 hex>.slice` per running job, carrying that job's limits. The warden `Wants=` and follows `allmyram-jobs.slice`, so it exists from boot, before any job. The drop-in `allmyram.slice.d/50-yield-to-host.conf` sets `CPUWeight=idle` and `IOWeight=1` on `allmyram.slice`, so jobs, the warden and containerd yield to everything else on the host; the runner is in `system.slice` and does not. `IOWeight` has an effect only where a disk uses the BFQ scheduler or `io.cost` is on, and install prints a note when neither is so |
 | `allmyram-egress.service` | root, oneshot | creates the jobs' bridge `allmyram-e0` (`10.78.0.1/24`) and loads `egress.nft`, at boot and on each install, then exits |
 | `allmyram-sink.service` | `allmyram-sink` | `allmyram sink --name NAME`, on the machine that holds the sink: collects the runners' telemetry and answers the laptop's [queries](sink-queries.md) over it; installed by `allmyram-warden install --role sink`, with the sink's name rendered in |
 
@@ -56,7 +56,7 @@ reconfigure the host's own.
 | `/etc/allmyram/registries` | root | the owner's registry allowlist, when `--registries` gave one |
 | `/etc/allmyram/runner.json`, `runner-host-key` | root:allmyram-runner, 0640 | runner config and SSH host key |
 | `/etc/sysctl.d/90-allmyram-udp-buffers.conf` | root, 0644 | raises `net.core.rmem_max` and `net.core.wmem_max` to 7340032; see [UDP buffer limits](#udp-buffer-limits) |
-| `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records, markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
+| `/var/lib/allmyram/runner/state` | allmyram-runner, 0700 | run records (each run's job without its or its services' environments), markers for egress probes in flight, tailcat identity, what the laptop sends signed (`host-cert.pub`, `revocations`, `sink-record`), and `telemetry/`: spill files and job-output read positions |
 | `/var/lib/allmyram/runner/repos` | allmyram-runner, 0700 | one bare repo per client repo |
 | `<data dir>/runner/pads` | allmyram-runner, 0700 | scratch pads: the versions of each named cache |
 | `<data dir>/runner/artifacts` | allmyram-runner, 0700 | each run's artifacts, `<run>.age`: an archive encrypted to the key of the laptop that submitted the run, moved here from staging when the run ends. Deleted when that laptop confirms its fetch, when it expires (checked each minute), below the [free-space floor](#the-free-space-floor), or when the laptop's key is revoked; an archive no run record keeps is removed when the runner starts. Other files in the directory are left alone |
@@ -64,7 +64,7 @@ reconfigure the host's own.
 | `<data dir>/warden/workspaces` | allmyram-warden, 0711 | a running job's workspace, moved here from staging by rename |
 | `<data dir>/warden/overlay` | root, 0700 | [where gVisor keeps each container's root overlay](#the-data-directory): one unlinked file per running container, so it never lists anything |
 | `<data dir>/warden/workspaces/.allmyram-probe` | allmyram-warden, 0755 | [the probe](#the-probe), written from the warden's own binary each time it starts and mounted in every job's container; install does not write it, and `uninstall --purge` removes it with the rest of `/var/lib/allmyram` |
-| `<data dir>/warden/logs` | allmyram-warden, 0711; ACL: runner `x`, default runner and warden `rX` | CRI logs, written by containerd as root |
+| `<data dir>/warden/logs` | allmyram-warden, 0711; ACL: runner `x`, default runner and warden `rX` | CRI logs, written by containerd as root, one directory per run: the job's log and each service's. They stay after the run: `attach` serves a finished run's output from the job's log, and telemetry ships it to the sink. The runner has the warden delete a finished run's directory only [below the free-space floor](#the-free-space-floor), and the egress self-check's probe's once a check has passed |
 
 `<data dir>` is `/var/lib/allmyram` unless install was given `--data-dir`; see [The data directory](#the-data-directory). On a data directory elsewhere, install also makes `<data dir>/runner` (allmyram-runner, 0700) and `<data dir>/warden` (allmyram-warden, 0755), and leaves `.allmyram-data-dir` in it.
 
@@ -150,10 +150,11 @@ holding `staging_root`) above a floor.
 | Measured | `statfs`: bytes available to unprivileged users |
 | Default | the smaller of 10% of the filesystem and 40 GiB |
 | Setting | `allmyram-warden install --data-free-floor-bytes N`, which writes `data_free_floor_bytes` to `runner.json`; 0 or none is the default |
-| Unfetched artifacts | below the floor, at submit or at a reading while a run goes, the runner first deletes unfetched [artifacts](../explanation/how-allmyram-runs.md#artifacts) archives, nearest expiry first (only when `artifacts_root` is on the measured filesystem), reading again after each, until it is above the floor; each such run records its artifacts gone, `disk`. Only if that was not enough is a submit refused or a run stopped |
+| Unfetched artifacts | below the floor, at submit or at a reading while a run goes, the runner first deletes unfetched [artifacts](../explanation/how-allmyram-runs.md#artifacts) archives, nearest expiry first (only when `artifacts_root` is on the measured filesystem), reading again after each, until it is above the floor; each such run records its artifacts gone, `disk`. If that was not enough, it goes on to finished runs' logs |
+| Finished runs' logs | next, it has the warden delete finished runs' CRI logs (`warden/logs/<run>`, the job's and its services'), oldest finished first, reading again after each, until it is above the floor; only runs that are over and torn down, and only logs on the measured filesystem. Each such run records `LogsRemoved`; `attach` then sends no output, then the run's end, and the client warns that the output was deleted to free disk space (if that record could not be written, `attach` fails with "output is no longer on this runner"). Telemetry stops shipping the run's output first, so what the sink had not yet received is not sent, even if the delete then fails. The warden's deletions in one pass share a 30 s deadline; what is left waits for the next reading. Only if that was not enough either is a submit refused or a run stopped |
 | At submit | below the floor, a new run is refused before any record is made; a repeated idempotency key still returns its run |
 | While a run goes | one reading each poll (`poll`, 1 s) while the runner owns runs; below the floor, every run it owns is stopped: state `Stopped`, reason `DiskFull`, exit code -1, a warning in the runner's log with the free and floor bytes, and no pads published. A job that exited between two readings may still be reported `DiskFull` |
-| Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings |
+| Not covered | the first part of a run: staging a workspace (bounded by `max_workspace_bytes`) and creating the sandbox, before the run is monitored; anything on the filesystem holding `/var/lib/allmyram` when the data directory is elsewhere (containerd's store, `VOLUME` files, run records, pushed repos); and bytes written between two readings. Nothing deletes run records, pushed repos or containerd's images, and nothing caps the size of one run's log |
 | A reading that fails | is logged; the run is neither refused nor stopped |
 
 The floor is a threshold sampled once a second, not a reserve: a job can
@@ -322,7 +323,7 @@ replaces `/usr/local/bin/allmyram`, and install restarts the other role's unit i
 | `--join` | no | join by invite, read from the terminal or one line of stdin |
 | `--name NAME` | yes | host name, the host certificate's principal; default the short hostname. On a joined host a new name needs `--join` too |
 | `--host-key FILE` | yes | use this host key (and `FILE.pub`) instead of generating one; a new host key needs a new join, so the stored host certificate is dropped (runner only) |
-| `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed (runner only) |
+| `--registries FILE` | yes | registry allowlist, one `host[:port]` per line, `#` comments allowed: a host of ASCII letters, digits, dots and hyphens that starts and ends with a letter or digit (an internationalized name in its `xn--` form), and a port of at most five digits (runner only) |
 | `--data-dir PATH` | yes | where job data lives; default what `install.json` records, else `/var/lib/allmyram`. See [the data directory](#the-data-directory); changing it on an installed runner is refused until `uninstall` (runner only) |
 | `--data-free-floor-bytes N` | yes | the free space, in bytes, the runner keeps on the data directory's filesystem; `0` puts back the default (the smaller of 10% and 40 GiB); default what `install.json` records, else the default. Must be a whole number, 0 or more; checked before anything changes. See [the free-space floor](#the-free-space-floor) (runner only) |
 | `--gpu auto\|off` | yes | GPU use for jobs (default: what `install.json` records, else `auto`); stored, and doesn't set GPUs up yet (runner only) |
@@ -487,19 +488,23 @@ two counts, `artifact_files` and `artifact_bytes`, never a name.
 
 The runner sends the sink these OTLP metrics every `heartbeat_interval`. A
 heartbeat taken when the host can't be read leaves out the host and process
-memory metrics (those marked "host" below) instead of sending zeros.
+memory metrics (those marked "host" below) instead of sending zeros. A
+[Mac runner](mac-runner.md) sends the same metrics, less those marked
+"Linux", and adds its memory pressure level.
 
 | Metric | Unit | Meaning |
 |---|---|---|
 | `allmyram.runner.uptime` | `s` | how long the runner has run |
-| `allmyram.host.memory.pressure` | `%` | memory pressure stall, 10-second average; `window` is `some` or `full` (host) |
-| `allmyram.host.cpu.pressure` | `%` | CPU pressure stall, `some`, 10-second average (host) |
-| `allmyram.host.memory.hoardable` | `By` | memory the runner could lend to jobs; see below (host) |
-| `allmyram.host.cpu.idle_cores` | `{core}` | average idle cores since the last heartbeat, counting the cores jobs used as idle; 0 in the first heartbeat (host) |
+| `allmyram.host.memory.pressure` | `%` | memory pressure stall, 10-second average; `window` is `some` or `full` (host, Linux) |
+| `allmyram.host.cpu.pressure` | `%` | CPU pressure stall, `some`, 10-second average (host, Linux) |
+| `allmyram.host.memory.pressure_level` | `{level}` | macOS's memory pressure level: 1 normal, 2 warn, 4 critical (host, Mac only) |
+| `allmyram.host.memory.hoardable` | `By` | memory the runner lends to jobs in all, counting what running jobs hold; see below (host) |
+| `allmyram.host.memory.available_for_jobs` | `By` | memory left for new jobs; see below (host) |
+| `allmyram.host.cpu.idle_cores` | `{core}` | average idle cores since the last heartbeat whose host CPU ticks advanced (the one before, unless ticks repeated), counting the cores jobs used as idle, except on a Mac, where the CPU its VM uses, jobs included, counts as busy; left out of the first heartbeat, and of one whose host CPU tick counters did not advance since the last (host) |
 | `allmyram.host.memory.hoardable_gib_minutes` | `GiBy.min` | the previous reading's hoardable memory times the minutes since it; a delta sum (host) |
-| `allmyram.host.cpu.idle_core_minutes` | `{core}.min` | idle cores times the minutes since the last heartbeat; a delta sum (host) |
-| `allmyram.runner.memory` | `By` | the runner's resident memory (host) |
-| `allmyram.warden.memory` | `By` | the warden's memory (host) |
+| `allmyram.host.cpu.idle_core_minutes` | `{core}.min` | idle cores times the minutes since that same heartbeat; 0 when `idle_cores` is left out; a delta sum (host) |
+| `allmyram.runner.memory` | `By` | the runner's resident memory; on a Mac, its physical footprint (host) |
+| `allmyram.warden.memory` | `By` | the warden's memory (host, Linux) |
 | `allmyram.shipper.ram` | `By` | telemetry held in the RAM buffer |
 | `allmyram.shipper.spill` | `By` | telemetry spilled to disk |
 | `allmyram.shipper.oldest_age` | `s` | roughly how long the oldest record the sink hasn't confirmed has waited; it can overstate or understate that |
@@ -511,7 +516,22 @@ Hoardable memory is `MemAvailable`, plus `zfs_cache_share` of the ZFS cache
 size above its minimum (`c_min`), plus the memory jobs hold that can't be
 reclaimed (their anonymous, shared, kernel and socket memory), less
 `owner_reserve`. It is never negative and never more than the host's memory
-less `owner_reserve`.
+less `owner_reserve`. Because it counts what jobs hold, it stays level as
+they take memory: it is the measure of how much memory the runner offers,
+which the sink's `usage` query compares use against, not of what is left.
+
+Memory available for jobs is what is left: `MemAvailable`, plus
+`zfs_cache_share` of the ZFS cache above `c_min`, less `owner_reserve`
+(again never more than the host's memory less `owner_reserve`), less what
+running jobs may still take: the sum of their memory limits less the
+memory they hold that can't be reclaimed, read from `jobs_cgroup`. Their
+page cache is not credited, since `MemAvailable` already counts it as free
+and a job can trade it for memory of its own as it grows. Without
+`jobs_cgroup` the whole of every limit is reserved. A job reserves its
+limit from the moment the runner records it, before its sandbox exists,
+so jobs submitted together don't count the same memory twice; it gives the
+reservation up once its sandbox is stopped, however it ends. The figure is
+never negative. The runner reports it; it does not refuse jobs by it.
 
 ## Telemetry buffering
 

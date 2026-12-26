@@ -74,6 +74,38 @@ public struct RunState: RawRepresentable, Codable, Hashable, Sendable, CustomStr
     public static let ended = RunState(rawValue: "ended")
 }
 
+/// What stopped a command at the laptop's day key, `day_key_problem`: only
+/// a new day key mends it. One of three today; one added later is kept as
+/// its raw value.
+public struct DayKeyProblem: RawRepresentable, Codable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    /// The day key, or the client certificate it signed, has ended.
+    public static let ended = DayKeyProblem(rawValue: "ended")
+    /// The laptop has no day key yet.
+    public static let missing = DayKeyProblem(rawValue: "missing")
+    /// The day key's files can't be used as they are.
+    public static let broken = DayKeyProblem(rawValue: "broken")
+
+    /// The problem in Hoard's words, as a clause that starts a sentence,
+    /// lower case: serve's words for it send the owner to a terminal.
+    public var words: String {
+        switch self {
+        case .ended: "the day key has ended"
+        case .missing: "this laptop has no day key yet"
+        default: "the day key can't be used"
+        }
+    }
+}
+
 /// A runner's state: `up`, `quiet` or `lost`; a state added later is kept
 /// as its raw value.
 public struct RunnerState: RawRepresentable, Codable, Hashable, Sendable, CustomStringConvertible {
@@ -163,6 +195,9 @@ public struct SinkStatus: Codable, Hashable, Sendable {
     public var asked: Bool
     public var answered: Bool
     public var dayKeyBusy: Bool
+    /// Why the sink could not be asked, when it was the laptop's day key;
+    /// a new day key mends it.
+    public var dayKeyProblem: DayKeyProblem?
     @DefaultFalse public var tooOld: Bool
     /// Why the sink's part is missing, for a person to read.
     public var error: String?
@@ -193,6 +228,36 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
     public var live: Live?
     public var durationSeconds: Double?
     public var peakMemoryBytes: Int64?
+    /// How long the same command usually takes on the same runner, in
+    /// seconds: the median of its history (docs/reference/hoard-json.md,
+    /// "Usual time"). nil when it has too little history.
+    public var usualSeconds: Double?
+    /// When the run, if still running, has run well past its usual time;
+    /// nil with `usualSeconds`, and once the run has ended.
+    public var overdueAt: APITime?
+
+    /// Whether the run has run well past its usual time at `now`: the sink
+    /// says it is running, and `now` is after `overdueAt`, to the
+    /// nanosecond. Never for a `started` run, which may have ended without
+    /// this laptop seeing it, nor an `unknown` one, nor a run from
+    /// elsewhere. The one rule the Runs tab and the notices go by.
+    public func isOverdue(at now: Date) -> Bool {
+        guard let due = dueWhileRunning else { return false }
+        return Notifier.isBefore(due, now)
+    }
+
+    /// Whether the run had run well past its usual time at `time`, as a
+    /// reading's time, to the nanosecond: as `isOverdue(at:)`.
+    public func isOverdue(at time: APITime) -> Bool {
+        guard let due = dueWhileRunning else { return false }
+        return due < time
+    }
+
+    /// `overdueAt`, for a run the sink says is running that is this
+    /// laptop's own.
+    private var dueWhileRunning: APITime? {
+        state == .running && !elsewhere ? overdueAt : nil
+    }
 
     /// The run's identity: its `key` when it has one (every run this laptop
     /// sent), else its `run_id` (a run from elsewhere). "" for neither,
@@ -208,6 +273,12 @@ public struct Run: Codable, Hashable, Sendable, Identifiable {
 }
 
 public struct Submit: Codable, Hashable, Sendable {
+    /// `macos` for a command in a macOS VM, which has no image and no
+    /// container limits; nil for a Linux container, and for a run recorded
+    /// before targets were.
+    public var target: String?
+    /// The target of a command in a macOS VM.
+    public static let macOS = "macos"
     public var repoPath: String
     public var repoKey: String
     public var origin: String?
@@ -320,7 +391,11 @@ public struct RunnerHealth: Codable, Hashable, Sendable, Identifiable {
     public var state: RunnerState?
     public var lastHeartbeat: APITime?
     public var ageSeconds: Double?
+    /// All the runner lends to jobs, counting what its jobs hold.
     public var hoardableBytes: Int64?
+    /// What is left of it for new jobs; nil also from a runner or `serve`
+    /// older than it.
+    public var availableForJobsBytes: Int64?
     public var activeRuns: [ActiveRun]
     public var hostCert: Cert
 
@@ -455,4 +530,6 @@ public struct CancelAnswer: Codable, Hashable, Sendable {
 /// Every error answer.
 public struct ErrorBody: Codable, Hashable, Sendable {
     public var error: String
+    /// What stopped the request at the laptop's day key; a new one mends it.
+    public var dayKeyProblem: DayKeyProblem?
 }

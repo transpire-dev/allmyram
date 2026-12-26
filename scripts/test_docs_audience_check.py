@@ -1,6 +1,6 @@
 # Copyright 2026 Gavin Carothers
 # SPDX-License-Identifier: Apache-2.0
-"""Tests of docs_audience_check.py. Run with `just test-docs-check`."""
+"""Tests of docs_audience_check.py. Run with `just test-scripts`."""
 
 import os
 import tempfile

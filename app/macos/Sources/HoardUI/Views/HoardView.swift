@@ -1,13 +1,19 @@
 // Copyright 2026 Gavin Carothers
 // SPDX-License-Identifier: Apache-2.0
 
+import AppKit
 import SwiftUI
 
 /// The Hoard tab: what is wrong, each runner, the sink, the laptop's keys.
 public struct HoardView: View {
     let overview: HoardOverview
+    let renewDayKey: () -> Void
 
-    public init(_ overview: HoardOverview) { self.overview = overview }
+    /// `renewDayKey` is Renew Day Key's action.
+    public init(_ overview: HoardOverview, renewDayKey: @escaping () -> Void = {}) {
+        self.overview = overview
+        self.renewDayKey = renewDayKey
+    }
 
     public var body: some View {
         ScrollView {
@@ -69,15 +75,28 @@ public struct HoardView: View {
 
                 if let day = overview.dayKey, let client = overview.clientCert {
                     box("This laptop") {
-                        Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
-                            GridRow {
-                                Text("Day key").foregroundStyle(.secondary)
-                                cert(day)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 8) {
+                                GridRow {
+                                    Text("Day key").foregroundStyle(.secondary)
+                                    HStack(alignment: .firstTextBaseline) {
+                                        cert(day)
+                                        Spacer(minLength: 16)
+                                        if overview.renewal.available {
+                                            Button("Renew Day Key", action: renewDayKey)
+                                                .controlSize(.small)
+                                                .disabled(!overview.renewal.canRenew)
+                                                .accessibilityIdentifier("renewDayKey")
+                                                .accessibilityValue(overview.renewal.renewed ? "renewed" : "")
+                                        }
+                                    }
+                                }
+                                GridRow {
+                                    Text("Client certificate").foregroundStyle(.secondary)
+                                    cert(client)
+                                }
                             }
-                            GridRow {
-                                Text("Client certificate").foregroundStyle(.secondary)
-                                cert(client)
-                            }
+                            ForEach(overview.renewal.lines) { NoticeRow($0) }
                         }
                     }
                 }
@@ -120,27 +139,51 @@ public struct HoardView: View {
     }
 }
 
-/// The window: Runs and Hoard, as tabs.
+/// The window: Runs and Hoard, as tabs; or the setup screen in their place
+/// while the laptop is not set up.
 public struct HoardWindow: View {
     @Bindable var model: AppModel
     let fixedClock: ViewClock?
 
-    /// `clock` nil draws for the moment each change of the model redraws
-    /// the window; previews give a fixed one.
+    /// `clock` nil draws for the moment, again as `ClockTicks` says;
+    /// previews give a fixed one.
     public init(model: AppModel, clock: ViewClock? = nil) {
         self.model = model
         self.fixedClock = clock
     }
 
     public var body: some View {
-        let clock = fixedClock ?? ViewClock()
-        return Group {
+        Group {
+            if model.ownerKey.showsSetupScreen {
+                SetupView(model: model.ownerKey)
+                    .toolbar(removing: .title)
+                    .frame(minWidth: 760, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
+            } else {
+                tabs
+            }
+        }
+        // Read again each time the window opens, and each time Hoard comes
+        // back to the front while the setup screen shows: the laptop may
+        // have been set up from a terminal since.
+        .task { await model.ownerKey.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard model.ownerKey.showsSetupScreen else { return }
+            Task { await model.ownerKey.refresh() }
+        }
+    }
+
+    private var tabs: some View {
+        Group {
             switch model.tab {
             case .runs:
-                RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice,
+                RunsView(runs: model.runs, warnings: model.runsWarnings, notice: model.runsNotice(fixedClock ?? ViewClock()),
+                         dayKeyLine: model.runsDayKeyLine(fixedClock ?? ViewClock()),
+                         renewal: model.runsRenewal, renewDayKey: { model.dayKeyRenewal.start() },
                          live: model.runsLive, clock: fixedClock, inspectorShown: $model.inspectorShown)
             case .hoard:
-                HoardView(model.overview(clock))
+                Ticking(fixedClock, every: model.runs.tickInterval(live: model.runsLive)) { clock in
+                    HoardView(model.overview(clock), renewDayKey: { model.dayKeyRenewal.start() })
+                }
             }
         }
         .toolbar(removing: .title)

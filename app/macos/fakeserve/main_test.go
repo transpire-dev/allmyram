@@ -4,7 +4,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -63,5 +65,60 @@ func TestReadyVersion(t *testing.T) {
 	}
 	if got := (&scenario{Version: "v0.9.0"}).readyVersion(); got != "v0.9.0" {
 		t.Errorf("version = %q, want the scenario's", got)
+	}
+}
+
+// A route whose key has a query answers that query alone; any other query,
+// or none, gets the route of the path.
+func TestRouteByQuery(t *testing.T) {
+	sc := scenario{Routes: map[string]route{
+		"GET /v1/runs":          {Status: 200, Body: json.RawMessage(`"day"`)},
+		"GET /v1/runs?since=7d": {Status: 200, Body: json.RawMessage(`"week"`)},
+	}}
+	for _, c := range []struct{ query, want string }{
+		{"", `"day"`},
+		{"since=24h", `"day"`},
+		{"since=7d", `"week"`},
+		{"since=7d&sink=0", `"day"`},
+	} {
+		rt, ok := sc.route("GET", "/v1/runs", c.query)
+		if !ok || string(rt.Body) != c.want {
+			t.Errorf("GET /v1/runs?%s = %s, %v; want %s", c.query, rt.Body, ok, c.want)
+		}
+	}
+	if _, ok := sc.route("GET", "/v1/runs?since=7d", ""); ok {
+		t.Error("GET /v1/runs%3Fsince=7d has a route; want none")
+	}
+	if _, ok := sc.route("GET", "/v1/hoard", "since=7d"); ok {
+		t.Error("GET /v1/hoard has a route; want none")
+	}
+}
+
+// A route's delay holds its answer a moment, at most maxDelay, and ends
+// with the request: a viewer gone does not leave it waiting.
+func TestRouteDelay(t *testing.T) {
+	s := &server{sc: scenario{Routes: map[string]route{
+		"GET /v1/runs": {Status: 200, Body: json.RawMessage(`"late"`), DelayMS: 300},
+	}}, token: "t", listen: "127.0.0.1:4000"}
+	req := httptest.NewRequest("GET", "http://127.0.0.1:4000/v1/runs", nil)
+	req.Header.Set("Allmyram-Token", "t")
+	w := httptest.NewRecorder()
+	start := time.Now()
+	s.ServeHTTP(w, req)
+	if took := time.Since(start); took < 300*time.Millisecond || w.Body.String() != `"late"` {
+		t.Errorf("answered %q after %v; want \"late\" after 300ms", w.Body.String(), took)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	s.sc.Routes["GET /v1/runs"] = route{Status: 200, Body: json.RawMessage(`"late"`), DelayMS: 5000}
+	start = time.Now()
+	s.ServeHTTP(httptest.NewRecorder(), req.WithContext(ctx))
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("a request gone waited %v; want it to end at once", took)
+	}
+
+	if err := (scenario{Routes: map[string]route{"GET /v1/runs": {DelayMS: maxDelayMS + 1}}}).check(); err == nil {
+		t.Errorf("a delay over %dms was taken", maxDelayMS)
 	}
 }

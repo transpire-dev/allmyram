@@ -120,6 +120,7 @@ func repoPad(branch string) padRef {
 }
 
 func TestCloneOutPicksTheSource(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	base := time.Now().Add(-time.Hour)
 
@@ -179,6 +180,7 @@ func TestCloneOutPicksTheSource(t *testing.T) {
 }
 
 func TestCloneOutKeepsTimesAndMarksUse(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	clone := stageClone(t, p, map[string]string{"who": "main"})
 	old := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -211,6 +213,7 @@ func TestCloneOutKeepsTimesAndMarksUse(t *testing.T) {
 }
 
 func TestCloneOutRefusesACancelledContext(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	publishFiles(t, p, repoPad("main"), map[string]string{"who": "main"})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -226,6 +229,7 @@ func TestCloneOutRefusesACancelledContext(t *testing.T) {
 
 // A clone with an already cancelled context copies nothing and returns the context's error.
 func TestCloneTreeRefusesACancelledContext(t *testing.T) {
+	t.Parallel()
 	src := filepath.Join(t.TempDir(), "src")
 	for i := range 50 {
 		f := filepath.Join(src, fmt.Sprintf("d%d", i%5), fmt.Sprintf("f%d", i))
@@ -258,6 +262,7 @@ func TestCloneTreeRefusesACancelledContext(t *testing.T) {
 }
 
 func TestPadRefMustNameOneDirectory(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	for _, ref := range []padRef{
 		{Scope: job.PadRepo, Repo: "../x", Name: "target"},
@@ -276,6 +281,7 @@ func TestPadRefMustNameOneDirectory(t *testing.T) {
 }
 
 func TestPublishBecomesLatest(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	v1 := publishFiles(t, p, repoPad("main"), map[string]string{"who": "one"})
 	v2 := publishFiles(t, p, repoPad("main"), map[string]string{"who": "two"})
@@ -298,6 +304,7 @@ func TestPublishBecomesLatest(t *testing.T) {
 }
 
 func TestPublishWaitsForClonesInFlight(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	v1 := publishFiles(t, p, repoPad("main"), map[string]string{"who": "one"})
 
@@ -330,6 +337,7 @@ func TestPublishWaitsForClonesInFlight(t *testing.T) {
 }
 
 func TestPublishSanitizes(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	clone := stageClone(t, p, map[string]string{"locked/f": "secret", "ro/f": "read only"})
 
@@ -405,6 +413,7 @@ func TestPublishSanitizes(t *testing.T) {
 // the store's lock, where another job's enforceFloor could run, the new
 // version must not yet be where listVersions finds it.
 func TestPublishHidesVersionsUntilPointed(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	publishFiles(t, p, repoPad("main"), map[string]string{"who": "one"})
 	clone := stageClone(t, p, map[string]string{"who": "two"})
@@ -430,6 +439,7 @@ func TestPublishHidesVersionsUntilPointed(t *testing.T) {
 // pointer returns the error, leaves the previous version and pointer as
 // they were, and leaves no version of its own behind.
 func TestPublishPointerWriteFailure(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -476,6 +486,7 @@ func TestPublishPointerWriteFailure(t *testing.T) {
 }
 
 func TestPublishCountsHardLinksOnce(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	clone := stageClone(t, p, map[string]string{"a": strings.Repeat("x", 1000), "dir/c": "0123456789"})
 	if err := os.Link(filepath.Join(clone, "a"), filepath.Join(clone, "dir/b")); err != nil {
@@ -491,6 +502,7 @@ func TestPublishCountsHardLinksOnce(t *testing.T) {
 }
 
 func TestPublishMarksVersionsOverSoftMax(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	over, _, err := p.publish(repoPad("main"), stageClone(t, p, map[string]string{"a": "12345"}), 4)
 	if err != nil {
@@ -524,6 +536,7 @@ func countVersions(t *testing.T, p *padStore) int {
 }
 
 func TestEnforceFloor(t *testing.T) {
+	t.Parallel()
 	p, logs := newTestPadStore(t)
 	// Free space is read once per call and not again: on ZFS, space freed
 	// by a deletion shows up seconds later, so re-reading it would delete
@@ -621,6 +634,7 @@ func TestEnforceFloor(t *testing.T) {
 }
 
 func TestSweepUnfinished(t *testing.T) {
+	t.Parallel()
 	p, _ := newTestPadStore(t)
 	pointed := publishFiles(t, p, repoPad("main"), map[string]string{"who": "main"})
 	dir, err := p.padDir(repoPad("main"))
@@ -687,6 +701,7 @@ func TestFloorFor(t *testing.T) {
 }
 
 func TestCanReflinkLeavesNothing(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	canReflink(dir)
 	entries, err := os.ReadDir(dir)
@@ -699,6 +714,7 @@ func TestCanReflinkLeavesNothing(t *testing.T) {
 }
 
 func TestListVersionsWarnsOfUnreadableSize(t *testing.T) {
+	t.Parallel()
 	p, logs := newTestPadStore(t)
 	good := publishFiles(t, p, repoPad("main"), map[string]string{"a": "x"})
 	bad := publishFiles(t, p, repoPad("feat"), map[string]string{"a": "x"})
@@ -725,5 +741,44 @@ func TestListVersionsWarnsOfUnreadableSize(t *testing.T) {
 	out := logs.String()
 	if strings.Count(out, "level=WARN") != 2 || !strings.Contains(out, filepath.Base(bad)) || !strings.Contains(out, filepath.Base(missing)) {
 		t.Errorf("want two warnings naming %s and %s, got logs:\n%s", filepath.Base(bad), filepath.Base(missing), out)
+	}
+}
+
+// publish flushes the pads' filesystem before it moves the clone in, so a
+// version is never named by a pointer before its files are on disk, and a
+// flush that fails publishes nothing.
+func TestPublishFlushesBeforeMovingTheCloneIn(t *testing.T) {
+	t.Parallel()
+	p, _ := newTestPadStore(t)
+	ref := repoPad("main")
+	clone := stageClone(t, p, map[string]string{"who": "a"})
+	var flushed []string
+	p.flush = func(dir string) error {
+		if _, err := os.Stat(clone); err != nil {
+			t.Errorf("the clone was moved before the flush: %v", err)
+		}
+		if n := countVersions(t, p); n != 0 {
+			t.Errorf("%d versions before the flush, want none", n)
+		}
+		flushed = append(flushed, dir)
+		return nil
+	}
+	if _, _, err := p.publish(ref, clone, 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(flushed) != 1 || flushed[0] != p.root {
+		t.Errorf("flushed %q, want the pads root %s once", flushed, p.root)
+	}
+
+	failing := stageClone(t, p, map[string]string{"who": "b"})
+	p.flush = func(string) error { return errors.New("disk gone") }
+	if _, _, err := p.publish(ref, failing, 0); err == nil || !strings.Contains(err.Error(), "disk gone") {
+		t.Errorf("publish with a failing flush = %v, want its error", err)
+	}
+	if got := cloneWho(t, p, ref, false); got != "a" {
+		t.Errorf("pad holds %q after the failed publish, want the first version's %q", got, "a")
+	}
+	if _, err := os.Stat(failing); err != nil {
+		t.Errorf("the clone of the failed publish was moved: %v", err)
 	}
 }

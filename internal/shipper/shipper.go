@@ -56,6 +56,7 @@ type Shipper struct {
 	positions map[string]position
 	following map[string]bool               // runs with a follower
 	cancels   map[string]context.CancelFunc // stops each run's follower
+	done      map[string]chan struct{}      // closed when each run's follower has returned
 	// generation counts Resets. A follower started before the latest one
 	// leaves the positions alone.
 	generation uint64

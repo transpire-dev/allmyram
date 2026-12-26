@@ -6,9 +6,121 @@ test:
 test-ansible:
     python3 -m unittest discover -s development-ansible
 
-# Run the tests of the check that keeps the two halves of the docs apart (scripts/docs_audience_check.py). Needs uv.
-test-docs-check:
-    cd scripts && uv run -q --no-project --python 3.13 python -B -m unittest test_docs_audience_check
+# Run the unit tests of the repo helper scripts under scripts/. Needs python3.
+test-scripts:
+    python3 -m unittest discover -s scripts
+
+# Check that every tracked Go file is formatted with gofmt. Use before committing.
+[group('check')]
+fmt-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bad=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+    if [[ -n $bad ]]; then
+        printf 'fmt-check: unformatted Go file(s) (run just check-fix):\n%s\n' "$bad" >&2
+        exit 1
+    fi
+
+# Run all Go checks: SPDX headers, gofmt, host and cross-OS go vet, and unit tests.
+[group('check')]
+check-go:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "==> license-check"
+    just license-check
+    echo "==> fmt-check"
+    just fmt-check
+    echo "==> go vet (host)"
+    go vet ./...
+    if [[ $(uname -s) == Darwin ]]; then
+        echo "==> go vet (linux/amd64)"
+        GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+    else
+        echo "==> go vet (darwin/arm64)"
+        GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
+    fi
+    echo "==> go test"
+    go test ./...
+
+# Run Mac app checks: SPDX headers and HoardKit/HoardUI + fakeserve tests (macOS only).
+[group('check')]
+check-app:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ $(uname -s) == Darwin ]] || { echo "check-app: requires macOS" >&2; exit 1; }
+    just license-check
+    just app-test
+
+# Check the documentation site build (strict links and no merged plans).
+[group('check')]
+check-docs: docs-build
+
+# Run local CI parity checks: Go, Python scripts, Mac app (on macOS), and docs.
+[group('check')]
+check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just check-go
+    echo "==> test-ansible"
+    just test-ansible
+    echo "==> test-scripts"
+    just test-scripts
+    if [[ $(uname -s) == Darwin ]]; then
+        echo "==> app-test"
+        just app-test
+    fi
+    echo "==> docs-build"
+    just docs-build
+
+# Apply safe local fixes: format tracked Go files with gofmt and add missing SPDX headers.
+[group('check')]
+check-fix:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git ls-files -z '*.go' | xargs -0 gofmt -w
+    just license-add
+
+[group('dev')]
+[positional-arguments]
+[doc("Install managed pre-commit, commit-msg, and post-checkout git hooks into the common hooks dir without touching post-commit/post-rewrite/pre-push.")]
+install-hooks *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/install_hooks.py "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Check SSH reachability and installed allmyram/warden versions across configured development runners (development-ansible/hoard_inventory.py).")]
+fleet-status *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/fleet_status.py "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Symlink local-only files (.kata.toml, .roborev.toml, CLAUDE.local.md) from the main checkout into this worktree (or all repo-local worktrees with --all).")]
+worktree-init *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/worktree_manage.py init "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("List repo-local worktrees grouped by prune safety (clean and merged vs kept), with external worktrees listed separately.")]
+worktree-status *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/worktree_manage.py status "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Prune clean, merged repo-local worktrees under .worktrees/ and .claude/worktrees/ (dry-run by default; pass --yes to remove).")]
+worktree-prune *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/worktree_manage.py prune "$@"
+
+[group('dev')]
+[positional-arguments]
+[doc("Count repeated shell command patterns in local Claude Code transcripts for this repository.")]
+transcript-census *ARGS:
+    #!/usr/bin/env bash
+    exec python3 scripts/transcript_command_census.py "$@"
 
 # Vet all packages. Use before committing.
 vet:
@@ -146,8 +258,8 @@ test-hoard RUNNER $ARGS="./...":
 # Run the unit tests under Go's race detector on RUNNER, as an allmyram job against a snapshot of the working tree, COUNT
 # passes. Use after changing code that shares state between goroutines, and before a release. A race shows far more
 # readily when goroutines really run at once, so pick the runner with the most cores and give the job most of them (CPUS); one
-# pass proves little (one race here showed about 1 run in 30), which is what COUNT is for. `just test` and CI run without
-# the detector, so this recipe is the only place races are looked for.
+# pass proves little (one race here showed about 1 run in 30), which is what COUNT is for. `just test` runs without the
+# detector, and CI's race job makes one pass on a small hosted runner without DuckDB, so this recipe is the thorough look.
 # The job (scripts/race-job.sh) puts the DuckDB the sink is tested with on the PATH, so the sink's query tests run and
 # are not skipped, and lists the tests that did skip themselves, with their reasons. It shares test-hoard's pads, so
 # the Go caches are kept between runs; ALLMYRAM_FRESH_PADS, ALLMYRAM_CLIENT and ALLMYRAM_CONFIG work as they do there.
@@ -320,7 +432,7 @@ app-test *ARGS:
 # bundle identifier is org.allmyram.hoard.dev: macOS keeps the notification answer under it. app/macos/bundle.sh writes
 # the bundle; the release workflow uses it with the release identifier.
 [group('app')]
-[doc("Build the Mac app into build/Hoard.app, signed ad hoc. Use to run the app: open build/Hoard.app.")]
+[doc("Build the Mac app into build/Hoard.app, with this checkout's allmyram inside it, signed ad hoc. Use to run the app: open build/Hoard.app.")]
 app:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -338,8 +450,19 @@ app:
     grep -E 'warning:' "$log" || true
     bin=$(swift build -c release --package-path app/macos --show-bin-path)/Hoard
     [[ -x $bin ]] || { echo "app: no binary at $bin" >&2; exit 1; }
+    # Hoard sets the laptop up, and serves the owner key, only with the
+    # allmyram inside it, where a release has one too; built for the Mac, as
+    # release does, whatever GOOS the shell holds. Built before bundle.sh
+    # replaces the app, so a failed build leaves the last app and the
+    # command-line link into it working. Go's linker signs it ad hoc, which
+    # the app's signature below needs of code inside it.
+    helper=$(mktemp -d)
+    trap 'rm -f "$log"; rm -rf "$helper"' EXIT
+    GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -o "$helper/allmyram" ./cmd/allmyram
     app=build/Hoard.app
     app/macos/bundle.sh --binary "$bin" --id org.allmyram.hoard.dev --version 0.0.0 --out "$app"
+    mkdir -p "$app/Contents/Helpers"
+    mv "$helper/allmyram" "$app/Contents/Helpers/allmyram"
     codesign --force --sign - "$app"
     codesign --verify --strict "$app"
     echo "app: built $app, signed ad hoc"
@@ -352,11 +475,11 @@ app-icon:
 
 # Renders with HoardFixtures' made-up hoard and no network, so nothing here reads the real hoard or ~/.config/allmyram.
 [group('app')]
-[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Use to judge the look after changing a view.")]
-app-previews:
+[positional-arguments]
+[doc("Render the Mac app's menu, window and settings to PNG files in build/app-previews/, light and dark. Pass --only SUBSTR, --light, --dark, or --list to filter.")]
+app-previews *ARGS:
     #!/usr/bin/env bash
     set -euo pipefail
-    rm -rf build/app-previews
     sdk=$(xcrun --sdk macosx --show-sdk-path)
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
@@ -365,21 +488,38 @@ app-previews:
         cat "$log" >&2; exit 1
     fi
     grep -E 'warning:' "$log" || true
-    "$(swift build --package-path app/macos --show-bin-path)/HoardPreviews" build/app-previews
+    bin="$(swift build --package-path app/macos --show-bin-path)/HoardPreviews"
+    case "${1:-}" in
+        --list | --scenario | --help | -h)
+            exec "$bin" "$@" ;;
+        "")
+            rm -rf build/app-previews
+            exec "$bin" build/app-previews ;;
+        *)
+            exec "$bin" build/app-previews "$@" ;;
+    esac
 
 [group('app')]
 [positional-arguments]
-[doc("Run Hoard XCUITest in an allmyram macOS VM. Set ALLMYRAM_UI_RUNNER or the local Git setting allmyram.uiRunner.")]
+[doc("Run all Hoard XCUITests (HoardE2ETests and HoardSetupE2ETests) in an allmyram macOS VM. Set ALLMYRAM_UI_RUNNER or the local Git setting allmyram.uiRunner.")]
 app-e2e *ARGS:
     #!/bin/bash
     exec bash app/macos/UITests/run-ui submit "$@"
 
+[group('app')]
+[positional-arguments]
+[doc("Run only the fast fakeserve UI/layout XCUITests (HoardE2ETests) in an allmyram macOS VM. Picks the runner as app-e2e does.")]
+app-e2e-fast *ARGS:
+    #!/bin/bash
+    exec bash app/macos/UITests/run-ui submit -only-testing:HoardE2ETests/HoardE2ETests "$@"
+
 # The pictures come back as the job's artifacts. They show HoardFixtures' made-up hoard, never the real one.
 [group('app')]
-[doc("Take screenshots of Hoard, light and dark, in an allmyram macOS VM and fetch them to build/app-screenshots/. Use to refresh the docs' pictures (docs/images/hoard/) after changing a view. Picks the runner as app-e2e does.")]
-app-screenshots:
+[positional-arguments]
+[doc("Take screenshots of Hoard in an allmyram macOS VM and fetch them to build/app-screenshots/. Pass optional shot names (menu, setup, setup-done, runs, hoard, settings, run-window) and --light or --dark.")]
+app-screenshots *ARGS:
     #!/bin/bash
-    exec bash app/macos/UITests/run-ui screenshots
+    exec bash app/macos/UITests/run-ui screenshots "$@"
 
 [group('app')]
 [positional-arguments]
@@ -482,18 +622,20 @@ vm-image-publish REPO="transpire-dev/allmyram":
       --latest=false \
       "${assets[@]}"
 
-# Every check runs before anything changes, and each refusal is one line. CI must have passed on the commit on GitHub
-# first, so the release workflow is unlikely to fail and spend the tag: a pushed tag is never moved or deleted, and a
-# failed release gets the next patch version. git ls-remote takes one remote at a time, so each is asked in turn.
+# Every check runs before anything starts, and each refusal is one line. CI must have passed on the commit on GitHub
+# first, so the release run is unlikely to fail. A run that fails before its publish job pushes the tag costs nothing but
+# time and can be started again with the same version; once the tag is pushed, re-run that run's failed publish job.
+# git ls-remote takes one remote at a time, so each is asked in turn. The run builds github/main's HEAD, which the
+# checks say is this checkout's HEAD.
 [group('release')]
-[doc("Tag main's HEAD as VERSION (vX.Y.Z) and push the tag to github and origin, which starts the release workflow. Use on main, clean and pushed to github, once CI has passed on it.")]
+[doc("Start the release workflow on main for VERSION (vX.Y.Z); it tags and publishes once you approve. Use on main, clean and pushed to github, once CI has passed on it.")]
 release VERSION:
     #!/usr/bin/env bash
     set -euo pipefail
     version={{quote(VERSION)}}
     repo=transpire-dev/allmyram
     refuse() { echo "release: $*" >&2; exit 1; }
-    # Go rejects numbers with leading zeros as semver, which would fail the workflow after the tag is pushed.
+    # Go rejects numbers with leading zeros as semver; the workflow refuses them too, but only once a runner has started.
     num='(0|[1-9][0-9]*)'
     [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
     [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || refuse "not on main"
@@ -523,11 +665,43 @@ release VERSION:
     url=$(sed -n 's/^[[:space:]]*URL[[:space:]]*=[[:space:]]*"\(https:[^"]*\)"[[:space:]]*+[[:space:]]*File$/\1/p' internal/vmimage/vmimage.go)
     want="https://github.com/$repo/releases/download/vmimage-$image_ver/"
     [[ $url == "$want" ]] || refuse "URL in internal/vmimage/vmimage.go is \"$url\" + File, not the asset checked above; want \"$want\" + File"
-    git tag -a "$version" -m "allmyram $version"
-    git push github "$version" || refuse "the push to github failed; check whether github took $version with: git ls-remote --tags github $version. If it lists the tag, run: git push origin $version, and watch the release run. If not, delete the local tag with: git tag -d $version, then run just release $version again"
-    git push origin "$version" || refuse "$version is on github but the push to origin failed; run: git push origin $version"
-    echo "release: pushed $version; the release workflow's run is the newest of:"
+    # The run refuses to build any commit but this one, so a push to main after these checks stops it before signing.
+    gh workflow run release.yml --repo "$repo" --ref main -f version="$version" -f commit="$head" ||
+      refuse "gh workflow run failed; check with gh run list --repo $repo --workflow release.yml --limit 1 whether a run started before trying again"
+    echo "release: started the release workflow for $version at $head; its run, titled \"Release $version at $head\", is in:"
     echo "  gh run list --repo $repo --workflow release.yml --limit 1"
+    echo "It stops for your approval at sign, at notarize, and at publish, which tags and publishes."
+    echo "Once it has published, copy the tag to origin with: just release-tag $version"
+
+# The release run pushes the tag to github only; GitHub's runners can't reach origin. Fetching it keeps the tag object
+# GitHub made, so both remotes hold the same tag. A tag is never moved, so a different tag of that name, here or on
+# origin, is refused rather than replaced.
+[group('release')]
+[doc("Copy the tag VERSION from github to origin. Use after the release workflow has published VERSION; running it again changes nothing.")]
+release-tag VERSION:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version={{quote(VERSION)}}
+    repo=transpire-dev/allmyram
+    refuse() { echo "release-tag: $*" >&2; exit 1; }
+    num='(0|[1-9][0-9]*)'
+    [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
+    on_github=$(git ls-remote --tags github "refs/tags/$version") || refuse "git ls-remote github failed"
+    [[ -n $on_github ]] || refuse "tag $version is not on github; the release run pushes it when you approve publish. Find the run with: gh run list --repo $repo --workflow release.yml --limit 1"
+    want=${on_github%%[[:space:]]*}
+    if here=$(git rev-parse -q --verify "refs/tags/$version"); then
+      [[ $here == "$want" ]] || refuse "the local tag $version is $here, not github's $want; see it with git show $version, and if it is not wanted delete it with git tag -d $version and run this again"
+    else
+      git fetch -q --no-tags github "refs/tags/$version:refs/tags/$version" || refuse "git fetch of $version from github failed"
+    fi
+    on_origin=$(git ls-remote --tags origin "refs/tags/$version") || refuse "git ls-remote origin failed"
+    if [[ -n $on_origin ]]; then
+      [[ ${on_origin%%[[:space:]]*} == "$want" ]] || refuse "origin has a different tag $version (${on_origin%%[[:space:]]*}, github has $want); a tag is never moved, so look at both before changing either"
+      echo "release-tag: origin already has $version"
+      exit 0
+    fi
+    git push -q origin "refs/tags/$version" || refuse "the push of $version to origin failed"
+    echo "release-tag: pushed $version to origin"
 
 # The release workflow publishes with GitHub's generated notes, a list of commits. The changelog's section says what
 # changed for someone who runs allmyram, so it replaces them once the release exists. Links into docs/ are relative

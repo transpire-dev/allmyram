@@ -63,6 +63,7 @@ func (g *testRig) waitStops(n int) {
 }
 
 func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	// Submit gives up waiting on the Stop at once: the outcome must be on
 	// the record however soon Submit answers.
@@ -90,6 +91,7 @@ func TestFailedStartIsRecordedWhileItsStopIsRetried(t *testing.T) {
 }
 
 func TestCancelDuringCreate(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.blockCreate = make(chan struct{})
@@ -128,6 +130,7 @@ func TestCancelDuringCreate(t *testing.T) {
 }
 
 func TestCancelWhoseStopFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	// Cancel gives up waiting on the Stop at once: the outcome must be on
 	// the record however soon Cancel answers.
@@ -159,6 +162,7 @@ func TestCancelWhoseStopFails(t *testing.T) {
 // A cancel that lands after start's last check for one, while the run is
 // still recorded Starting, ends the run Cancelled and Submit still succeeds.
 func TestCancelJustAfterCreateReturns(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.stopWait = 0
 	ends := g.collectRunEnds()
@@ -188,6 +192,7 @@ func TestCancelJustAfterCreateReturns(t *testing.T) {
 }
 
 func TestRecordFailureAfterCreateStillStops(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	g.r.stopWait = 100 * time.Millisecond
@@ -203,14 +208,22 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "could not record the run") {
 		t.Fatalf("err %v", err)
 	}
-	if got := g.backend.stopped(); len(got) == 0 || got[0] != id {
-		t.Errorf("Stop calls %v: the unrecorded sandbox must be stopped", got)
+	// runs/ is still read-only so endStep cannot finish recording and ctl.done
+	// stays open; stopAndWait returns after stopWait, so poll briefly for the
+	// first endStep to finish stopping the sandbox and unmapping its pod IP.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		stopped := g.backend.stopped()
+		if len(stopped) > 0 && stopped[0] == id && g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) == "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("after stopWait with runs/ read-only: Stop calls %v, RunIDFor(10.78.0.10)=%q; want %s stopped and unmapped", stopped, g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")), id)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if rec := g.record(id); rec.State != Starting {
 		t.Fatalf("record %+v", rec)
-	}
-	if g.r.RunIDFor(netip.MustParseAddr("10.78.0.10")) != "" {
-		t.Error("pod IP still mapped after its sandbox was stopped")
 	}
 	if err := os.Chmod(runs, 0o755); err != nil {
 		t.Fatal(err)
@@ -221,6 +234,7 @@ func TestRecordFailureAfterCreateStillStops(t *testing.T) {
 }
 
 func TestCloseDuringCreateStillStops(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.blockCreate = make(chan struct{})
@@ -283,6 +297,7 @@ func otherGroup(t *testing.T, gid uint32) int {
 // away the group write the warden needs to move it back to staging. Its
 // exit must still reach the client, and the run must still be torn down.
 func TestJobThatChangesItsWorkspaceStillEnds(t *testing.T) {
+	t.Parallel()
 	for name, spoil := range map[string]func(t *testing.T, ws string){
 		"chmod 0755": func(t *testing.T, ws string) {
 			skipIfRoot(t)
@@ -355,6 +370,7 @@ func readOnlyTree(t *testing.T, dir string) {
 }
 
 func TestReadOnlyWorkspaceIsRemoved(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	wsRoot := g.useWorkspaceRoot()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -374,6 +390,7 @@ func TestReadOnlyWorkspaceIsRemoved(t *testing.T) {
 }
 
 func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	wsRoot := g.useWorkspaceRoot()
 	now := time.Now().UTC()
@@ -411,6 +428,7 @@ func TestReconcileEndsRunsWhoseJobsChangedTheirWorkspace(t *testing.T) {
 // while the warden keeps refusing to tear the sandbox down; the runner
 // keeps trying and keeps saying so.
 func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.teardownReminder = 60 * time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -443,7 +461,56 @@ func TestExitIsRecordedWhileTeardownFails(t *testing.T) {
 
 // A run Reconcile can't stop is recorded as ended by the restart, and the
 // runner starts anyway and keeps trying to stop it.
+// A record an earlier runner wrote may hold the job's environments; the
+// first start after the upgrade rewrites it without them, even when the
+// run's teardown is still pending and its Stop keeps failing.
+func TestReconcileRewritesRecordsHoldingEnvironments(t *testing.T) {
+	t.Parallel()
+	for name, pending := range map[string]bool{"torn down": false, "teardown pending": true} {
+		t.Run(name, func(t *testing.T) {
+			g := newTestRig(t)
+			if pending {
+				g.backend.setStopErr(errWardenDown)
+			}
+			now := time.Now().UTC()
+			j := testJob()
+			j.Env = map[string]string{"TOKEN": "job-secret"}
+			ended := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed",
+				TeardownPending: pending, Job: j, Created: now, Finished: now}
+			b, err := json.Marshal(ended)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(g.r.store.Dir, ended.RunID+".json")
+			if err := os.MkdirAll(g.r.store.Dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.r.Reconcile(context.Background()); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), "job-secret") {
+				t.Errorf("record still holds the environment:\n%s", raw)
+			}
+			if rec := g.record(ended.RunID); rec.State != Exited || rec.Reason != "Completed" || !rec.Finished.Equal(now) || rec.TeardownPending != pending {
+				t.Errorf("record %+v, want it otherwise unchanged", rec)
+			}
+			if pending {
+				g.backend.setStopErr(nil)
+				g.waitFor(ended.RunID, tornDown)
+			}
+		})
+	}
+}
+
 func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
@@ -466,6 +533,7 @@ func TestReconcileCarriesOnWhenStopFails(t *testing.T) {
 
 // A run left waiting for its services has nobody waiting for them any more.
 func TestReconcileWaiting(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", State: WaitingForServices, WaitingFor: []string{"db"},
 		PodIP: "10.78.0.10", Job: testJob(), Created: time.Now().UTC()}
@@ -486,6 +554,7 @@ func TestReconcileWaiting(t *testing.T) {
 
 // Leftover files never keep the runner from starting.
 func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(), Created: time.Now().UTC()}
@@ -510,6 +579,7 @@ func TestReconcileCarriesOnWhenCleanupFails(t *testing.T) {
 // A runner that died while making a repo leaves its temporary directory
 // behind; the next start removes it and leaves real repos alone.
 func TestReconcileRemovesUnfinishedRepos(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	_, sha := g.seed(map[string]string{"a.txt": "a\n"})
 	leftover := filepath.Join(g.cfg.RepoDir, ".new-"+sha+"-123456")
@@ -530,6 +600,7 @@ func TestReconcileRemovesUnfinishedRepos(t *testing.T) {
 // Stopping the runner stops its jobs: nothing else would hold them to their
 // time limits until the next start.
 func TestCloseStopsActiveRuns(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	var ids []string
@@ -555,6 +626,7 @@ func TestCloseStopsActiveRuns(t *testing.T) {
 // A Stop that fails at shutdown is tried once; the record says so and
 // Reconcile finishes the job at the next start.
 func TestCloseWhenStopFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -580,6 +652,7 @@ func TestCloseWhenStopFails(t *testing.T) {
 // A runner killed while its egress probe ran left a sandbox with no run
 // record; the probe's marker lets the next start stop it.
 func TestReconcileStopsLeftoverProbe(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	const probe = "r-00000000000000aa"
 	if err := g.r.TrackProbe(probe); err != nil {
@@ -618,6 +691,7 @@ func TestReconcileStopsLeftoverProbe(t *testing.T) {
 }
 
 func TestProbeTracking(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	const probe = "r-00000000000000bb"
 	if err := g.r.TrackProbe("../escape"); err == nil {
@@ -640,6 +714,7 @@ func TestProbeTracking(t *testing.T) {
 // A warden that never answers Stop must not hold up the runner's start, and
 // the log must say what happened.
 func TestReconcileStopHasADeadline(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.stopTimeout = 50 * time.Millisecond
 	g.backend.hangStop = true
@@ -669,6 +744,7 @@ func TestReconcileStopHasADeadline(t *testing.T) {
 // The exit status is recorded before the Stop, so attach never waits on a
 // slow teardown to learn it.
 func TestExitIsRecordedBeforeTheStop(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.stopTimeout = 3 * time.Second
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -676,22 +752,19 @@ func TestExitIsRecordedBeforeTheStop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.backend.mu.Lock()
-	g.backend.hangStop = true
-	g.backend.mu.Unlock()
+	release := g.backend.holdStop(t)
 	g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: 4, Reason: "Error"})
-	rec := g.waitFor(id, finished) // within 2s, while Stop hangs for a minute
+	rec := g.waitFor(id, finished) // within 2s, while Stop is held open
 	if rec.ExitCode != 4 || !rec.TeardownPending {
 		t.Errorf("record %+v, want exit 4 with the teardown pending", rec)
 	}
-	g.backend.mu.Lock()
-	g.backend.hangStop = false
-	g.backend.mu.Unlock()
+	release()
 }
 
 // Cancelling a run that has ended but whose sandbox can't be stopped must
 // not report success.
 func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", Job: testJob(),
 		Created: time.Now().UTC(), TeardownPending: true}
@@ -707,6 +780,7 @@ func TestCancelOfAnEndedRunWithTeardownPending(t *testing.T) {
 // At shutdown each run gets one bounded attempt at its Stop, never a
 // retry that could run past the unit's TimeoutStopSec.
 func TestShutdownMakesOneStopAttempt(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.poll = time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -729,6 +803,7 @@ func TestShutdownMakesOneStopAttempt(t *testing.T) {
 // Close waits for a start in flight: a sandbox whose Create was under way
 // when the runner stopped is stopped before Close returns.
 func TestCloseWaitsForAStartInFlight(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.blockCreate = make(chan struct{})
@@ -754,6 +829,7 @@ func TestCloseWaitsForAStartInFlight(t *testing.T) {
 // Staging belongs to the run, not to the request: a client that hangs up
 // while its snapshot extracts still gets its run.
 func TestStagingOutlivesTheRequest(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	ctx, hangUp := context.WithCancel(context.Background())
@@ -769,6 +845,7 @@ func TestStagingOutlivesTheRequest(t *testing.T) {
 
 // A cancel that arrives while the snapshot extracts interrupts it.
 func TestCancelDuringStaging(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.r.testHookStaging = func(id string) { g.r.ctl(id).requestCancel() }
@@ -788,6 +865,7 @@ func TestCancelDuringStaging(t *testing.T) {
 // A run whose record can't be read may still have a sandbox: its run ID is
 // the file's name, and Reconcile stops it.
 func TestReconcileStopsTheSandboxOfAnUnreadableRecord(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	const id = "r-00000000000000bd"
 	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
@@ -808,9 +886,10 @@ func TestReconcileStopsTheSandboxOfAnUnreadableRecord(t *testing.T) {
 	assertEmpty(t, g.cfg.StagingRoot)
 }
 
-// While a record can't be read, a keyed submit can't know whether its key
-// was used, so it is refused rather than risk a second run.
-func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
+// A keyed submit reads only the record its key names, so another run's
+// damaged record does not refuse it, and a repeat still finds its run.
+func TestKeyedSubmitWithAnotherRunsRecordUnreadable(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	if err := os.MkdirAll(filepath.Join(g.cfg.StateDir, "runs"), 0o755); err != nil {
@@ -819,15 +898,61 @@ func TestKeyedSubmitRefusedWhileARecordIsUnreadable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(g.cfg.StateDir, "runs", "r-00000000000000bd.json"), []byte("{half"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
-	if err == nil || !strings.Contains(err.Error(), "r-00000000000000bd") || !strings.Contains(err.Error(), "can't read the records") {
-		t.Errorf("keyed Submit: %v, want a refusal naming the unreadable record", err)
+	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"}
+	first, err := g.r.Submit(context.Background(), req)
+	if err != nil {
+		t.Fatalf("keyed Submit: %v", err)
+	}
+	if again, err := g.r.Submit(context.Background(), req); err != nil || again != first {
+		t.Errorf("repeated keyed Submit: %q %v, want %q", again, err, first)
+	}
+	if n := g.backend.createCount(); n != 1 {
+		t.Errorf("Create called %d times, want 1", n)
+	}
+}
+
+// A keyed run that a runner from before the idempotency index recorded is
+// found by a repeat of its submit once Reconcile has indexed it.
+func TestReconcileIndexesKeysOfEarlierRuns(t *testing.T) {
+	t.Parallel()
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"}
+	old := Record{
+		RunID: job.NewRunID(), ContentHash: req.Job.ContentHash(snap), IdempotencyKey: "k",
+		Repo: repo, Snapshot: snap, Job: req.Job, State: Exited, Reason: "Completed",
+		Created: time.Now().UTC(), Finished: time.Now().UTC(),
+	}
+	if err := g.r.store.Put(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.Reconcile(context.Background()); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	if id, err := g.r.Submit(context.Background(), req); err != nil || id != old.RunID {
+		t.Errorf("repeated keyed Submit: %q %v, want %q", id, err, old.RunID)
 	}
 	if n := g.backend.createCount(); n != 0 {
-		t.Errorf("Create called %d times", n)
+		t.Errorf("Create called %d times, want 0", n)
 	}
-	if _, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap}); err != nil {
-		t.Errorf("unkeyed Submit: %v", err)
+}
+
+// Two clients that happen to send the same key get a run each.
+func TestKeyedSubmitIsPerClient(t *testing.T) {
+	t.Parallel()
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	ids := map[string]bool{}
+	for range 2 {
+		key, _ := testClientKey(t)
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k", ClientKey: key})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[id] = true
+	}
+	if len(ids) != 2 {
+		t.Errorf("two clients' submits under one key gave runs %v, want two", ids)
 	}
 }
 
@@ -880,6 +1005,7 @@ func (s *sshRig) attachStreaming(id string) <-chan string {
 // finished, which is after its outcome is recorded. Attach follows the log
 // from the start and reads all of it.
 func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.stopWait = 0 // Cancel answers while the Stop is held below
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
@@ -952,6 +1078,7 @@ func TestAttachReadsOutputWrittenAfterTheOutcome(t *testing.T) {
 // A run that ends before the monitor's first status poll still shows its
 // output: its ending asks the warden for the log path before the Stop.
 func TestAttachShowsOutputOfARunEndedBeforeItsFirstPoll(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = time.Hour // the monitor never polls
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
@@ -979,6 +1106,7 @@ func TestAttachShowsOutputOfARunEndedBeforeItsFirstPoll(t *testing.T) {
 // Attach that comes while a cancelled run's ending is still learning its log
 // path waits for the path and shows the output.
 func TestAttachWaitsForTheLogPathOfARunBeingEnded(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.stopWait = 0 // Cancel answers at once
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
@@ -1039,6 +1167,7 @@ func TestAttachWaitsForTheLogPathOfARunBeingEnded(t *testing.T) {
 // If the sandbox can't be stopped, attach doesn't wait forever: it says the
 // output may be incomplete and ends.
 func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.outputWait = 300 * time.Millisecond
 	s.r.stopWait = 0 // Cancel answers at once
@@ -1070,6 +1199,7 @@ func TestAttachSaysOutputMayBeIncompleteWhileTeardownFails(t *testing.T) {
 // A job that exited on its own wrote everything before it exited, so a
 // failing teardown doesn't make attach wait or warn.
 func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.outputWait = time.Hour
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
@@ -1098,6 +1228,7 @@ func TestAttachOfAnExitedRunDoesNotWaitOnTeardown(t *testing.T) {
 // runner stopped; once the Stop works and says the job never started,
 // attach ends without a warning.
 func TestAttachOfAFailedStartWaitsOnTeardown(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.outputWait = time.Hour
 	s.r.stopWait = 0
@@ -1133,6 +1264,7 @@ func TestAttachOfAFailedStartWaitsOnTeardown(t *testing.T) {
 // running, since Create started it: attach warns that its output may be
 // incomplete.
 func TestAttachAfterARecordFailureWarnsOutputMayBeIncomplete(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	s := newSSHRig(t)
 	s.r.outputWait = 300 * time.Millisecond
@@ -1172,6 +1304,7 @@ func TestAttachAfterARecordFailureWarnsOutputMayBeIncomplete(t *testing.T) {
 // directory is writable again the path is recorded and attach shows the
 // output, whether the Stop failed meanwhile or worked.
 func TestAttachAfterARecordFailureFollowsTheOutput(t *testing.T) {
+	t.Parallel()
 	for name, stopFails := range map[string]bool{"stop fails": true, "stop works": false} {
 		t.Run(name, func(t *testing.T) {
 			skipIfRoot(t)
@@ -1221,6 +1354,7 @@ func b64(data string) string { return base64.StdEncoding.EncodeToString([]byte(d
 // An attempt already under way when shutdown begins is the run's last: a
 // further one could take the shutdown past the unit's stop timeout.
 func TestShutdownMakesNoAttemptAfterOneInFlight(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.poll = time.Millisecond
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1271,6 +1405,7 @@ func assertNoRunEnd(t *testing.T, ends <-chan telemetry.RunEnd) {
 }
 
 func TestUsedGiBMinutesFromPolls(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.poll = 50 * time.Millisecond
 	ends := g.collectRunEnds()
@@ -1303,6 +1438,7 @@ func TestUsedGiBMinutesFromPolls(t *testing.T) {
 }
 
 func TestRunEndUsesStopUsage(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1327,6 +1463,7 @@ func TestRunEndUsesStopUsage(t *testing.T) {
 // The warden's Stop can fail after it has read the job's cgroup; that usage
 // still counts, even though a later Stop reports none.
 func TestRunEndKeepsUsageFromAFailedStop(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	g.r.stopWait = 100 * time.Millisecond
@@ -1355,6 +1492,7 @@ func TestRunEndKeepsUsageFromAFailedStop(t *testing.T) {
 }
 
 func TestRunEndReserved(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	j := testJob()
@@ -1381,6 +1519,7 @@ func TestRunEndReserved(t *testing.T) {
 // Egress probes and runs whose record can't be read are stopped by
 // Reconcile, but they are not runs anyone asked for, so they report no end.
 func TestNoRunEndForProbe(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	if err := g.r.TrackProbe("r-00000000000000aa"); err != nil {
@@ -1407,6 +1546,7 @@ func TestNoRunEndForProbe(t *testing.T) {
 }
 
 func TestRunEndForStartFailed(t *testing.T) {
+	t.Parallel()
 	for name, setup := range map[string]func(g *testRig, j *job.Job){
 		"create fails":    func(g *testRig, j *job.Job) { g.backend.createErr = errors.New("boom") },
 		"missing workdir": func(g *testRig, j *job.Job) { j.WorkingDir = "nope" },
@@ -1436,6 +1576,7 @@ func TestRunEndForStartFailed(t *testing.T) {
 }
 
 func TestOnLogPathOnce(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	paths := make(chan [2]string, 16)
 	g.r.OnLogPath(func(runID, logPath string) { paths <- [2]string{runID, logPath} })
@@ -1462,6 +1603,7 @@ func TestOnLogPathOnce(t *testing.T) {
 }
 
 func TestRunGauges(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -1489,6 +1631,7 @@ func TestRunGauges(t *testing.T) {
 // Ending a run again once its end and teardown are recorded, as a second
 // ender racing the first would, changes nothing and reports nothing.
 func TestEndingAnEndedRunReportsNothing(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1511,6 +1654,7 @@ func TestEndingAnEndedRunReportsNothing(t *testing.T) {
 // Active reports whether a run's record is Starting, WaitingForServices or
 // Running.
 func TestActive(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	for _, st := range []State{Starting, WaitingForServices, Running, Exited, Stopped} {
 		rec := Record{RunID: "r-active-" + strings.ToLower(string(st)), State: st, Job: testJob(), Created: time.Now().UTC()}
@@ -1529,6 +1673,7 @@ func TestActive(t *testing.T) {
 
 // SetLog replaces the logger the runner was made with.
 func TestSetLog(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Running, Job: testJob(), Created: time.Now().UTC()}
 	if err := g.r.store.Put(rec); err != nil {
@@ -1553,6 +1698,7 @@ func TestSetLog(t *testing.T) {
 // A probe whose sandbox is stopped but whose marker can't be removed is
 // retried for the marker alone: its Stop is not repeated on every attempt.
 func TestProbeEndingRetriesOnlyTheMarker(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	const probe = "r-00000000000000cc"
 	// A non-empty directory where the marker file goes makes its removal fail.
@@ -1580,6 +1726,7 @@ func TestProbeEndingRetriesOnlyTheMarker(t *testing.T) {
 // RunnerRestarted with nothing staged, no sandbox is created, and Close
 // returns.
 func TestCloseDuringStaging(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	closed := make(chan struct{})
@@ -1611,6 +1758,7 @@ func TestCloseDuringStaging(t *testing.T) {
 // stopping the sandbox; a warden that never answers holds up the Stop, and
 // so Cancel, only briefly, and the run goes on to end without the path.
 func TestEndingDoesNotWaitOnAHungStatus(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.poll = time.Hour // the monitor never polls
 	g.r.logPathWait = 50 * time.Millisecond
@@ -1649,6 +1797,14 @@ func (g *testRig) usePads() string {
 	if err := g.r.openPads(); err != nil {
 		g.t.Fatal(err)
 	}
+	// A run's teardown publishes its pads, and publish flushes the whole
+	// filesystem first. On Linux that waits for every write to the disk,
+	// a concurrent `go test ./...`'s build cache among them, so a busy CI
+	// machine takes seconds, past what these tests allow a teardown. The
+	// rig's tests are about when the runner publishes, not about the
+	// flush; pads_test.go's publish with the real one (no-op off Linux),
+	// and TestPublishFlushesBeforeMovingTheCloneIn checks it is called.
+	g.r.pads.flush = func(string) error { return nil }
 	// Pads keep read-only directories, which t.TempDir's cleanup can't empty.
 	g.t.Cleanup(func() { makeRemovable(root) })
 	return root
@@ -1685,6 +1841,7 @@ func (g *testRig) versions() int {
 }
 
 func TestPadsNeedAPadsRoot(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	_, err := g.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap})
@@ -1697,6 +1854,7 @@ func TestPadsNeedAPadsRoot(t *testing.T) {
 }
 
 func TestSubmitChecksTheBranch(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.usePads()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1707,6 +1865,7 @@ func TestSubmitChecksTheBranch(t *testing.T) {
 }
 
 func TestRunPublishesItsPad(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	root := g.usePads()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1763,6 +1922,7 @@ func TestRunPublishesItsPad(t *testing.T) {
 }
 
 func TestPublishByOutcome(t *testing.T) {
+	t.Parallel()
 	exited := func(code int, reason string) func(g *testRig, id string) {
 		return func(g *testRig, id string) {
 			g.backend.setStatus(id, warden.StatusResponse{State: warden.StateExited, ExitCode: code, Reason: reason})
@@ -1856,6 +2016,7 @@ func TestPublishByOutcome(t *testing.T) {
 }
 
 func TestReadOnlyPadIsNotPublished(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	root := g.usePads()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1882,6 +2043,7 @@ func TestReadOnlyPadIsNotPublished(t *testing.T) {
 }
 
 func TestPadCloneFailureFailsTheStart(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	root := g.usePads()
@@ -1917,6 +2079,7 @@ func TestPadCloneFailureFailsTheStart(t *testing.T) {
 // A cancel that arrives while a pad clones stops the clone, and the run's
 // staged pads are removed as for any other clone failure.
 func TestCancelDuringPadClone(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	root := g.usePads()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -1961,6 +2124,7 @@ func TestCancelDuringPadClone(t *testing.T) {
 // started: its outcome publishes nothing. When that Stop can't tell (no
 // pod), the restart, or pads being unavailable, is still the reason.
 func TestUnpublishedPadSaysWhy(t *testing.T) {
+	t.Parallel()
 	yes, no := true, false
 	for _, tc := range []struct {
 		name, reason, want string
@@ -2013,6 +2177,7 @@ func TestUnpublishedPadSaysWhy(t *testing.T) {
 }
 
 func TestReconcileSweepsPads(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	root := g.usePads()
 	now := time.Now().UTC()
@@ -2040,6 +2205,7 @@ func TestReconcileSweepsPads(t *testing.T) {
 // what the warden needs to move it back; the runner restores it and stops
 // again, and the pad is still published.
 func TestJobThatChangesItsPadStillEnds(t *testing.T) {
+	t.Parallel()
 	for name, spoil := range map[string]func(t *testing.T, pad string){
 		"chmod 000": func(t *testing.T, pad string) {
 			skipIfRoot(t)
@@ -2121,6 +2287,7 @@ func TestNewOpensPads(t *testing.T) {
 // Opening the pads checks that a directory moves from the staging root into
 // the pads root, as publishing needs, and leaves nothing behind.
 func TestOpenPadsChecksPublishRename(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	root := g.usePads()
 	if strings.Contains(g.logs.String(), "can't be published") {
@@ -2134,6 +2301,7 @@ func TestOpenPadsChecksPublishRename(t *testing.T) {
 // a separate filesystem or bind mount: EXDEV) is logged with both
 // directories, and pads stay available.
 func TestOpenPadsLogsAFailedPublishRename(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	root := g.usePads()
@@ -2180,6 +2348,7 @@ func (s *sshRig) padRunWithLog(pads ...job.Pad) string {
 // A run's pads are published after its Stop; attach waits for that and sends
 // what became of them.
 func TestAttachCarriesPadResults(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = 10 * time.Millisecond
 	root := s.usePads()
@@ -2206,13 +2375,12 @@ func TestAttachCarriesPadResults(t *testing.T) {
 
 // If the pads are not published within padResultWait, attach says so.
 func TestAttachSaysPadsPending(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = 10 * time.Millisecond
 	s.r.padResultWait = 100 * time.Millisecond
 	s.usePads()
-	s.backend.mu.Lock()
-	s.backend.stopDelay = 3 * time.Second
-	s.backend.mu.Unlock()
+	release := s.backend.holdStop(t)
 	id := s.padRunWithLog(targetPad)
 	select {
 	case got := <-s.attachInBackground(id):
@@ -2222,16 +2390,16 @@ func TestAttachSaysPadsPending(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach waited past padResultWait")
 	}
+	release()
 }
 
 // A run with nothing to publish has nothing to wait for.
 func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = 10 * time.Millisecond
 	s.usePads()
-	s.backend.mu.Lock()
-	s.backend.stopDelay = 3 * time.Second
-	s.backend.mu.Unlock()
+	release := s.backend.holdStop(t)
 	deps := job.Pad{Name: "deps", Scope: job.PadGlobal, Path: "/deps", ReadOnly: true}
 	id := s.padRunWithLog(deps)
 	select {
@@ -2242,11 +2410,13 @@ func TestAttachDoesNotWaitWithoutWritablePads(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach waited for the Stop of a run with no writable pads")
 	}
+	release()
 }
 
 // A final write that only adds the pads of a run whose end was already
 // reported does not report the end again.
 func TestFinalWriteThatOnlyAddsPadsDoesNotReportTheEndAgain(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
@@ -2288,6 +2458,7 @@ func (g *testRig) padEnding() (string, *ending) {
 // is still active when the pads are published; they publish as the outcome
 // says, and the retry records the results.
 func TestPadsPublishWhenTheOutcomeCouldNotBeRecorded(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	g.usePads()
@@ -2321,6 +2492,7 @@ func TestPadsPublishWhenTheOutcomeCouldNotBeRecorded(t *testing.T) {
 // A Stop that fails and then works publishes the pad once and records its
 // results once.
 func TestPadsPublishOnceWhenTheFirstStopFails(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.usePads()
 	ends := g.collectRunEnds()
@@ -2350,6 +2522,7 @@ func TestPadsPublishOnceWhenTheFirstStopFails(t *testing.T) {
 // If the final record write fails after the pads were published, the retry
 // records their results without publishing again.
 func TestPadsPublishOnceWhenTheFinalWriteFails(t *testing.T) {
+	t.Parallel()
 	skipIfRoot(t)
 	g := newTestRig(t)
 	g.usePads()
@@ -2392,6 +2565,7 @@ func TestPadsPublishOnceWhenTheFinalWriteFails(t *testing.T) {
 
 // A client that goes away while attach waits for the pads ends the wait.
 func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.padResultWait = time.Minute
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
@@ -2419,14 +2593,13 @@ func TestAttachPadWaitEndsWhenTheClientGoes(t *testing.T) {
 
 // A cancelled run publishes nothing, so attach does not wait for its Stop.
 func TestAttachDoesNotWaitForTheStopOfACancelledRun(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = 10 * time.Millisecond
 	s.r.stopWait = 0 // Cancel answers while the Stop runs
 	s.r.outputWait = 100 * time.Millisecond
 	s.usePads()
-	s.backend.mu.Lock()
-	s.backend.stopDelay = 3 * time.Second
-	s.backend.mu.Unlock()
+	release := s.backend.holdStop(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: padJob(targetPad), Repo: repo, Snapshot: snap, Branch: "main"})
 	if err != nil {
@@ -2449,4 +2622,5 @@ func TestAttachDoesNotWaitForTheStopOfACancelledRun(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("attach waited for the Stop of a cancelled run")
 	}
+	release()
 }

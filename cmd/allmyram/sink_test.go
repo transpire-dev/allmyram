@@ -237,6 +237,7 @@ func runnerListJSON(t *testing.T, rs ...sink.RunnerEntry) []byte {
 // The runner list pushed over the sink's sshsrv is saved and applied at
 // once: new runners are dialed, removed ones stopped.
 func TestRunnerListApplied(t *testing.T) {
+	t.Parallel()
 	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	a, b := string(testAddr(t)), string(testAddr(t))
 	both := []sink.RunnerEntry{{Name: "alpha", Address: a}, {Name: "beta", Address: b}}
@@ -267,6 +268,7 @@ func TestRunnerListApplied(t *testing.T) {
 // A list with an address that does not parse, or one too large, is refused
 // whole: nothing is saved and the runners being dialed are unchanged.
 func TestRunnerListBadAddressRefused(t *testing.T) {
+	t.Parallel()
 	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	a := string(testAddr(t))
 	if _, errs, status := s.run("runner-list", runnerListJSON(t, sink.RunnerEntry{Name: "alpha", Address: a})); status != 0 {
@@ -329,6 +331,7 @@ func sinkStateDir(t *testing.T, tf runner.TrustFile, owner ssh.Signer) string {
 // The sink starts from its own trust.json: one without the owner key is
 // refused, and a state directory without a host certificate has not joined.
 func TestSinkLoadsItsState(t *testing.T) {
+	t.Parallel()
 	owner := trusttest.Ed25519Signer(t)
 	good := runner.TrustFile{OwnerPublicKey: authorizedLine(owner.PublicKey()), Allowed: []string{nodeKeyText(t)}}
 
@@ -361,6 +364,7 @@ func TestSinkLoadsItsState(t *testing.T) {
 // A body the store cannot parse is malformed to the collector, which answers
 // 400; a good one is stored under the runner's name.
 func TestStoreBatchMapsMalformed(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := sink.OpenStore(sink.StoreOptions{Dir: dir})
 	if err != nil {
@@ -387,6 +391,7 @@ func TestStoreBatchMapsMalformed(t *testing.T) {
 }
 
 func TestSinkUsage(t *testing.T) {
+	t.Parallel()
 	code, _, errs := runCmd(t, "sink", "-h")
 	if code != 0 || !strings.Contains(errs, "-state-dir") || !strings.Contains(errs, "-retention") || !strings.Contains(errs, "-duckdb") {
 		t.Errorf("sink -h: code=%d stderr=%q", code, errs)
@@ -516,6 +521,7 @@ func oneLine(t *testing.T, what, s string) string {
 // query answers with what the func returned, which gets the parsed
 // request: arguments from the command line, run IDs from stdin.
 func TestQueryCommandRunsTheQuery(t *testing.T) {
+	t.Parallel()
 	f := newFakeQuery(`{"a":1}`+"\n", false)
 	s := newSinkSSH(t, f.run, sinkQueryLimits)
 
@@ -536,6 +542,7 @@ func TestQueryCommandRunsTheQuery(t *testing.T) {
 // Arguments that do not parse are refused before the func is called, with
 // Parse's one line.
 func TestQueryCommandRefusesBadArguments(t *testing.T) {
+	t.Parallel()
 	f := newFakeQuery("", false)
 	s := newSinkSSH(t, f.run, sinkQueryLimits)
 	for _, c := range []struct{ command, stdin string }{
@@ -555,6 +562,7 @@ func TestQueryCommandRefusesBadArguments(t *testing.T) {
 
 // A sink with no DuckDB says so, in one line, and names the flag.
 func TestQueryCommandWithoutDuckDB(t *testing.T) {
+	t.Parallel()
 	q := &sink.Querier{Dir: t.TempDir(), DuckDB: filepath.Join(t.TempDir(), "no-duckdb")}
 	query := func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 		out, err := q.Run(ctx, req)
@@ -575,6 +583,7 @@ func TestQueryCommandWithoutDuckDB(t *testing.T) {
 // At most sink.MaxConcurrentQueries queries run at once across the sink's
 // connections; the next starts when one ends.
 func TestQueryCommandLimitsConcurrency(t *testing.T) {
+	t.Parallel()
 	f := newFakeQuery("", true)
 	s := newSinkSSH(t, f.run, sinkQueryLimits)
 	var done []<-chan queryResult
@@ -600,6 +609,7 @@ func TestQueryCommandLimitsConcurrency(t *testing.T) {
 // The sink says it is busy before the laptop stops waiting for it, so a
 // busy sink is not taken for one that is asleep or off.
 func TestQuerySlotWaitEndsBeforeTheLaptopGivesUp(t *testing.T) {
+	t.Parallel()
 	if sink.QuerySlotWait != 3*time.Second {
 		t.Errorf("QuerySlotWait = %v, want 3s", sink.QuerySlotWait)
 	}
@@ -615,6 +625,7 @@ func TestQuerySlotWaitEndsBeforeTheLaptopGivesUp(t *testing.T) {
 // A query that cannot get a slot within the slot wait says the sink is
 // busy, though the query's whole limit is longer.
 func TestQueryCommandSaysBusy(t *testing.T) {
+	t.Parallel()
 	f := newFakeQuery("", true)
 	s := newSinkSSH(t, f.run, queryLimits{slotWait: 200 * time.Millisecond, whole: sink.QueryTimeLimit})
 	held := []<-chan queryResult{startQuery(s.connect(), "query runners"), startQuery(s.connect(), "query runners")}
@@ -638,6 +649,7 @@ func TestQueryCommandSaysBusy(t *testing.T) {
 
 // A query still running when the limit ends is stopped and says so.
 func TestQueryCommandTimeLimit(t *testing.T) {
+	t.Parallel()
 	query := func(ctx context.Context, req sinkquery.Request) ([]byte, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
@@ -653,6 +665,7 @@ func TestQueryCommandTimeLimit(t *testing.T) {
 // A query that waited for a slot runs only for what is left of its whole
 // limit: the wait and the run share it.
 func TestQueryWaitCountsAgainstTheLimit(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		slots := make(chan struct{}, sink.MaxConcurrentQueries)
 		for range sink.MaxConcurrentQueries {
@@ -687,6 +700,7 @@ func TestQueryWaitCountsAgainstTheLimit(t *testing.T) {
 // Each query is logged with its name, the client and how long it took, and
 // never with the run IDs it asked about.
 func TestQueryCommandLogsTheQuery(t *testing.T) {
+	t.Parallel()
 	f := newFakeQuery("", false)
 	s := newSinkSSH(t, f.run, sinkQueryLimits)
 	id := "r-00000000000000cd"
@@ -713,6 +727,7 @@ func TestQueryCommandLogsTheQuery(t *testing.T) {
 // Over SSH, with a real Querier and DuckDB, runners answers from the
 // telemetry directory.
 func TestQueryOverSSHWithDuckDB(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store, err := sink.OpenStore(sink.StoreOptions{Dir: dir})
 	if err != nil {
@@ -737,6 +752,7 @@ func TestQueryOverSSHWithDuckDB(t *testing.T) {
 // Over SSH, a query that finds no rows answers with no bytes, so a reader
 // that parses each line never meets a blank one.
 func TestQueryOverSSHWithNoRowsAnswersNothing(t *testing.T) {
+	t.Parallel()
 	q := &sink.Querier{Dir: t.TempDir(), DuckDB: sinktest.DuckDB(t)}
 	s := newSinkSSH(t, q.Run, sinkQueryLimits)
 	for _, cmd := range []string{"query active", "query runners"} {
@@ -754,6 +770,7 @@ func TestQueryOverSSHWithNoRowsAnswersNothing(t *testing.T) {
 // The sink warns once at start, naming --duckdb, when it cannot find
 // DuckDB, and keeps going; with DuckDB it says nothing.
 func TestSinkWarnsWhenDuckDBIsMissing(t *testing.T) {
+	t.Parallel()
 	var logged syncBuffer
 	log := slog.New(slog.NewTextHandler(&logged, nil))
 	warnIfNoDuckDB(log, &sink.Querier{Dir: t.TempDir(), DuckDB: filepath.Join(t.TempDir(), "no-duckdb")})
@@ -869,6 +886,7 @@ func (s *sinkSSH) waitLog(want ...string) {
 // follow's first line is a snapshot; a heartbeat the store then appends is
 // its next line.
 func TestFollowOverSSH(t *testing.T) {
+	t.Parallel()
 	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	store := s.openStore(t.TempDir())
 	f := startFollow(t, s.client)
@@ -885,6 +903,7 @@ func TestFollowOverSSH(t *testing.T) {
 }
 
 func TestFollowTakesNoArguments(t *testing.T) {
+	t.Parallel()
 	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	out, errs, status := s.run("follow x", nil)
 	if status != 1 || out != "" || errs != "usage: follow\n" {
@@ -894,6 +913,7 @@ func TestFollowTakesNoArguments(t *testing.T) {
 
 // With eight followers, the ninth is refused at once, in words.
 func TestFollowNinthIsRefusedOverSSH(t *testing.T) {
+	t.Parallel()
 	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	for range sinkquery.MaxFollowers {
 		if l := startFollow(t, s.client).next(t); l.Type != sinkquery.FollowSnapshot {
@@ -910,6 +930,7 @@ func TestFollowNinthIsRefusedOverSSH(t *testing.T) {
 // A follower that never reads is dropped without making the store wait, and
 // its session ends.
 func TestFollowerThatNeverReadsIsDroppedOverSSH(t *testing.T) {
+	t.Parallel()
 	s := newSinkSSH(t, noQueries, sinkQueryLimits)
 	store := s.openStore(t.TempDir())
 	sess, err := s.client.NewSession()
@@ -963,6 +984,7 @@ func TestFollowerThatNeverReadsIsDroppedOverSSH(t *testing.T) {
 
 // follow needs no DuckDB: it serves from the hub's memory.
 func TestFollowWorksWithoutDuckDB(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	q := &sink.Querier{Dir: dir, DuckDB: filepath.Join(t.TempDir(), "no-duckdb")}
 	s := newSinkSSH(t, q.Run, sinkQueryLimits)

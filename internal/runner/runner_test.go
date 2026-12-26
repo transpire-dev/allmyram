@@ -52,6 +52,10 @@ func TestMain(m *testing.M) {
 	if addr := os.Getenv(bridgeAddrEnv); addr != "" {
 		os.Exit(sshBridge(addr))
 	}
+	// Isolate git subprocesses from host/user git config once for the process so
+	// individual tests do not need t.Setenv and can run with t.Parallel().
+	_ = os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	_ = os.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	os.Exit(m.Run())
 }
 
@@ -151,11 +155,15 @@ type fakeBackend struct {
 	onStatus func(runID string)
 	// stopDelay makes each Stop take this long first.
 	stopDelay time.Duration
+	// stopRelease, if set, holds each Stop until closed or ctx is cancelled.
+	stopRelease chan struct{}
 	// createdAt is when the last Create returned.
 	createdAt time.Time
 	// ops lists the Start and Healthcheck calls in order, as "start NAME"
 	// and "healthcheck NAME".
 	ops []string
+	// starts lists every Start call's request, in order.
+	starts []warden.StartRequest
 	// checkTimes holds when each Healthcheck call began, per service.
 	checkTimes map[string][]time.Time
 	// healthcheck, if set, answers the nth (from 1) Healthcheck call for a
@@ -198,6 +206,46 @@ type fakeBackend struct {
 	onArtifacts func(ctx context.Context, r warden.ArtifactsRequest) error
 	// artifactsCalls lists every Artifacts call, Discards too.
 	artifactsCalls []warden.ArtifactsRequest
+	// logRoot is where the fake warden keeps runs' logs, one directory per
+	// run, which RemoveLogs deletes for real unless removeLogsErr names
+	// the run. removeLogsCalls lists RemoveLogs' run IDs in call order.
+	logRoot         string
+	removeLogsErr   map[string]error
+	removeLogsCalls []string
+	// hangRemoveLogs makes RemoveLogs wait until its context ends, as a
+	// stuck warden would.
+	hangRemoveLogs bool
+}
+
+func (f *fakeBackend) RemoveLogs(ctx context.Context, runID string) error {
+	f.mu.Lock()
+	f.removeLogsCalls = append(f.removeLogsCalls, runID)
+	err, hang := f.removeLogsErr[runID], f.hangRemoveLogs
+	f.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if err != nil {
+		return err
+	}
+	if f.logRoot == "" || !runIDPattern.MatchString(runID) {
+		return errors.New("fake warden: no log root, or a bad run id")
+	}
+	return os.RemoveAll(filepath.Join(f.logRoot, runID))
+}
+
+// removedLogs returns the runs whose logs RemoveLogs deleted, in order.
+func (f *fakeBackend) removedLogs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var ids []string
+	for _, id := range f.removeLogsCalls {
+		if f.removeLogsErr[id] == nil {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // setJobStarted gives run a pod, in which the job's container started or not.
@@ -223,6 +271,7 @@ func (f *fakeBackend) stopAnswer(runID string) *bool {
 func (f *fakeBackend) Start(ctx context.Context, r warden.StartRequest) error {
 	f.mu.Lock()
 	f.ops = append(f.ops, "start "+r.Container)
+	f.starts = append(f.starts, r)
 	startErr, lost, unsent := f.startErr, f.lostStart == r.Container, f.unsentStart
 	f.mu.Unlock()
 	if r.RunID == "" || r.Job.Validate() != nil {
@@ -437,8 +486,20 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 	f.stops = append(f.stops, runID)
 	f.events = append(f.events, "stop")
 	if f.stopDelay > 0 {
+		delay := f.stopDelay
 		f.mu.Unlock()
-		time.Sleep(f.stopDelay)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+		}
+		f.mu.Lock()
+	}
+	if release := f.stopRelease; release != nil {
+		f.mu.Unlock()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
 		f.mu.Lock()
 	}
 	if f.hangStop {
@@ -463,6 +524,21 @@ func (f *fakeBackend) Stop(ctx context.Context, runID string) (warden.StopRespon
 		return resp, f.moveBack(runID)
 	}
 	return resp, nil
+}
+
+// holdStop blocks Stop calls until the returned release function is called
+// (or the Stop context ends). release is also registered with t.Cleanup so a
+// failing test never hangs Runner.Close.
+func (f *fakeBackend) holdStop(t *testing.T) func() {
+	t.Helper()
+	ch := make(chan struct{})
+	f.mu.Lock()
+	f.stopRelease = ch
+	f.mu.Unlock()
+	var once sync.Once
+	release := func() { once.Do(func() { close(ch) }) }
+	t.Cleanup(release)
+	return release
 }
 
 // moveBack moves the run's workspace, artifacts directory and pads back
@@ -611,8 +687,6 @@ type testRig struct {
 
 func newTestRig(t *testing.T) *testRig {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -630,7 +704,7 @@ func newTestRig(t *testing.T) *testRig {
 	if err := os.Mkdir(cfg.StagingRoot, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	fb := &fakeBackend{podIP: "10.78.0.10", stagingRoot: cfg.StagingRoot}
+	fb := &fakeBackend{podIP: "10.78.0.10", stagingRoot: cfg.StagingRoot, logRoot: filepath.Join(dir, "logs")}
 	r := New(cfg, fb)
 	logs := &logBuffer{}
 	r.log = slog.New(slog.NewTextHandler(logs, nil))
@@ -725,6 +799,7 @@ func (g *testRig) waitFor(runID string, cond func(Record) bool) Record {
 func finished(rec Record) bool { return rec.State == Exited || rec.State == Stopped }
 
 func TestSubmitPersistsBeforeCreate(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	var stateAtCreate State
@@ -770,6 +845,7 @@ func TestSubmitPersistsBeforeCreate(t *testing.T) {
 }
 
 func TestIdempotencyKey(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	req := SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k-1"}
@@ -809,6 +885,7 @@ func TestIdempotencyKey(t *testing.T) {
 }
 
 func TestTimeLimit(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	j := testJob()
@@ -834,6 +911,7 @@ func TestTimeLimit(t *testing.T) {
 }
 
 func TestExitIsRecorded(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -854,6 +932,7 @@ func TestExitIsRecorded(t *testing.T) {
 }
 
 func TestReasonFromExitCode(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		st   warden.StatusResponse
 		want string
@@ -870,6 +949,7 @@ func TestReasonFromExitCode(t *testing.T) {
 }
 
 func TestLostRunIsStopped(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -887,6 +967,7 @@ func TestLostRunIsStopped(t *testing.T) {
 }
 
 func TestCreateFailureIsStartFailed(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.backend.createErr = errors.New("warden: move workspace into place: /var/lib/allmyram/secret-path")
@@ -916,6 +997,7 @@ func TestCreateFailureIsStartFailed(t *testing.T) {
 }
 
 func TestCancel(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -956,6 +1038,7 @@ func TestCancel(t *testing.T) {
 }
 
 func TestReconcileStopsOrphans(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	now := time.Now().UTC()
 	recs := []Record{
@@ -1003,6 +1086,7 @@ func TestReconcileStopsOrphans(t *testing.T) {
 }
 
 func TestLFSRefused(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{
 		".gitattributes": "*.bin filter=lfs diff=lfs merge=lfs -text\n",
@@ -1025,6 +1109,7 @@ func TestLFSRefused(t *testing.T) {
 }
 
 func TestSubmitRejectsUnknownRepoAndSnapshot(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, _ := g.seed(map[string]string{"a.txt": "a\n"})
 	missing := strings.Repeat("ab", 20)
@@ -1045,6 +1130,7 @@ func TestSubmitRejectsUnknownRepoAndSnapshot(t *testing.T) {
 }
 
 func TestSubmitRefusedUntilEgressReady(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	g.r.SetEgressReady(false)
@@ -1058,6 +1144,7 @@ func TestSubmitRefusedUntilEgressReady(t *testing.T) {
 }
 
 func TestRunIDFor(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -1274,6 +1361,7 @@ func (s *sshRig) push(dir, key, sha string) (string, error) {
 // Runs started together from one working tree push the same snapshot commit
 // to the same ref. Every push must succeed and leave the ref at the snapshot.
 func TestConcurrentPushesOfOneSnapshot(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	dir, sha := workRepo(t, map[string]string{"README.md": "hello\n"})
 	const pushes = 8
@@ -1310,6 +1398,7 @@ func TestConcurrentPushesOfOneSnapshot(t *testing.T) {
 }
 
 func TestWorkspaceIsSnapshot(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	dir, sha := workRepo(t, map[string]string{
 		"README.md":      "hello\n",
@@ -1391,6 +1480,7 @@ func TestWorkspaceIsSnapshot(t *testing.T) {
 }
 
 func TestPushToSHA256Repo(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	parent := t.TempDir()
 	dir := filepath.Join(parent, "work")
@@ -1417,6 +1507,7 @@ func TestPushToSHA256Repo(t *testing.T) {
 }
 
 func TestRejectsBadRepoKey(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	for _, repo := range []string{"../../etc", "'../../etc'", strings.Repeat("A", 40), strings.Repeat("a", 41), "/" + strings.Repeat("a", 40)} {
 		_, stderr, status := s.run("git-receive-pack "+repo, "")
@@ -1436,6 +1527,7 @@ func TestRejectsBadRepoKey(t *testing.T) {
 }
 
 func TestSubmitAndStatusCommands(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	body, err := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
@@ -1513,6 +1605,7 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 }
 
 func TestStatusNeedsAKnownRun(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	if _, stderr, status := s.run("status", ""); status != 1 {
 		t.Errorf("status without a run: status %d stderr %q", status, stderr)
@@ -1527,6 +1620,7 @@ func TestStatusNeedsAKnownRun(t *testing.T) {
 // checked against a run that has ended, so an attach that let one through
 // would print the run's ending and exit 0 instead of hanging.
 func TestRunIDArgumentsAreChecked(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -1556,6 +1650,7 @@ func criLine(stream, tag, content string) string {
 }
 
 func TestAttach(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -1643,6 +1738,7 @@ func TestAttach(t *testing.T) {
 }
 
 func TestAttachToRunThatNeverStarted(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	s.backend.createErr = errors.New("boom")
@@ -1673,6 +1769,7 @@ func TestAttachToRunThatNeverStarted(t *testing.T) {
 }
 
 func TestLoadConfig(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(body string) string {
 		p := filepath.Join(dir, "runner.json")
@@ -1741,6 +1838,7 @@ func TestLoadConfig(t *testing.T) {
 }
 
 func TestConfigPads(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	trustPath := writeTrustFile(t, dir, validTrustFile(t))
 	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
@@ -1769,6 +1867,7 @@ func TestConfigPads(t *testing.T) {
 // client that resubmits with the same idempotency key, or attaches later,
 // learns it too.
 func TestStartFailureDetailIsRecorded(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		setup func(g *testRig, j *job.Job)
 		want  string
@@ -1803,6 +1902,7 @@ func TestStartFailureDetailIsRecorded(t *testing.T) {
 }
 
 func TestMissingWorkdirNeverReachesTheWarden(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"src/a.txt": "a\n"})
 	j := testJob()
@@ -1838,6 +1938,7 @@ func writeConfig(t *testing.T, body string) string {
 }
 
 func TestLoadConfigLima(t *testing.T) {
+	t.Parallel()
 	limaConfigBase := limaConfig(t)
 	cfg, err := LoadConfig(writeConfig(t, limaConfigBase+`}`))
 	if err != nil {
@@ -1903,6 +2004,7 @@ func TestLoadConfigLima(t *testing.T) {
 // (TestLoadConfig), maps no pods to files, and refuses the lima backend's
 // fields.
 func TestLoadConfigWardenUnchanged(t *testing.T) {
+	t.Parallel()
 	trustPath := writeTrustFile(t, t.TempDir(), validTrustFile(t))
 	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
 		"trust_file":"` + trustPath + `","host_key":"/hk"`
@@ -1930,6 +2032,7 @@ func TestLoadConfigWardenUnchanged(t *testing.T) {
 // WriteConfig writes the JSON LoadConfig reads: only the fields set, nothing
 // LoadConfig derives, and a loaded config written again loads the same.
 func TestWriteConfig(t *testing.T) {
+	t.Parallel()
 	limaIn, err := LoadConfig(writeConfig(t, limaConfig(t)+`}`))
 	if err != nil {
 		t.Fatal(err)
@@ -2008,6 +2111,7 @@ func waitForFile(t *testing.T, path string, want bool) {
 }
 
 func TestPodMapFiles(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.cfg.PodMapDir = filepath.Join(t.TempDir(), "pods")
 	if err := os.Mkdir(g.r.cfg.PodMapDir, 0o755); err != nil {
@@ -2036,6 +2140,7 @@ func TestPodMapFiles(t *testing.T) {
 // A pod file left from before a restart names a run whose pod is gone; a new
 // pod given the same address would be logged under the old run.
 func TestReconcileClearsPodMap(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.cfg.PodMapDir = filepath.Join(t.TempDir(), "pods")
 	if err := os.Mkdir(g.r.cfg.PodMapDir, 0o755); err != nil {
@@ -2054,6 +2159,7 @@ func TestReconcileClearsPodMap(t *testing.T) {
 }
 
 func TestStatusShowsPadResults(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	root := s.usePads()
 	s.writeInPad("target", "f", "hello")
@@ -2070,5 +2176,40 @@ func TestStatusShowsPadResults(t *testing.T) {
 	want := []PadResult{{Name: "target", Scope: job.PadRepo, Published: true, Bytes: 5, Copied: !canReflink(root)}}
 	if !slices.Equal(st.Pads, want) {
 		t.Errorf("status pads %+v, want %+v", st.Pads, want)
+	}
+}
+
+func TestSetPollIntervalAndLoggerEdgeCases(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	r := New(Config{
+		Name:        "runner-1",
+		StateDir:    filepath.Join(dir, "state"),
+		RepoDir:     filepath.Join(dir, "repos"),
+		StagingRoot: filepath.Join(dir, "staging"),
+	}, &fakeBackend{})
+	t.Cleanup(r.Close)
+
+	r.SetPollInterval(0)
+	if r.poll != time.Second {
+		t.Fatalf("SetPollInterval(0) changed poll to %v, want 1s", r.poll)
+	}
+	r.SetPollInterval(-time.Second)
+	if r.poll != time.Second {
+		t.Fatalf("SetPollInterval(-1s) changed poll to %v, want 1s", r.poll)
+	}
+	r.SetPollInterval(20 * time.Millisecond)
+	if r.poll != 20*time.Millisecond {
+		t.Fatalf("SetPollInterval(20ms) set poll to %v, want 20ms", r.poll)
+	}
+
+	r.SetLogger(nil)
+	if r.log == nil || r.localLog == nil {
+		t.Fatalf("SetLogger(nil) cleared loggers: log=%v localLog=%v", r.log, r.localLog)
+	}
+	custom := slog.New(slog.NewTextHandler(io.Discard, nil))
+	r.SetLogger(custom)
+	if r.log != custom || r.localLog != custom || r.store.Log != custom {
+		t.Fatalf("SetLogger did not update all three loggers")
 	}
 }

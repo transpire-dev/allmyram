@@ -12,9 +12,15 @@
 //
 // The scenario is a JSON object:
 //
-//	routes            "METHOD /path" -> {"status": N, "body": JSON}; the query is
-//	                  not part of the match. Anything else is 404. A route for
+//	routes            "METHOD /path" -> {"status": N, "body": JSON}, for any
+//	                  query; "METHOD /path?QUERY" answers that query alone,
+//	                  as written in the request, in place of the path's
+//	                  route. Anything else is 404. A route for
 //	                  "GET /v1/events" answers instead of the WebSocket.
+//	                  A route's "delay_ms" holds its answer that long, at
+//	                  most 5000, or until the request ends; its
+//	                  "hold_file" holds it until that file exists, or
+//	                  until the request ends.
 //	events            event lines sent to each viewer as it connects
 //	ping_interval_ms  how often to ping each viewer; 0 for never
 //	ping_timeout_ms   how long a ping may wait for its pong before the
@@ -85,14 +91,18 @@ func validRouteKey(key string) bool {
 	return methodPattern.MatchString(method) && strings.HasPrefix(path, "/")
 }
 
-// waitFor returns once the file exists; at once for no file. The tests
-// create it to let fakeserve go on, so what they check never hangs on time.
-func waitFor(file string) {
-	for file != "" {
+// waitFor returns once the file exists, or ctx ends; at once for no file.
+// The tests create it to let fakeserve go on, so what they check never
+// hangs on time.
+func waitFor(ctx context.Context, file string) {
+	for file != "" && ctx.Err() == nil {
 		if _, err := os.Stat(file); err == nil {
 			return
 		}
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
 }
 
@@ -100,6 +110,25 @@ type route struct {
 	Status   int             `json:"status"`
 	Body     json.RawMessage `json:"body"`
 	HoldFile string          `json:"hold_file"`
+	DelayMS  int             `json:"delay_ms"`
+}
+
+// maxDelayMS bounds a route's delay: long enough for a viewer to show it
+// waits, short enough that a test never holds a machine for long.
+const maxDelayMS = 5000
+
+// check refuses a scenario a run could hang on, or that names a route no
+// request can match.
+func (sc scenario) check() error {
+	for key, rt := range sc.Routes {
+		if !validRouteKey(key) {
+			return fmt.Errorf("route %q is not METHOD /path", key)
+		}
+		if rt.DelayMS < 0 || rt.DelayMS > maxDelayMS {
+			return fmt.Errorf("route %q: delay_ms %d is not 0 to %d", key, rt.DelayMS, maxDelayMS)
+		}
+	}
+	return nil
 }
 
 type scenario struct {
@@ -116,6 +145,22 @@ type scenario struct {
 	ReleaseFile     string           `json:"release_file"`
 	Now             string           `json:"now"`
 	Version         string           `json:"version"`
+}
+
+// route is the answer to a request: the route of its exact query, else
+// the route of its path. A path with a "?" in it, which only an escaped
+// one gives, has none, since "?" in a key starts its query.
+func (sc *scenario) route(method, path, rawQuery string) (route, bool) {
+	if strings.Contains(path, "?") {
+		return route{}, false
+	}
+	if rawQuery != "" {
+		if rt, ok := sc.Routes[method+" "+path+"?"+rawQuery]; ok {
+			return rt, true
+		}
+	}
+	rt, ok := sc.Routes[method+" "+path]
+	return rt, ok
 }
 
 // scenarioTime is a time as the API writes it, or an output frame's time in
@@ -214,11 +259,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fakeserve: scenario: now:", err)
 		os.Exit(1)
 	}
-	for key := range sc.Routes {
-		if !validRouteKey(key) {
-			fmt.Fprintf(os.Stderr, "fakeserve: scenario: route %q is not METHOD /path\n", key)
-			os.Exit(1)
-		}
+	if err := sc.check(); err != nil {
+		fmt.Fprintln(os.Stderr, "fakeserve: scenario:", err)
+		os.Exit(1)
 	}
 	note := func(line string) {
 		if sc.StartsFile == "" {
@@ -264,7 +307,7 @@ func main() {
 	go func() {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		note("eof")
-		waitFor(sc.ReleaseFile)
+		waitFor(context.Background(), sc.ReleaseFile)
 		os.Exit(0)
 	}()
 	sig := make(chan os.Signal, 1)
@@ -284,7 +327,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// request in the log may change the route without changing this answer.
 	s.mu.Lock()
 	s.requests = append(s.requests, logged{r.Method, r.URL.Path, r.URL.RawQuery, tokenOK, status})
-	rt, routed := s.sc.Routes[r.Method+" "+r.URL.Path]
+	rt, routed := s.sc.route(r.Method, r.URL.Path, r.URL.RawQuery)
 	s.mu.Unlock()
 	if status != 0 {
 		writeError(w, status, http.StatusText(status))
@@ -292,7 +335,12 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case routed:
-		waitFor(rt.HoldFile)
+		waitFor(r.Context(), rt.HoldFile)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(time.Duration(rt.DelayMS) * time.Millisecond):
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(rt.Status)
 		_, _ = w.Write(rt.Body)

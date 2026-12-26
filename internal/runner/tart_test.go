@@ -9,6 +9,7 @@ import (
 )
 
 func TestTartConfig(t *testing.T) {
+	t.Parallel()
 	base := limaConfig(t)
 	if _, err := LoadConfig(writeConfig(t, base+`,"tart":"relative"}`)); err == nil {
 		t.Fatal("accepted relative Tart path")

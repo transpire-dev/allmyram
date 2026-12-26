@@ -36,9 +36,18 @@ type Run struct {
 	// otherwise.
 	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
 	// PeakMemoryBytes is end.usage.memory_peak_bytes for an ended run whose
-	// ending has usage. Absent otherwise: a running or unknown run's memory
-	// so far is live.memory_bytes.
+	// ending has usage with a peak above 0. Absent otherwise: a peak of 0
+	// was not measured, and a running or unknown run's memory so far is
+	// live.memory_bytes.
 	PeakMemoryBytes *int64 `json:"peak_memory_bytes,omitempty"`
+	// UsualSeconds is how long the same command usually takes: the median
+	// duration of its history (see history.fill). Absent when it has too
+	// little history.
+	UsualSeconds *float64 `json:"usual_seconds,omitempty"`
+	// OverdueAt is when the run, if still running, has run past its usual
+	// time (see Overdue). Absent with UsualSeconds, and for a run that has
+	// ended or has no start.
+	OverdueAt *Time `json:"overdue_at,omitempty"`
 }
 
 // Live is a run's reading in its runner's latest heartbeat.
@@ -73,6 +82,9 @@ type RunsFilter struct {
 	Runner  string
 	State   string // one of the five states
 	NoSink  bool   // read the ledger alone
+	// SinkBudget is all the time the sink is given, connecting included;
+	// zero for the Hoard's own, SinkBudget.
+	SinkBudget time.Duration
 }
 
 // runsQuery is the state of one call to Runs.
@@ -85,13 +97,27 @@ type runsQuery struct {
 	lines  []ledger.Line
 	// allWeeks is set once lines holds every week of the ledger.
 	allWeeks bool
+	// from is the since lines were read from.
+	from time.Time
+	// historyReads counts the reads of weeks before from for history.
+	historyReads int
+	// historyPartial is set when such a read failed or left a file unread:
+	// a run may lack much of its history. A skipped line does not set it:
+	// it costs at most one run of history. Runs ignores it; Health does
+	// not.
+	historyPartial bool
 }
 
 // Runs lists the laptop's runs with the sink's figures and live state. It
 // never fails: a ledger that cannot be read is in the list's Ledger, a sink
 // that cannot answer in its Sink.
 func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
-	q := h.newRunsQuery(f)
+	return h.newRunsQuery(f).runs(ctx)
+}
+
+// runs is Runs for q's filter.
+func (q *runsQuery) runs(ctx context.Context) RunList {
+	h, f := q.h, q.f
 	// The sink's endings are cached at the runner's finish, which a runner
 	// clock that is behind can put in the week before Since's. Reading a
 	// week more lets them be read back; selectRuns windows by the laptop's
@@ -100,6 +126,8 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 	if !from.IsZero() {
 		from = from.Add(-7 * 24 * time.Hour)
 	}
+	// The weeks before from that history needs are read apart, once the
+	// runs are known: see history.
 	q.read(from)
 	runs := q.selectRuns()
 	// A run's submit can be in a week before Since's, which Read leaves
@@ -113,19 +141,27 @@ func (h *Hoard) Runs(ctx context.Context, f RunsFilter) RunList {
 
 	if f.NoSink {
 		// Reading the name touches only the laptop's files, never the sink.
-		// A name that cannot be found is left out.
+		// A laptop with no sink says so, so a reader knows that asking
+		// with the sink would add nothing; a name that cannot be found is
+		// left out.
 		name, err := h.currentSink()
-		if err != nil {
-			name = ""
+		switch {
+		case errors.Is(err, ErrNoSink):
+			q.list.Sink = SinkStatus{Skipped: err.Error()}
+		case err != nil:
+			q.list.Sink = SinkStatus{Skipped: "not asked (--no-sink)"}
+		default:
+			q.list.Sink = SinkStatus{Name: name, Skipped: "not asked (--no-sink)"}
 		}
-		q.list.Sink = SinkStatus{Name: name, Skipped: "not asked (--no-sink)"}
 	} else {
 		runs = q.askSink(ctx, runs)
 	}
 
 	runs = slices.DeleteFunc(runs, func(r Run) bool { return f.State != "" && r.State != f.State })
+	hs := q.history(runs)
 	for i := range runs {
 		fillFigures(&runs[i], q.now)
+		hs.fill(&runs[i])
 	}
 	slices.SortStableFunc(runs, func(a, b Run) int {
 		return cmp.Or(sortTime(b).Compare(sortTime(a)), cmp.Compare(a.RunID, b.RunID), cmp.Compare(a.Key, b.Key))
@@ -145,14 +181,19 @@ func (h *Hoard) newRunsQuery(f RunsFilter) *runsQuery {
 	}
 }
 
-// askSink asks the sink, within h.budget, how each of runs ended and which
+// budget is the time the sink is given: the filter's, else the Hoard's.
+func (q *runsQuery) budget() time.Duration {
+	return cmp.Or(q.f.SinkBudget, q.h.budget)
+}
+
+// askSink asks the sink, within q.budget(), how each of runs ended and which
 // runs are active, and returns the runs selected again with what it
 // answered: q.lines folded, with the live runs marked and those from
 // elsewhere added. q.list.Sink says how the asking went.
 func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 	name, err := q.h.currentSink()
 	if err == nil {
-		ctx, cancel := context.WithTimeout(ctx, q.h.budget)
+		ctx, cancel := context.WithTimeout(ctx, q.budget())
 		defer cancel()
 		err = q.askEndings(ctx, runs)
 		runs = q.selectRuns()
@@ -166,7 +207,7 @@ func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 			err = aerr
 		}
 	}
-	q.list.Sink = q.h.sinkStatus(name, err)
+	q.list.Sink = q.h.sinkStatusWithin(name, err, q.budget())
 	return runs
 }
 
@@ -175,7 +216,7 @@ func (q *runsQuery) askSink(ctx context.Context, runs []Run) []Run {
 // listed gives no lines.
 func (q *runsQuery) read(since time.Time) {
 	lines, skipped, unread, err := q.ledger.Read(since)
-	q.allWeeks = since.IsZero()
+	q.allWeeks, q.from = since.IsZero(), since
 	if err != nil {
 		q.list.Ledger.Error = err.Error()
 		q.lines = nil
@@ -410,9 +451,54 @@ func (q *runsQuery) knownRunIDs() map[string]bool {
 	return known
 }
 
+// history is the history the usual times of runs are found in: the runs
+// of q.lines, and of the weeks before them that the runs' history can
+// reach back to, read once for all of runs and only when one of them could
+// have a usual time. What of those earlier weeks cannot be read is not
+// q.list.Ledger's: it is no part of the list, and a run simply has less
+// history. The weeks reach a week further back than its history does, as
+// Runs reads a week more for the sink's endings.
+func (q *runsQuery) history(runs []Run) *history {
+	lines := q.lines
+	var first time.Time
+	for _, r := range runs {
+		if _, ok := historyKey(r.Run); ok && (first.IsZero() || r.Submitted.Before(first)) {
+			first = *r.Submitted
+		}
+	}
+	if !first.IsZero() && !q.allWeeks && q.list.Ledger.Error == "" {
+		from := first.Add(-HistoryWindow - 7*24*time.Hour)
+		if from.Before(q.from) {
+			q.historyReads++
+			// Only lines matter to the list; what could not be read is
+			// left out of its Ledger.
+			earlier, _, unread, err := q.ledger.ReadBefore(from, q.from)
+			q.historyPartial = err != nil || len(unread) > 0
+			if err == nil {
+				lines = append(earlier, q.lines...)
+			}
+		}
+	}
+	return newHistory(ledger.Runs(lines))
+}
+
 // fillFigures sets r's DurationSeconds and PeakMemoryBytes by the rules on
 // Run, a running run's duration by the laptop's now.
 func fillFigures(r *Run, now time.Time) {
+	if d, ok := durationOf(*r, now); ok {
+		s := d.Seconds()
+		r.DurationSeconds = &s
+	}
+	// A job that ran cannot have held 0 bytes: a peak of 0 was not measured.
+	if r.State == ledger.StateEnded && r.End != nil && r.End.Usage != nil && r.End.Usage.MemoryPeakBytes > 0 {
+		m := r.End.Usage.MemoryPeakBytes
+		r.PeakMemoryBytes = &m
+	}
+}
+
+// durationOf is r's duration by the rules on Run.DurationSeconds, a
+// running run's by now; false when it has none.
+func durationOf(r Run, now time.Time) (time.Duration, bool) {
 	var d time.Duration
 	switch {
 	case r.End != nil && r.End.Sink != nil && !r.End.Sink.Created.IsZero() && !r.End.Sink.Finished.IsZero():
@@ -422,16 +508,9 @@ func fillFigures(r *Run, now time.Time) {
 	case r.State == StateRunning && r.Started != nil:
 		d = now.Sub(*r.Started)
 	default:
-		d = -1
+		return 0, false
 	}
-	if d >= 0 {
-		s := d.Seconds()
-		r.DurationSeconds = &s
-	}
-	if r.State == ledger.StateEnded && r.End != nil && r.End.Usage != nil {
-		m := r.End.Usage.MemoryPeakBytes
-		r.PeakMemoryBytes = &m
-	}
+	return d, d >= 0
 }
 
 // sortTime is the time a run sorts by: its earliest in the ledger, or for a

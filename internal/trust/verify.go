@@ -30,8 +30,9 @@ const (
 	HostLifetime   = 30 * 24 * time.Hour
 )
 
-// Touch ID does not show what the owner key signs, so a rogue process could
-// get a long-lived day key signed. Verifiers cap spans themselves.
+// The owner may approve a signature without seeing what it signs (some
+// agents never say, and some never ask), so a rogue process could get a
+// long-lived day key signed. Verifiers cap spans themselves.
 const (
 	maxDaySpan  = DayKeyLifetime + 2*Skew
 	maxHostSpan = HostLifetime + 2*Skew

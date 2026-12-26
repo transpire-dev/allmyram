@@ -15,6 +15,7 @@ import (
 )
 
 func TestNativeJobRequiresConfiguredBackend(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{BackendLima, BackendWarden} {
 		t.Run(backend, func(t *testing.T) {
 			r := New(Config{StateDir: t.TempDir(), Backend: backend}, nil)
@@ -28,6 +29,7 @@ func TestNativeJobRequiresConfiguredBackend(t *testing.T) {
 }
 
 func TestReconcileNativeJobWithoutWarden(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	r := New(Config{StateDir: root, Backend: BackendLima, StagingRoot: filepath.Join(root, "vm-share", "staging")}, nil)
 	defer r.Close()
@@ -67,6 +69,7 @@ func TestReconcileNativeJobWithoutWarden(t *testing.T) {
 }
 
 func TestNativeWorkspaceOutsideLima(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.cfg.Backend = BackendLima
 	if err := os.MkdirAll(g.r.nativeRoot(), 0700); err != nil {
@@ -74,7 +77,7 @@ func TestNativeWorkspaceOutsideLima(t *testing.T) {
 	}
 	repo, sha := g.seed(map[string]string{"source": "private"})
 	id := job.NewRunID()
-	ctl := g.r.newCtl(id, true)
+	ctl := g.r.newCtl(id, true, 0)
 	defer g.r.releaseCtl(ctl, id)
 	dir, err := g.r.prepareWorkspace(t.Context(), g.r.repoPath(repo), sha, "main", id)
 	if err != nil {

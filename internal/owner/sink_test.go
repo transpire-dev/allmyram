@@ -1002,6 +1002,10 @@ func TestQuerySinkNeverAsksTheAgent(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
 		t.Fatalf("QuerySink = %v, want an error naming renew-day-key", err)
 	}
+	// serve tells Hoard so by this, as day_key_problem.
+	if got := laptopdir.DayKeyProblemOf(err); got != laptopdir.DayKeyEnded {
+		t.Errorf("QuerySink = %v, day key problem %q, want ended", err, got)
+	}
 	if n := sink.dials.Load(); n != 0 {
 		t.Errorf("QuerySink dialled the sink %d times", n)
 	}
@@ -1246,6 +1250,10 @@ func TestFollowSinkNeverAsksTheAgent(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "renew-day-key") {
 		t.Fatalf("FollowSink = %v, want an error naming renew-day-key", err)
+	}
+	// serve tells Hoard so by this, as day_key_problem.
+	if got := laptopdir.DayKeyProblemOf(err); got != laptopdir.DayKeyEnded {
+		t.Errorf("FollowSink = %v, day key problem %q, want ended", err, got)
 	}
 	if n := sink.dials.Load(); n != 0 {
 		t.Errorf("FollowSink dialled the sink %d times", n)

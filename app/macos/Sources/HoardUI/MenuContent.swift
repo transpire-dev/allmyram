@@ -10,7 +10,8 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
     public var mark: Mark
     /// What it is doing: "idle", "2 running", "asleep or off, last seen 14:02".
     public var activity: String
-    /// "41 GiB hoardable", while it is up and says.
+    /// "41 GiB hoardable": the memory left for new jobs, while it is up
+    /// and says.
     public var memory: String?
 
     public var id: String { name }
@@ -31,11 +32,11 @@ public struct RunnerLine: Sendable, Hashable, Identifiable {
         case .up? where live:
             mark = Mark(Symbols.runnerUp, .ok)
             activity = n == 0 ? "idle" : "\(n) running"
-            memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
+            memory = r.availableForJobsBytes.map { "\(Format.bytes($0)) hoardable" }
         case .up?:
             mark = Mark(Symbols.runnerUp, .neutral)
             activity = n == 0 ? "was idle" : "had \(n) running"
-            memory = r.hoardableBytes.map { "\(Format.bytes($0)) hoardable" }
+            memory = r.availableForJobsBytes.map { "\(Format.bytes($0)) hoardable" }
         case .quiet?:
             mark = Mark(Symbols.runnerQuiet, .neutral)
             activity = "asleep or off, \(lastSeen)"
@@ -60,6 +61,9 @@ public struct RunningLine: Sendable, Hashable, Identifiable {
     public var command: String
     /// "12m"; "since 13:58" for a run on a runner gone quiet.
     public var duration: String
+    /// "(usually 2m)" beside the duration of a run past its usual time,
+    /// as the run list's Duration column says it; nil otherwise.
+    public var usual: String?
     public var runner: String
     public var elsewhere: Bool
     /// The whole line in words, for VoiceOver and the tooltip.
@@ -78,6 +82,13 @@ public struct MenuContent: Sendable, Hashable {
     public var headline: [NoticeLine]
     /// Whether to offer the button that opens Settings.
     public var offersSettings: Bool
+    /// Whether to offer Renew Day Key: the day key has ended or ends within
+    /// `DayKeyRenewal.earlyRenewal`, and Hoard can run a renewal.
+    public var offersDayKeyRenewal: Bool
+    /// Renew Day Key is offered and no renewal is running.
+    public var canRenewDayKey: Bool
+    /// What the renewal says, under the item while it is offered.
+    public var renewalLines: [NoticeLine]
     public var runners: [RunnerLine]
     /// Said in place of the runners when there are none to show.
     public var runnersEmpty: String?
@@ -85,13 +96,17 @@ public struct MenuContent: Sendable, Hashable {
     /// Said in place of the running runs when there are none.
     public var runningEmpty: String?
 
-    public init(_ p: HoardPicture, _ clock: ViewClock) {
+    public init(_ p: HoardPicture, _ clock: ViewClock, renewal: DayKeyRenewal.Status = .unavailable) {
         badge = Verdicts.badge(p)
-        headline = Verdicts.headline(p)
+        headline = Verdicts.headline(p, clock, hoardRenews: renewal.available)
         switch p.serve {
         case .notFound, .failed, .launchFailed: offersSettings = true
         default: offersSettings = false
         }
+        let due = p.dayKeyProblem != nil || p.health.map { DayKeyRenewal.isDue($0.laptop.dayKey, now: clock.now) } ?? false
+        offersDayKeyRenewal = renewal.available && due
+        canRenewDayKey = offersDayKeyRenewal && renewal.canRenew
+        renewalLines = offersDayKeyRenewal ? renewal.lines : []
 
         let live = p.isLive
         // A laptop with no sink has nothing to follow, so nothing is old.
@@ -116,9 +131,13 @@ public struct MenuContent: Sendable, Hashable {
             } else if case .sinkLost(let error, let sink) = p.freshness {
                 // The held health still says the sink answered, as it did then.
                 let why = sink.flatMap { $0.asked ? $0.error : $0.skipped } ?? error
-                runningEmpty = "Not known: \(why)"
+                // The headline says what is wrong with the day key;
+                // serve's words send the owner to a terminal.
+                runningEmpty = sink?.dayKeyProblem != nil ? "Not known" : "Not known: \(why)"
             } else if let h = p.health {
-                if !h.sink.status.answered {
+                if h.sink.status.shouldWarn && h.sink.status.dayKeyProblem != nil {
+                    runningEmpty = "Not known"
+                } else if !h.sink.status.answered {
                     let st = h.sink.status
                     runningEmpty = "Not known: " + ((st.asked ? st.error : st.skipped) ?? "the sink did not answer")
                 } else if h.runners.contains(where: { $0.state == .up && !$0.activeRuns.isEmpty }) {
@@ -162,9 +181,11 @@ public struct MenuContent: Sendable, Hashable {
             let runner = r.runner ?? "–"
             let state = RunPresentation.stateWords(r, clock)
             let what = repo.isEmpty ? command : "\(repo): \(command)"
+            let usual = duration == "–" ? nil : RunPresentation.usualTitle(r, clock, live: live).map { "(usually \($0))" }
+            let shown = ([duration] + (usual.map { [$0] } ?? [])).joined(separator: " ")
             return RunningLine(id: r.id, mark: RunOutcome(r).mark, repo: repo, command: command,
-                               duration: duration, runner: runner, elsewhere: r.elsewhere,
-                               words: "\(what), \(state) on \(runner)" + (duration == "–" ? "" : ", \(duration)"))
+                               duration: duration, usual: usual, runner: runner, elsewhere: r.elsewhere,
+                               words: "\(what), \(state) on \(runner)" + (duration == "–" ? "" : ", \(shown)"))
         }
     }
 }

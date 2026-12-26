@@ -27,21 +27,26 @@ An idea or a question needs no code: open an issue for that too.
 
 ## Before you offer a change
 
-Run the local checks from the root of your checkout:
+Install the repository's git hooks once per clone. They check Go
+formatting, SPDX headers and commit messages, and leave any `post-commit`, `post-rewrite` and
+`pre-push` hooks of yours alone:
 
 ```sh
-just vet
-just test
-just license-check
-just docs-build
+just install-hooks
 ```
 
-[How to run the tests](run-the-tests.md) says where each kind of test can
-run. If you changed the documentation, read [Writing the
-docs](../reference/writing-the-docs.md) first.
+Then run the full local check from the root of your checkout:
 
-Every `.go` file carries an SPDX header (`just license-add` prepends it to
-new files):
+```sh
+just check
+```
+
+[How to run the tests](run-the-tests.md) has the check for one area alone,
+and says where each kind of test can run. `just --list` lists every recipe. If you changed the documentation,
+read [Writing the docs](../reference/writing-the-docs.md) first.
+
+Every `.go` and `.swift` file carries an SPDX header (`just license-add`
+prepends it to new files):
 
 ```go
 // Copyright 2026 Gavin Carothers

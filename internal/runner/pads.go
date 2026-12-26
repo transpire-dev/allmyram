@@ -56,6 +56,10 @@ type padStore struct {
 	floor     func() (uint64, error)                           // bytes that must stay free
 	freeBytes func() (uint64, error)                           // bytes free on the pads filesystem
 	clone     func(ctx context.Context, src, dst string) error // cloneTree; tests may block it
+	// flush is syncfs, which publish calls before moving a clone in. It
+	// waits for every write to the pads' filesystem, the host's other
+	// processes' too; tests that time a run's teardown replace it.
+	flush func(dir string) error
 
 	// beforePublishLock, if set, is called by publish just before it takes
 	// mu to move the new version in and switch the pointer. Tests use it to
@@ -106,6 +110,7 @@ func newPadStore(root string, log *slog.Logger, floorOverride uint64) (*padStore
 		floor:     func() (uint64, error) { return floorFor(root, floorOverride) },
 		freeBytes: func() (uint64, error) { return freeBytesOn(root) },
 		clone:     cloneTree,
+		flush:     syncfs,
 		inUse:     map[string]int{},
 	}, nil
 }
@@ -501,7 +506,7 @@ func (p *padStore) publish(ref padRef, clone string, softMax int64) (version str
 			return "", 0, err
 		}
 	}
-	if err := syncfs(p.root); err != nil {
+	if err := p.flush(p.root); err != nil {
 		return "", 0, err
 	}
 	id, err := newVersionID()

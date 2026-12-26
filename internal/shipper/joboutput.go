@@ -86,6 +86,11 @@ func (s *Shipper) resume(ctx context.Context) {
 			s.mu.Unlock()
 			return
 		}
+		if _, ok := s.saved[runID]; !ok {
+			// Forgotten since the clone: its log is being deleted.
+			s.mu.Unlock()
+			continue
+		}
 		s.startFollower(ctx, runID, logPath, func() bool { return false })
 	}
 }
@@ -101,6 +106,8 @@ func (s *Shipper) startFollower(ctx context.Context, runID, logPath string, acti
 	s.following[runID] = true
 	ctx, cancel := context.WithCancel(ctx)
 	s.cancels[runID] = cancel
+	done := make(chan struct{})
+	s.done[runID] = done
 	generation := s.generation
 	p, ok := s.positions[runID]
 	if !ok || p.LogPath != logPath || p.From == nil {
@@ -119,10 +126,38 @@ func (s *Shipper) startFollower(ctx context.Context, runID, logPath string, acti
 
 	go func() {
 		defer s.followers.Done()
+		defer close(done)
 		defer cancel()
 		s.follow(ctx, generation, runID, logPath, from, active)
 	}()
 }
+
+// Forget stops following runID's job output and forgets its read position,
+// returning once its follower has let go of the log, or when ctx is done:
+// the runner is about to delete the log, and a file held open keeps its
+// space. Output not yet sent is not sent. The positions file catches up at
+// the next save; a stale entry in it finds the log gone and is dropped.
+func (s *Shipper) Forget(ctx context.Context, runID string) {
+	s.load()
+	s.mu.Lock()
+	cancel, done := s.cancels[runID], s.done[runID]
+	if _, had := s.positions[runID]; had {
+		delete(s.positions, runID)
+		s.dirty = true
+	}
+	delete(s.saved, runID)
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// errForgotten stops a follower whose run Forget has forgotten.
+var errForgotten = errors.New("shipper: run forgotten")
 
 // errReset stops a follower whose run a Reset has forgotten.
 var errReset = errors.New("shipper: read positions reset")
@@ -140,6 +175,7 @@ func (s *Shipper) Reset() error {
 		cancel()
 	}
 	s.cancels = map[string]context.CancelFunc{}
+	s.done = map[string]chan struct{}{}
 	s.positions = map[string]position{}
 	s.following = map[string]bool{}
 	s.saved = map[string]string{}
@@ -197,7 +233,11 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 		if s.generation != generation {
 			return errReset
 		}
-		maps.Copy(s.positions[runID].From, batch.ends)
+		p, ok := s.positions[runID]
+		if !ok {
+			return errForgotten
+		}
+		maps.Copy(p.From, batch.ends)
 		s.dirty = true
 		batch = jobOutputBatch{}
 		return nil
@@ -215,7 +255,7 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 		}
 		return nil
 	}, send)
-	if err != nil && ctx.Err() == nil && !errors.Is(err, errReset) {
+	if err != nil && ctx.Err() == nil && !errors.Is(err, errReset) && !errors.Is(err, errForgotten) {
 		// The read failed part way; what it read before still goes out.
 		if sendErr := send(); sendErr != nil {
 			err = sendErr
@@ -228,6 +268,7 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 	forgotten := s.generation != generation
 	if !forgotten {
 		delete(s.cancels, runID)
+		delete(s.done, runID)
 	}
 	s.mu.Unlock()
 	if forgotten {
@@ -241,6 +282,8 @@ func (s *Shipper) follow(ctx context.Context, generation uint64, runID, logPath 
 		s.mu.Unlock()
 		s.save()
 		return
+	case errors.Is(err, errForgotten):
+		log.Info("shipper: stopped following job output whose log is being deleted")
 	case errors.Is(err, fs.ErrNotExist):
 		log.Info("shipper: job output log is gone; dropping its read position")
 	case errors.Is(err, crilog.ErrTruncatedFinalLine):
@@ -283,6 +326,7 @@ func (s *Shipper) load() {
 	s.loadOnce.Do(func() {
 		s.following = map[string]bool{}
 		s.cancels = map[string]context.CancelFunc{}
+		s.done = map[string]chan struct{}{}
 		data, err := os.ReadFile(s.PositionsFile)
 		if err == nil {
 			err = json.Unmarshal(data, &s.positions)

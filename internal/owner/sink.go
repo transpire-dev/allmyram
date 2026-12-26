@@ -90,7 +90,8 @@ func (l *Laptop) QuerySink(ctx context.Context, req sinkquery.Request) ([]byte, 
 }
 
 // lockWait is the longest FollowSink and CancelRun wait for the day key
-// lock, which another allmyram process may hold across a Touch ID prompt.
+// lock, which another allmyram process may hold while the owner key's agent
+// waits for the owner to approve a signature.
 var lockWait = 10 * time.Second
 
 // FollowSink follows the runners' sink (see CurrentSink), handing each line

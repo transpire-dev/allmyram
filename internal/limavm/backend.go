@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -258,6 +259,33 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 	return b.h.Artifacts(ctx, r)
 }
 
+// RemoveLogs deletes a stopped run's logs, which the VM's warden keeps in
+// the share (its log root is <share>/logs; see vmpayload). It deletes them
+// on the Mac, where the runner reads them, so a VM stopped for being idle
+// need not start for it. A run that may still have a sandbox is refused.
+func (b *Backend) RemoveLogs(ctx context.Context, runID string) error {
+	if !runIDPattern.MatchString(runID) {
+		return fmt.Errorf("limavm: run id %q is not of the form r-<16 hex digits>", runID)
+	}
+	b.runsMu.Lock()
+	_, live := b.runs[runID]
+	b.runsMu.Unlock()
+	if live {
+		return fmt.Errorf("limavm: run %s may still have a sandbox", runID)
+	}
+	// The VM can write the share, links included, so the delete goes
+	// through a Root: no link can take it outside the share.
+	root, err := os.OpenRoot(b.h.shareMac)
+	if err != nil {
+		return fmt.Errorf("limavm: open the share: %w", err)
+	}
+	defer root.Close()
+	if err := root.RemoveAll(filepath.Join("logs", runID)); err != nil {
+		return fmt.Errorf("limavm: remove the run's logs: %w", err)
+	}
+	return nil
+}
+
 // hold counts key as a run until the function it returns is called, which
 // arms the idle timer if nothing else is counted. It takes the transition
 // mutex, so an idle stop or a Pause already under way finishes first, and
@@ -296,7 +324,7 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start, Healthcheck, Probe and Artifacts go straight to the warden, and
+// Start, Healthcheck, Probe, Artifacts and RemoveLogs go straight to the warden, and
 // Status's LogPath is rewritten from the VM's share path to the Mac's. It
 // does nothing to the VM and counts no runs.
 //
@@ -359,6 +387,12 @@ func (v WardenView) Probe(ctx context.Context, r warden.ProbeRequest) (warden.Pr
 // Artifacts asks the warden to archive a stopped run's artifacts directory.
 func (v WardenView) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	return v.h.Artifacts(ctx, r)
+}
+
+// RemoveLogs asks the warden to delete a stopped run's logs: the egress
+// self-check's probe, whose log nothing reads after the check.
+func (v WardenView) RemoveLogs(ctx context.Context, runID string) error {
+	return v.h.RemoveLogs(ctx, runID)
 }
 
 // translateLogPath maps a path under the share in the VM to the same file on

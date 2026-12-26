@@ -336,8 +336,9 @@ func TestEnsurePrunesOldImages(t *testing.T) {
 		".allmyram-vm-2150.14.2-1.raw.tmp-vm-image-cache",
 		// A newer image, staged by `just vm-image-cache` before the runner that pins it is installed, and its
 		// temporary copy; a temporary name with anything but digits after tmp-.
-		"allmyram-vm-2150.15.0-5.raw.zst", "allmyram-vm-2150.15.0-10.raw", "allmyram-vm-2151.0.0-1.raw.zst",
-		".allmyram-vm-2150.15.0-5.raw.zst.tmp-vm-image-cache", ".allmyram-vm-2150.15.0-3.raw.tmp-456.bak",
+		// Revisions well past the pin's, so a repin doesn't make them the pinned image.
+		"allmyram-vm-2150.15.0-50.raw.zst", "allmyram-vm-2150.15.0-100.raw", "allmyram-vm-2151.0.0-1.raw.zst",
+		".allmyram-vm-2150.15.0-50.raw.zst.tmp-vm-image-cache", ".allmyram-vm-2150.15.0-3.raw.tmp-456.bak",
 	}
 	writeCacheFiles(t, cache, old...)
 	writeCacheFiles(t, cache, keep...)
@@ -441,6 +442,20 @@ func TestPinIsConsistent(t *testing.T) {
 	}
 }
 
+// The pinned image is the one the components file names: a build names its
+// file for image mac's Garden Linux tag and revision, so a revision bumped
+// for a rebuild fails here until that build is published and pinned.
+func TestPinIsTheComponentsFilesImage(t *testing.T) {
+	f, err := components.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := f.Images["mac"]
+	if want := fmt.Sprintf("allmyram-vm-%s-%d.raw.zst", img.GardenLinuxTag, img.Revision); File != want {
+		t.Errorf("File is %s, but the components file names %s; publish that build (just vm-image-publish) and pin its File, URL and SHA512", File, want)
+	}
+}
+
 // stagedFiles lists, relative to the repo, every source of a file
 // deploy/vmimage/build.sh puts into the image: the components file, the
 // templates hostrender.MacImage renders, and the whole of the allmyram
@@ -457,6 +472,7 @@ func stagedFiles(t *testing.T, repo string) []string {
 		"deploy/linux/allmyram-jobs.slice",
 		"deploy/linux/50-allmyram.rules",
 		"deploy/linux/allmyram-containerd.service",
+		"deploy/linux/allmyram-containerd-egress-proxy.conf",
 		"deploy/linux/allmyram-egress.service",
 		"deploy/linux/allmyram-warden.service",
 		"deploy/linux/allmyram-proxy.service",

@@ -27,6 +27,8 @@ the way to offer one.
 
 - [Writing the docs](reference/writing-the-docs.md): the two readers, the
   Diátaxis forms and the house rules.
+- [Development recipes](reference/development-recipes.md): hooks, worktrees
+  and the development runners.
 - [Mac VM image](reference/mac-vm-image.md): contents, pins, the feature,
   boot, the job data disk and the idle footprint.
 

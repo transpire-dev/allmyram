@@ -70,7 +70,7 @@ public struct CLILinkState: Decodable, Sendable, Equatable {
     }
 }
 
-/// Why `allmyram link-cli` gave no state.
+/// Why `allmyram link-cli` or `link-skill` gave no state.
 public struct CLILinkError: Error, Sendable, Equatable, CustomStringConvertible {
     public let description: String
     public init(_ description: String) { self.description = description }
@@ -91,68 +91,10 @@ public enum CLILink {
     /// it runs to 5 s, and runs a few, one for each shadowing `allmyram`.
     static func run(_ cli: URL, check: Bool, replace: Bool, extraArguments: [String] = [],
                     environment: [String: String]? = nil, timeout: Duration = .seconds(30)) async throws -> CLILinkState {
-        var args = ["link-cli", "--json"]
+        var args = ["--json"]
         if check { args.append("--check") }
         if replace { args.append("--replace") }
-        let p = Process()
-        p.executableURL = cli
-        p.arguments = args + extraArguments
-        if let environment { p.environment = environment }
-        let output = Pipe()
-        let errors = Pipe()
-        p.standardInput = FileHandle.nullDevice
-        p.standardOutput = output
-        p.standardError = errors
-        let (exits, exited) = AsyncStream<Int32>.makeStream()
-        p.terminationHandler = { p in
-            exited.yield(p.terminationStatus)
-            exited.finish()
-        }
-        do {
-            try p.run()
-        } catch {
-            throw CLILinkError("\(cli.path) could not be run: \(error.localizedDescription)")
-        }
-        // Not ours to read: the child's ends.
-        try? output.fileHandleForWriting.close()
-        try? errors.fileHandleForWriting.close()
-
-        let pid = p.processIdentifier
-        let stopper = Task<Bool, Never> {
-            do { try await Task.sleep(for: timeout) } catch { return false }
-            kill(pid, SIGKILL)
-            return true
-        }
-        async let out = readAll(output.fileHandleForReading)
-        async let err = readAll(errors.fileHandleForReading)
-        var status: Int32 = -1
-        for await s in exits { status = s }
-        stopper.cancel()
-        let (stdout, stderr) = await (out, err)
-        if await stopper.value {
-            throw CLILinkError("allmyram link-cli did not finish within \(timeout)")
-        }
-
-        let state = try? HoardJSON.decode(CLILinkState.self, from: stdout)
-        if let state, status == 0 || (status == 1 && !state.error.isEmpty) {
-            return state
-        }
-        let said = String(decoding: stderr, as: UTF8.self)
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .last { !$0.isEmpty }
-        if let said { throw CLILinkError(said) }
-        if status == 0 {
-            throw CLILinkError("allmyram link-cli wrote what Hoard cannot read: \(String(decoding: stdout.prefix(200), as: UTF8.self))")
-        }
-        throw CLILinkError("allmyram link-cli exited with status \(status)")
-    }
-
-    /// Everything a pipe gives until it ends, read on a dispatch thread so
-    /// no thread of the shared pool blocks in read(2).
-    private static func readAll(_ handle: FileHandle) async -> Data {
-        await withCheckedContinuation { c in
-            DispatchQueue.global().async { c.resume(returning: handle.readDataToEndOfFile()) }
-        }
+        return try await LinkCommand.run(cli, command: "link-cli", arguments: args + extraArguments,
+                                         environment: environment, timeout: timeout) { (s: CLILinkState) in !s.error.isEmpty }
     }
 }

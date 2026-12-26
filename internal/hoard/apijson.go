@@ -50,6 +50,7 @@ func (r Run) MarshalJSON() ([]byte, error) {
 		Submitted: apiTime(r.Submitted), Started: apiTime(r.Started), Ended: apiTime(r.Ended),
 		Submit: r.Submit, End: endJSONOf(r.End),
 		Elsewhere: r.Elsewhere, Live: r.Live, DurationSeconds: r.DurationSeconds, PeakMemoryBytes: r.PeakMemoryBytes,
+		UsualSeconds: r.UsualSeconds, OverdueAt: r.OverdueAt,
 	})
 }
 
@@ -69,6 +70,8 @@ type runJSON struct {
 	Live            *Live    `json:"live,omitempty"`
 	DurationSeconds *float64 `json:"duration_seconds,omitempty"`
 	PeakMemoryBytes *int64   `json:"peak_memory_bytes,omitempty"`
+	UsualSeconds    *float64 `json:"usual_seconds,omitempty"`
+	OverdueAt       *Time    `json:"overdue_at,omitempty"`
 }
 
 // endJSON is a ledger.End's JSON in the API.

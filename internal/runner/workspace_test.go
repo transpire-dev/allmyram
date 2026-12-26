@@ -97,6 +97,7 @@ func symlinkTargets(victim string) map[string]string {
 }
 
 func TestPushRefusesPlantedSymlinkTree(t *testing.T) {
+	t.Parallel()
 	for name, target := range map[string]string{"relative": "../../victim", "absolute": "/tmp/allmyram-victim"} {
 		t.Run(name, func(t *testing.T) {
 			s := newSSHRig(t)
@@ -119,6 +120,7 @@ func TestPushRefusesPlantedSymlinkTree(t *testing.T) {
 }
 
 func TestWorkspaceRefusesPlantedSymlinkTree(t *testing.T) {
+	t.Parallel()
 	for name := range symlinkTargets("") {
 		t.Run(name, func(t *testing.T) {
 			g := newTestRig(t)
@@ -144,6 +146,7 @@ func TestWorkspaceRefusesPlantedSymlinkTree(t *testing.T) {
 }
 
 func TestUntarNeverWritesThroughAParent(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	victim := filepath.Join(parent, "victim")
 	if err := os.Mkdir(victim, 0o755); err != nil {
@@ -203,6 +206,7 @@ func TestUntarNeverWritesThroughAParent(t *testing.T) {
 }
 
 func TestNewRepoChecksPushes(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	dir, sha := workRepo(t, map[string]string{"a.txt": "a\n"})
 	if out, err := s.push(dir, sha, sha); err != nil {
@@ -221,6 +225,7 @@ func TestNewRepoChecksPushes(t *testing.T) {
 }
 
 func TestPushOverSizeLimit(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.cfg.MaxPushBytes = 16 << 10
 	big := make([]byte, 256<<10)
@@ -236,6 +241,7 @@ func TestPushOverSizeLimit(t *testing.T) {
 }
 
 func TestWorkspaceLimits(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		set  func(*Config)
 		want string
@@ -265,6 +271,7 @@ func TestWorkspaceLimits(t *testing.T) {
 // The workspace is the snapshot's tree byte for byte: .gitattributes
 // export rules, which git archive applies, must not change it.
 func TestWorkspaceIgnoresExportAttributes(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{
 		".gitattributes":  "tests export-ignore\nversion.txt export-subst\n",
@@ -288,6 +295,7 @@ func TestWorkspaceIgnoresExportAttributes(t *testing.T) {
 // content in the snapshot; running without it would be running a different
 // tree, so the submit is refused and names it.
 func TestSubmoduleRefused(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	dir, _ := workRepo(t, map[string]string{"a.txt": "a\n"})
 	_, innerSHA := workRepo(t, map[string]string{"b.txt": "b\n"})
@@ -318,6 +326,7 @@ func TestSubmoduleRefused(t *testing.T) {
 // A refusal partway through a large blob must not wait on git, which is
 // still writing it.
 func TestWorkspaceLimitStopsMidBlob(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.r.cfg.MaxWorkspaceBytes = 10
 	repo, snap := g.seed(map[string]string{"big.bin": strings.Repeat("x", 4<<20)})
@@ -340,6 +349,7 @@ func TestWorkspaceLimitStopsMidBlob(t *testing.T) {
 // The workspace is a git repository whose one commit is the snapshot, on the
 // client's branch, so tools that ask git about the tree work in a job.
 func TestWorkspaceIsAGitRepositoryOfTheSnapshot(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n", "bin/run*": "#!/bin/sh\n", "sub/l": "->../a.txt"})
 	ws, err := g.r.prepareWorkspace(context.Background(), g.r.repoPath(repo), snap, "feature/x", job.NewRunID())
@@ -366,6 +376,7 @@ func TestWorkspaceIsAGitRepositoryOfTheSnapshot(t *testing.T) {
 // supplied, which the runner would then run git over, so extraction refuses
 // it at any depth and in any case.
 func TestUntarRefusesDotGitPaths(t *testing.T) {
+	t.Parallel()
 	cases := map[string][]string{
 		"top-level directory": {".git/", ".git/config"},
 		"top-level file":      {".git"},
@@ -414,6 +425,7 @@ func incompressible(t *testing.T, n int) string {
 // snapshot whose files fit but whose files and git objects do not is refused,
 // naming both sizes, and leaves nothing behind.
 func TestWorkspaceLimitsCountGitObjects(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{"a.bin": incompressible(t, 60<<10), "b.bin": incompressible(t, 60<<10)}
 	t.Run("bytes over with the objects", func(t *testing.T) {
 		g := newTestRig(t)
@@ -465,6 +477,7 @@ func TestWorkspaceLimitsCountGitObjects(t *testing.T) {
 // extractor.add refuses a name that is not a clean relative path with its
 // own error, naming the entry, before os.Root is asked.
 func TestExtractorRefusesPathsOutsideTheWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"", "/etc/passwd", "../x", "..", "a/../../x", "a//b", "./a"} {
 		ws := t.TempDir()
 		x, err := newExtractor(ws, generousLimits)
@@ -485,6 +498,7 @@ func TestExtractorRefusesPathsOutsideTheWorkspace(t *testing.T) {
 // A listing entry of a mode git trees hold but snapshots cannot (here a
 // group-writable file, which old git wrote) is refused, not skipped.
 func TestExtractListingRefusesAnUnsupportedMode(t *testing.T) {
+	t.Parallel()
 	x, err := newExtractor(t.TempDir(), generousLimits)
 	if err != nil {
 		t.Fatal(err)

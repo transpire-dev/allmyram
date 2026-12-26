@@ -21,7 +21,7 @@ public final class OutputSave {
         /// All is read and the file is being written; past cancelling.
         case writing(name: String)
         case saved(name: String)
-        case failed(String)
+        case failed(CodeText)
     }
 
     public private(set) var state: State = .idle
@@ -29,14 +29,17 @@ public final class OutputSave {
     /// latest was cancelled, and stops at its next page without a word.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private let actions: @MainActor () -> (any RunActions)?
+    /// Whether Hoard has an `allmyram` of its own to renew the day key.
+    @ObservationIgnored private let hoardRenewsDayKey: Bool
     /// Writes the file; a test gives one it can hold.
     @ObservationIgnored var write: @Sendable (Data, URL) async throws -> Void = { data, url in
         // Off the main actor: a slow disk must not stop the app.
         try await Task.detached { try data.write(to: url, options: .atomic) }.value
     }
 
-    public init(runID: String, actions: @escaping @MainActor () -> (any RunActions)?) {
+    public init(runID: String, hoardRenewsDayKey: Bool = true, actions: @escaping @MainActor () -> (any RunActions)?) {
         self.runID = runID
+        self.hoardRenewsDayKey = hoardRenewsDayKey
         self.actions = actions
     }
 
@@ -79,7 +82,7 @@ public final class OutputSave {
                 cursor = next
             }
         } catch {
-            if generation == mine { state = .failed(RunDetailModel.words(error)) }
+            if generation == mine { state = .failed(RunDetailModel.words(error, hoardRenews: hoardRenewsDayKey)) }
             return
         }
         do {
@@ -87,7 +90,7 @@ public final class OutputSave {
             try await write(text, url)
             state = .saved(name: url.lastPathComponent)
         } catch {
-            state = .failed(error.localizedDescription)
+            state = .failed(CodeText([.words(error.localizedDescription)]))
         }
     }
 
@@ -131,7 +134,7 @@ public final class OutputSave {
         switch state {
         case .idle, .reading, .writing: nil
         case .saved(let name): NoticeLine(Mark(Symbols.passed, .ok), "Saved the output to \(name).")
-        case .failed(let words): NoticeLine(Mark(Symbols.wrong, .wrong), "Could not save the output: \(words)")
+        case .failed(let words): RunDetailModel.failure("Could not save the output", words)
         }
     }
 }

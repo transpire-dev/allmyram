@@ -25,11 +25,12 @@ import (
 // two intervals.
 const QuietAfter = 2 * runner.DefaultHeartbeatInterval
 
-// SinkBudget is all the time Runs and Health give the sink, connecting included.
+// SinkBudget is all the time Runs and Health give the sink, connecting
+// included, unless a RunsFilter gives its own.
 const SinkBudget = 10 * time.Second
 
-// SinkQueryBudget is all the time one query of `allmyram sink-query`, or of
-// serve's output, gives the sink, connecting included.
+// SinkQueryBudget is all the time one query of `allmyram sink-query`, or
+// serve's output and run list, gives the sink, connecting included.
 const SinkQueryBudget = 30 * time.Second
 
 // Laptop is what a Hoard reads the laptop's keys and reaches the sink
@@ -65,6 +66,8 @@ type Hoard struct {
 	// until ctx ends, and says whether d passed.
 	retryMin, retryMax, tooOldRetry time.Duration
 	pause                           func(ctx context.Context, d time.Duration) bool
+
+	ledgerIndex ledgerIndex // for Output and Cancel
 }
 
 // New returns a Hoard over the laptop directory dir, reaching the sink
@@ -90,6 +93,12 @@ type SinkStatus struct {
 	// because another allmyram process held the day key: the sink was not
 	// slow or unable, only never reached. Error then says so.
 	DayKeyBusy bool `json:"day_key_busy"`
+	// DayKeyProblem is set when the query stopped before it reached the
+	// sink because of the laptop's day key, which only a new day key mends:
+	// "ended" (it, or the client certificate it signed, has ended),
+	// "missing" (there is none yet) or "broken" (its files can't be used).
+	// Error then says so. Left out otherwise.
+	DayKeyProblem laptopdir.DayKeyProblem `json:"day_key_problem,omitempty"`
 	// TooOld is true when the sink is too old for what the laptop asked: its
 	// query or follow command. Error then says so. Left out when false.
 	TooOld bool `json:"too_old,omitempty"`
@@ -152,11 +161,18 @@ func (h *Hoard) currentSink() (string, error) {
 // (a caller may wrap it to add words, such as how many runs were left
 // unasked). ErrNoSink gives Asked false and its text in Skipped. Every
 // other error gives Asked true and: for laptopdir.ErrDayKeyBusy, which also
-// wraps the context's error, DayKeyBusy and its own text; for context.DeadlineExceeded,
+// wraps the context's error, DayKeyBusy and its own text; for
+// an error with a laptopdir.DayKeyProblem, that problem and its own text; for context.DeadlineExceeded,
 // "the sink did not answer within 10s" (h.budget), with any words the
 // caller wrapped around it; for any other, a failed CurrentSink included,
 // its text.
 func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
+	return h.sinkStatusWithin(name, err, h.budget)
+}
+
+// sinkStatusWithin is sinkStatus for a query given budget in place of
+// h.budget.
+func (h *Hoard) sinkStatusWithin(name string, err error, budget time.Duration) SinkStatus {
 	switch {
 	case err == nil:
 		return SinkStatus{Name: name, Asked: true, Answered: true}
@@ -166,12 +182,14 @@ func (h *Hoard) sinkStatus(name string, err error) SinkStatus {
 		// The wait for the day key ran out before the sink was reached:
 		// its words say so, and nothing of the sink not answering.
 		return SinkStatus{Name: name, Asked: true, DayKeyBusy: true, Error: err.Error()}
+	case laptopdir.DayKeyProblemOf(err) != "":
+		return SinkStatus{Name: name, Asked: true, DayKeyProblem: laptopdir.DayKeyProblemOf(err), Error: err.Error()}
 	case errors.Is(err, sinkquery.ErrUnsupported) || errors.Is(err, sinkquery.ErrFollowUnsupported):
 		return SinkStatus{Name: name, Asked: true, TooOld: true, Error: err.Error()}
 	case errors.Is(err, context.DeadlineExceeded):
 		// Put the budget in place of the context's words, keeping any the
 		// caller wrapped around them.
-		late := fmt.Sprintf("the sink did not answer within %s", h.budget)
+		late := fmt.Sprintf("the sink did not answer within %s", budget)
 		msg := strings.Replace(err.Error(), context.DeadlineExceeded.Error(), late, 1)
 		if !strings.Contains(msg, late) {
 			msg = late

@@ -19,12 +19,30 @@ jobs:
       - uses: extractions/setup-just@v4
       - name: Check SPDX license headers
         run: just license-check
+      - name: Check Go formatting
+        run: just fmt-check
+      - name: Test Ansible inventory
+        run: just test-ansible
+      - name: Test repo scripts
+        run: just test-scripts
       - name: Vet (host)
         run: go vet ./...
       - name: Vet (darwin/arm64)
         run: GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go vet ./...
       - name: Test
         run: go test ./...
+
+  # Its own job, so the plain tests above still report quickly: the race detector makes the suite several times slower.
+  # -count=1 because a cached pass is no new look for races, which show only some of the time.
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Test with the race detector
+        run: go test -race -count=1 ./...
 
   docs:
     runs-on: ubuntu-latest
@@ -40,13 +58,11 @@ jobs:
         with:
           enable-cache: false
       - uses: extractions/setup-just@v4
-      - name: Test the docs check
-        run: just test-docs-check
       - name: Build docs
         run: just docs-build
 
   app:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -54,6 +70,12 @@ jobs:
         with:
           go-version-file: go.mod
       - uses: extractions/setup-just@v4
+      # The go job runs on Linux, so this is the only place the darwin-only Go tests run.
+      - name: Go tests (darwin)
+        run: go test ./...
+      # The shipped Mac binary is built without cgo, where purego uses its own runtime shim, unlike the cgo build above.
+      - name: Host reader tests without cgo
+        run: CGO_ENABLED=0 go test ./internal/hostmetrics/ ./internal/telemetry/
       - name: Swift tests
         run: just app-test
       - name: Build app

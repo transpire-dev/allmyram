@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -148,11 +149,13 @@ func TestRunnerMatchesGolden(t *testing.T) {
 		"/etc/allmyram/warden.json",
 		"/etc/polkit-1/rules.d/50-allmyram.rules",
 		"/etc/systemd/system/allmyram-containerd.service",
+		"/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf",
 		"/etc/systemd/system/allmyram-egress.service",
 		"/etc/systemd/system/allmyram-jobs.slice",
 		"/etc/systemd/system/allmyram-runner.service",
 		"/etc/systemd/system/allmyram-warden.service",
 		"/etc/systemd/system/allmyram.slice",
+		"/etc/systemd/system/allmyram.slice.d/50-yield-to-host.conf",
 		"/etc/tmpfiles.d/allmyram-cni.conf",
 	}
 	if got := paths(files); !equalStrings(got, want) {
@@ -208,6 +211,7 @@ func TestMacImageMatchesGolden(t *testing.T) {
 		"etc/allmyram/egress.nft",
 		"etc/polkit-1/rules.d/50-allmyram.rules",
 		"usr/lib/systemd/system/allmyram-containerd.service",
+		"usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf",
 		"usr/lib/systemd/system/allmyram-egress.service",
 		"usr/lib/systemd/system/allmyram-jobs.slice",
 		"usr/lib/systemd/system/allmyram-proxy.service",
@@ -283,6 +287,40 @@ func TestContainerdUnitBinds(t *testing.T) {
 	t.Fatal("no containerd unit rendered")
 }
 
+// containerd pulls as root on the host's network, and follows a registry's
+// redirects wherever they point; through the egress proxy a redirect to a
+// private address is refused as a job's request would be. No NO_PROXY the
+// host's manager sets may exempt one. The Mac VM's containerd pulls the same
+// way, through the proxy in the VM.
+func TestContainerdPullsThroughEgressProxy(t *testing.T) {
+	if ContainerdProxyDropIn != "/etc/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf" {
+		t.Errorf("ContainerdProxyDropIn = %s, not a drop-in of allmyram-containerd.service", ContainerdProxyDropIn)
+	}
+	if MacContainerdProxyDropIn != "usr/lib/systemd/system/allmyram-containerd.service.d/50-egress-proxy.conf" {
+		t.Errorf("MacContainerdProxyDropIn = %s, not a drop-in of the image's allmyram-containerd.service", MacContainerdProxyDropIn)
+	}
+	want := "\n[Service]\nEnvironment=HTTP_PROXY=" + warden.ProxyURL + " HTTPS_PROXY=" + warden.ProxyURL +
+		"\nUnsetEnvironment=NO_PROXY no_proxy\n"
+	for _, c := range []struct {
+		name  string
+		files []File
+		path  string
+	}{
+		{"runner", mustRunner(t), ContainerdProxyDropIn},
+		{"mac", mustMac(t), MacContainerdProxyDropIn},
+	} {
+		i := slices.IndexFunc(c.files, func(f File) bool { return f.Path == c.path })
+		if i < 0 {
+			t.Errorf("%s: no containerd proxy drop-in rendered at %s", c.name, c.path)
+			continue
+		}
+		f := c.files[i]
+		if !strings.HasSuffix(string(f.Content), want) || f.Mode != 0o644 || f.Group != "" {
+			t.Errorf("%s: the containerd drop-in, mode %o group %q, does not end %q:\n%s", c.name, f.Mode, f.Group, want, f.Content)
+		}
+	}
+}
+
 func TestNoTemplateSyntaxLeft(t *testing.T) {
 	for _, f := range allRendered(t) {
 		for _, s := range []string{"{{", "}}", "@SHARE@"} {
@@ -321,7 +359,7 @@ func TestUnitsNameOwnContainerd(t *testing.T) {
 				}
 			}
 		case "allmyram-proxy.service":
-			for _, want := range []string{"After=allmyram-egress.service allmyram-containerd.service\n", "InaccessiblePaths=/run/allmyram/containerd\n", "--pods /var/lib/allmyram/share/pods\n"} {
+			for _, want := range []string{"After=allmyram-egress.service allmyram-containerd.service\n", "InaccessiblePaths=/run/allmyram/containerd\n", "--pods /var/lib/allmyram/share/pods --host-networks /var/lib/allmyram/share/host-networks\n"} {
 				if !strings.Contains(string(f.Content), want) {
 					t.Errorf("%s lacks %q", f.Path, want)
 				}
@@ -609,10 +647,11 @@ func TestRunnerDataDirMovesJobData(t *testing.T) {
 	}
 }
 
-// A host that keeps the default has the units as they were: no drop-ins.
+// A host that keeps the default has the units as they were: no data
+// directory drop-ins.
 func TestDefaultDataDirHasNoDropIns(t *testing.T) {
 	for _, f := range mustRunner(t) {
-		if strings.Contains(f.Path, ".service.d/") {
+		if f.Path == WardenDataDirDropIn || f.Path == RunnerDataDirDropIn {
 			t.Errorf("a default data directory renders the drop-in %s", f.Path)
 		}
 	}

@@ -7,6 +7,377 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
+## Unreleased
+
+### Security
+
+- **A job's limits have upper bounds**: memory at most 1 PiB, CPU at most
+  100000 CPUs and pids at most 4194304. The client, the runner and the
+  warden each refuse a job outside them. A job asking for more pids than
+  the kernel's maximum used to run with no pids limit at all, because
+  systemd left `pids.max` at `max`; and a CPU limit large enough
+  overflowed when converted for systemd.
+- **The egress proxy refuses the networks of the machine it runs on**,
+  even where their addresses are globally routable. On a network with an
+  ISP's IPv6 prefix, the host, its router and every machine on the LAN
+  have such addresses, and a job on a Linux runner could reach their
+  services through the proxy. On a Linux host with a public IPv4 subnet,
+  such as a VPS, a job can no longer reach the other machines on that
+  subnet or its routers. The proxy reads the interface addresses, on-link
+  routes and next hops for each request; if it cannot read them, it
+  refuses the request and logs `local-networks-unknown`. An interface
+  prefix shorter than /8 (IPv4) or /32 (IPv6) counts as the address alone,
+  and a route that short is ignored, as is a route into the NAT64
+  prefix, whose IPv4 is judged instead. On a Mac runner the proxy runs in
+  the VM and refuses the Mac's networks too: the runner lists the Mac's
+  interface prefixes in the share's `host-networks`, checks them every 2
+  seconds, and removes the file when it can't read them; the proxy reads it
+  for each request and refuses every request while it can't. `allmyram
+  proxy` takes the new required flag `--host-networks`. The VM has no IPv6
+  route out, but over IPv4 it reaches the Mac's LAN, so a Mac on a public
+  IPv4 subnet needed this: see
+  [Inside the VM](docs/reference/mac-runner.md#inside-the-vm).
+- **The egress self-check asks the proxy for each of the host's
+  addresses** (all but loopback and link-local) on its canary port, and
+  fails if the proxy opens a tunnel to any of them. It used to try them
+  only directly, and only the first 8.
+- **Each container in a job's pod runs in its own PID namespace.** A
+  Compose service often runs as its image's root, and in the pod's shared
+  PID namespace it could reach the job's workspace, scratch pads and
+  artifacts through `/proc/<pid>/root`, leaving root-owned files on a
+  Linux host that the runner could not remove. Containers still share the
+  pod's network (`localhost`) and SysV IPC: see
+  [One pod, one localhost](docs/explanation/how-allmyram-runs.md#one-pod-one-localhost).
+- **A Linux runner's `containerd` pulls images through the egress
+  proxy**, through a new systemd drop-in
+  (`allmyram-containerd.service.d/50-egress-proxy.conf`) that sets
+  `HTTP_PROXY` and `HTTPS_PROXY` and unsets `NO_PROXY`, so registry
+  redirects and layer URLs go through the same address checks as a job's
+  requests (loopback aside, which Go never sends to a proxy). A registry
+  on a private address is now refused. The Mac runner's VM image, now
+  revision 5, carries the same drop-in, so the VM's containerd pulls through
+  the proxy in the VM: see
+  [Services](docs/reference/linux-runner.md#services) and
+  [Inside the VM](docs/reference/mac-runner.md#inside-the-vm).
+- **Mac and Linux runners read the registry allowlist (`--registries`)
+  with one parser**, following the stricter Linux rules (`host[:port]`
+  with ASCII letters, digits, dots and hyphens starting and ending with a
+  letter or digit, and a port of at most five digits; errors name the line
+  number alone). A Mac runner whose saved `registries` file has a line
+  outside those rules refuses to start until the line is fixed.
+- **Compose jobs no longer read the laptop's environment or gitignored
+  env files.** Variable interpolation reads nothing from your shell's
+  environment (`COMPOSE_FILE` and `COMPOSE_PATH_SEPARATOR` still choose
+  which files load); pass a variable from your shell explicitly with
+  `--env NAME=value`, or set it in a tracked `.env` or
+  `compose.allmyram.yaml`. A project `.env` that git ignores is skipped
+  with a warning, and a service or `include` `env_file` (or an `include`'s
+  unnamed `.env`) that git ignores is refused: see
+  [Compose files](docs/reference/compose.md#which-files).
+- **Compose files that git ignores are no longer read**, so a local
+  override's inline `environment:` values stay on the laptop. A discovered
+  file that git ignores, such as an ignored `compose.override.yml` or
+  `compose.allmyram.yaml`, is skipped with a warning; one named with
+  `--compose-file`, in `COMPOSE_FILE`, by `include` or by `extends.file`
+  is refused. If the job service was only in a skipped file, the error
+  says so. To use such a file, take out any secrets and then track it or
+  stop git ignoring it.
+- **Run records on a runner omit the job's and its services'
+  environments**, and a runner rewrites older records without them when it
+  starts.
+
+### Runners
+
+- **A Mac runner's heartbeats carry the host's memory, CPU and memory
+  pressure level**, so `HOARDABLE` and `TOTAL` fill in for Mac runners.
+  The level is a new metric, `allmyram.host.memory.pressure_level`, which
+  the sink's `runners` query and `follow` heartbeats give as
+  `memory_pressure_level` (`normal`, `warn` or `critical`). The metric is
+  additive, so an older sink ignores it. A Mac sends no pressure stall
+  percentages and no warden memory, rather than zeros. On either platform
+  a heartbeat whose CPU tick counters did not advance, and a runner's
+  first heartbeat, leave out `allmyram.host.cpu.idle_cores` rather than
+  reporting 0 idle cores.
+- **Jobs on a Linux runner now yield the CPU to the host's own work.**
+  Each job's slice had `cpu.idle`, but the kernel ranks an idle cgroup
+  against its siblings only, the other jobs, so jobs as a group shared the
+  CPU evenly with everything else on the machine. `allmyram.slice` now
+  has `CPUWeight=idle` and `IOWeight=1` itself, from the drop-in
+  `allmyram.slice.d/50-yield-to-host.conf`. The warden and containerd
+  are in that slice and yield with the jobs. The disk weight has an
+  effect only where a disk uses the BFQ scheduler or `io.cost` is on;
+  `allmyram-warden install` prints a note when neither is so. Install
+  restarts the warden when the drop-in changes, which is when systemd
+  applies it. That restart alone leaves running jobs alone; an upgrade
+  also replaces the runner's binary, and the runner's restart ends them
+  as before.
+- **A runner whose disk filled with logs gets going again by itself.**
+  Below the [free-space floor](docs/reference/linux-runner.md#the-free-space-floor),
+  once deleting unfetched artifacts is not enough, the runner deletes
+  finished runs' logs, oldest finished first, until it is back above the
+  floor. It used to refuse every run until someone deleted files by hand.
+  `allmyram attach` to such a run prints no output, warns that the runner
+  deleted it to free disk space, and exits as it would have by how the run
+  ended. Output the sink had not yet received is not sent, even if the
+  delete then fails. On Linux the warden deletes them, through a new
+  operation; with an older warden the runner logs an error for each run
+  and the logs stay. A Mac runner deletes them itself.
+- **The egress self-check asks the warden to delete its probe's logs**
+  once a check has passed (a failure to is logged); they used to stay, one
+  directory per check. A failed check's are kept.
+- **A runner indexes idempotency keys on disk, per client key**, in
+  `runs/idempotency/`, and backfills earlier runs' keys when it starts.
+  Submitting with an idempotency key reads only that key's entry and its
+  run record, so unrelated unreadable records and long run histories no
+  longer block or slow a submit.
+- **`HOARDABLE` is the memory left for new jobs.** It used to be the
+  total a runner lends, which counts what running jobs hold and so stayed
+  level as they filled the host: three 16 GiB jobs on a 64 GiB host left
+  it near 56 GiB. Heartbeats now also carry
+  `allmyram.host.memory.available_for_jobs`: what the host could free,
+  less `owner_reserve`, less what running jobs may still take (their
+  memory limits less the memory they hold that can't be reclaimed). A job
+  reserves its limit as soon as the runner records it, so jobs submitted
+  together don't count the same memory twice, and gives it up once its
+  sandbox is stopped. `allmyram hoard`'s `HOARDABLE` column and Hoard.app
+  show it, and a new `TOTAL` column shows the total, which keeps its meaning
+  in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
+  query. The sink's `runners` query, `follow` heartbeats, `hoard --json`
+  and `serve` gain `available_for_jobs_bytes`. An older sink leaves the
+  key out, and it is null in `hoard --json` and `serve` for an older runner
+  or through an older sink: `HOARDABLE` shows `-`, and while that
+  runner is up and reports its total, `hoard` lists an `attention`
+  problem saying so. The runner still does not refuse a job for memory.
+- **A native macOS run reports its memory.** It used to record a peak of
+  0, which `allmyram runs` and Hoard showed as `0 B`. The runner now
+  samples the guest once a second while the job runs, summing the resident
+  memory of the processes that were not running just before the job
+  started, so the run has a peak, used GiB-minutes and a live memory
+  reading. It is a sampled sum: see the
+  [Mac runner reference](docs/reference/mac-runner.md#native-macos-jobs).
+  A native run still measures no CPU. A run whose peak is 0, such as a
+  native run recorded before this, shows `-` in `runs` and Hoard, and
+  `run`'s usage line and Hoard's run details leave out a CPU figure or
+  peak of 0 rather than show one that was not measured; a live memory of
+  0, before a run's first sample, shows as `-` too. An older client or
+  Hoard reading a native run from a new runner shows `0s of CPU time` for
+  it, since the run now has usage with no CPU measured.
+
+### The client
+
+- **`allmyram init` with no `--owner-key` uses Hoard's key.** It asks
+  Hoard's ssh-agent for its key and saves Hoard's socket as the owner key's
+  agent. With no key there it says to open Hoard and choose Set Up, or to
+  pass `--owner-key`. `--owner-key` and `--agent-socket` work as before, so
+  a laptop without Hoard, such as one set up from the release tarball alone,
+  keeps bringing its own ssh-agent. `init --new-owner` with no `--owner-key`
+  refuses when the key Hoard offers is already the laptop's owner key, and
+  `init --json` prints the result as one JSON object. New
+  [`allmyram setup-state`](docs/reference/setup-state.md) prints, as JSON,
+  whether the laptop is set up, for Hoard.
+- **A command that needs the owner key starts Hoard** when the laptop's
+  owner key is in Hoard and Hoard isn't running, and waits a few seconds for
+  its agent. That includes commands run from scripts or over ssh with an
+  expired day key (`cancel`, `status`, `attach`), which can therefore open
+  an app on the Mac. `runs`, `hoard`, `watch` and `serve` never ask for the
+  owner key and start nothing. When Hoard can't be started, the
+  command fails with `Hoard holds the owner key and isn't running; open
+  Hoard and try again`. `info`'s `agent:` line says so, and says when
+  Hoard's key is lost.
+- **Help and error texts no longer assume Secretive or Touch ID**:
+  `init`, `info`, `renew-day-key`, `revoke`, the lost-key hint, and the
+  day-key-busy error, which now ends `which may be waiting for you to
+  approve a signature`.
+- **The tunnel replaces a dead connection to a runner at once after a
+  sleep or a runner restart.** A connection attempt that timed out while
+  another command's connection (an `attach`, a git push, the Mac app's sink
+  follow) was still open used to leave every new command to that runner
+  refused until the old connection's keepalive gave up: 35 s, or up to 5
+  minutes 20 s behind a push. Now, if nothing has come from the runner for
+  20 s, the tunnel closes its tailcat client, cutting the old connections,
+  and the same command connects on a new one. `run` and `attach`
+  reattach where they were while following a run; a `run` cut while it
+  pushes its snapshot fails before submitting and has to be run again. A
+  runner heard from within 20 s keeps its connections, and is replaced if
+  it then stays silent for 20 s. See
+  [the tunnel](docs/reference/cli.md#the-tunnel).
+- **The tunnel's log is capped.** At 4 MiB it moves to `log.1`, replacing
+  the one there, and starts again, so a tunnel the Mac app keeps up all day
+  no longer grows its log without bound. Each line now starts with the date
+  and time in UTC to the nanosecond, where it had the local time of day to
+  the microsecond.
+- **`allmyram run --detach`** exits 0 as soon as the runner has accepted
+  the run, with the run ID alone on stdout, and leaves the run going. A
+  backgrounded `run` that an agent's harness later sends SIGTERM used to
+  cancel a healthy run. Follow a detached run with `attach`, which prints
+  its output, fetches its artifacts and exits with its status; `status`
+  and `runs` show it too. Not with `--dry-run` or `--artifacts-dir`. See
+  [Detached runs](docs/reference/cli.md#detached-runs).
+- **`allmyram runs` and `allmyram hoard` say when a run is well past its
+  usual time.** The usual time is the median duration of the newest ten
+  runs of the same command, in the same repository, on the same runner and
+  target, that were submitted in the 30 days before it and passed; a
+  command with fewer than five has none. A run is well past it after
+  Q3 + 1.5 × (Q3 − Q1) of those durations, and at least five minutes more
+  than the median. While the sink says such a run is running, the TIME
+  column of `runs` reads `36m (usually 2m)`. `hoard` prints
+  `r-… on alpha has run 36m; it usually takes 2m` under the runners for
+  such a run of this laptop's, sent in the last 8 days, on an up runner,
+  when it could read the ledger to compare; when it could not, it says so
+  in a line of its own. It is information only: the verdict, the problems
+  and the exit status are what they would be without it, and nothing
+  stops the run. `runs --json` and `serve`'s runs and run events carry
+  `usual_seconds` and `overdue_at`; `hoard --json` carries the lines in
+  `notes`. See
+  [Usual time](docs/reference/hoard-json.md#usual-time).
+
+### Hoard, the Mac app
+
+- **Hoard says when a run is well past its usual time**, as `allmyram
+  runs` does: while the picture is live, the row's duration, and its
+  line under Running now in the menu, reads "36m (usually 2m)" once the
+  clock passes the run's `overdue_at`, and the run's details end "; it
+  usually takes 2m"; while it is not, a run is judged by its last
+  reading. The details give the usual time of any run that has one.
+  Hoard sends at most one notification for each such run, in `allmyram
+  hoard`'s words and with no sound, with no window open. It sends none
+  for a run already past its usual time when Hoard first shows it with
+  one, as when Hoard starts, and none unless its runner's heartbeat has
+  listed it within the last minute since Hoard last lost the stream, so
+  a run that ended while the laptop slept or the stream was lost gets
+  none. The words are plain, with no warning colour or mark.
+- **Hoard makes the laptop's owner key in the Secure Enclave and sets the
+  laptop up.** A laptop with no `client.json` shows a setup screen in
+  Hoard's window; its Set Up button makes the key, runs `allmyram init` and
+  shows the owner key's and client key's fingerprints, so a new laptop needs
+  no Secretive and no finger on its Touch ID sensor. Hoard serves the key to
+  `allmyram` through an ssh-agent of its own, at
+  `~/Library/Application Support/Hoard/agent.sock`, which answers only
+  listing the key and signing with it. The key is made so macOS asks for
+  your password, Touch ID or Apple Watch each time it signs (a build-time
+  option, on in this build; a key keeps the policy it was made with for
+  life). macOS accepts the account password alone for this prompt, so a
+  closed lid with an external keyboard needs no fingerprint. The dialog says
+  what is signed, such as "Hoard is trying to renew allmyram's day key, good
+  from 2026-12-21 14:00 until 2026-12-22 14:05." (local times); its words
+  can be trusted only for a request that came through Hoard's agent. The key can't
+  be copied off the Mac. `owner-key` in that directory is the key's handle
+  and works only on this Mac: losing it loses the key, and the recovery is
+  Settings' Make a New Owner Key… and rejoining every runner and the sink.
+  Settings has an Owner Key section that says where the key is (in Hoard,
+  lost, or in another ssh-agent) and offers Make a New Owner Key… or, for a
+  key in another agent, Move to Hoard…, each of which runs `init
+  --new-owner`. A laptop already set up with Secretive keeps working
+  untouched until you choose Move to Hoard…. A second client config
+  (`--config`) that shares Hoard's key needs its own `init --new-owner`
+  after Hoard replaces the key. See [Set up the
+  laptop](docs/how-to/set-up-the-laptop.md).
+- **Renew the day key from Hoard.** The Hoard tab has Renew Day Key on the
+  day key's row; the menu offers it once the day key has under 8 hours left
+  or has ended; and once it has ended the Runs tab says so, once, with the
+  same button, in place of the two notices that told you to run a command
+  at a terminal. It runs `allmyram renew-day-key`, whichever agent holds
+  the owner key, and says why when it fails; when `client.json` saves no
+  socket for the owner key's agent, a failed renewal says the agent macOS
+  gave Hoard may not be the one that holds the key. A day key that is
+  missing, or whose certificate fails its check, is said the same way,
+  with the same button; a certificate that can't be parsed at all still
+  stops `allmyram serve` before it reaches the sink. Hoard renews nothing
+  by itself. `allmyram serve` marks a sink query stopped by a day key that
+  has ended, is missing or can't be used with `day_key_problem` in the
+  sink's status
+  (see [hoard --json](docs/reference/hoard-json.md)); the CLI's words are
+  unchanged. `allmyram renew-day-key` exits 0 whenever the renewal worked,
+  with a warning if the new day key's end can't be read back.
+- **Hoard's Runs tab can look further back than a day.** A pop-up, first
+  in the Runs tab's filters, lists the runs of the last 24 hours, 7 days
+  or 30 days, or all of them; Hoard remembers the choice, and with no run
+  in the last 24 hours, 7 days or 30 days the empty list says which. Runs
+  this laptop sends while Hoard watches still appear whatever the range.
+  The Repository filter is now called Repo, as its column is. `allmyram
+  runs --since all` and `GET /v1/runs?since=all` list every run the
+  ledger holds.
+- **Hoard's Runs tab shows the list at once and the sink's figures as
+  they come.** The list is this laptop's ledger first, read in
+  milliseconds; endings, live readings and runs from elsewhere fill in
+  when the sink answers. Until then the count says "so far", and a list
+  with no runs at all says it is the ledger that has none. If the sink takes longer than a moment, the
+  filter bar shows a spinner and "Waiting for the sink…", with the
+  seconds counting up once one has passed (where the window is narrow,
+  the spinner and the seconds alone). The wait starts when Hoard asks
+  the sink. Once the sink's figures come, a wait of a second or more is
+  said beside the count, or in its tooltip where there is no room. Since
+  Hoard shows the ledger's list without waiting, `GET /v1/runs` gives the
+  sink 30 seconds, up from 10; `allmyram runs` keeps 10. A sink that does
+  not answer is said as "Without the sink's figures" and why; if serve
+  itself fails to give the list with them, the warning says "The sink's
+  figures could not be read" and why. Either way the runs on show stay. `GET /v1/runs?sink=0` on a laptop with no sink says `the laptop
+  has no sink`, so a viewer knows there is nothing more to ask.
+- **A native macOS run shows its target, not a blank image and zero
+  limits.** The laptop's ledger records a job's `target`, `allmyram
+  serve` sends it in the run's `submit`, and Hoard's details of a
+  `--target macos` run say "Target: macOS VM" with only its time limit,
+  and its usage leaves out the sink's memory limit and reservation, which
+  come from a container limit a VM does not have. Runs recorded before
+  this have no target and show as before.
+- **Hoard's relative times and running durations move on by themselves.**
+  "just now", "40s ago" and a running run's "for 12m so far" used to stay
+  as they were until `serve` sent a change. Views now redraw each second
+  while a run is running, and every 15 seconds otherwise. While the
+  picture is not live, a running run's details, like its row, give how
+  long it had run when last heard from, as "11m+", rather than counting
+  on.
+- **Hoard follows a running run's output.** The run's details, and its
+  own window, read newer output every 2 seconds while the run may still
+  run, with no need to press Load newer output, and stop when another run
+  is selected or the view closes. Once a run followed this way ends, the
+  rest of its output is read 2 seconds later, every page of it, so the
+  last lines, which can reach the sink after the ending, appear too.
+  After a failed read, as on a laptop with no sink, nothing more is read
+  until Try again succeeds.
+
+- **A page of a run's output costs less.** `allmyram serve` keeps what it
+  read of the ledger for a run's output, or a cancel, and reads it again
+  when a ledger file has changed, or after a read that missed a file: with
+  a year of ledger weeks, the laptop's part of a page went from 37 ms to
+  under 1 ms. The sink is asked to read only the hourly files from an hour
+  before the run's submit to now, in place of every file it keeps; a run
+  with no usable submit time in the ledger, such as one this laptop only
+  attached to or one whose start is recorded before its submit, is still
+  read from every file. Every sink with the `output` query takes
+  this window.
+
+### The agent skill
+
+- **`allmyram link-skill` installs the `using-allmyram` skill** for coding
+  agents, which the binary now carries, so a release user no longer needs
+  a checkout to get it. It writes it to `~/.claude/skills` and
+  `~/.agents/skills`, each when the directory `~/.claude` or `~/.agents`
+  exists. When neither is there, and neither path gave an error when it
+  was looked at, it writes to `~/.agents/skills` alone. A path it cannot
+  inspect, such as a link to something gone, is reported, and then there
+  is no such fallback. It replaces only a copy it
+  wrote itself and nobody changed since; a link is left alone, and
+  anything else is refused with an `mv` command to move it aside. See
+  [`allmyram link-skill`](docs/reference/link-skill.md).
+- **Hoard's Settings has an Install Agent Skill button**, under the
+  command-line tool, which runs `link-skill` with the `allmyram` inside
+  Hoard and shows what is installed where. The skill is a copy: after an
+  upgrade whose skill differs, Settings offers to replace a copy you have
+  not changed.
+
+### For people working on allmyram
+
+- **A release is tagged only after you accept its files.** `just release`
+  starts the release workflow with the version instead of pushing a tag,
+  and the run stops a third time, at `publish`, with the notarized files
+  that will ship as its `final` artifact. Approving `publish` pushes the
+  tag and publishes; a run that fails or is cancelled before then leaves
+  no tag, so the version can be tried again. `just release-tag` copies the
+  tag to `origin` afterwards. The rehearsal run is gone. [How to cut a
+  release](docs/development/how-to/cut-a-release.md) has the steps, and the one-time
+  setup of the `publish` environment.
+
 ## v0.1.4 (2026-12-19)
 
 v0.1.3 was tagged but never released, so everything since v0.1.2 is here.

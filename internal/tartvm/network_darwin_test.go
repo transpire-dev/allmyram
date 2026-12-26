@@ -13,6 +13,7 @@ import (
 )
 
 func TestOfflineNetwork(t *testing.T) {
+	t.Parallel()
 	nic, err := newOfflineNetwork()
 	if err != nil {
 		t.Fatal(err)

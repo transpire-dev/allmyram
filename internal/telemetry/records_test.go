@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/crilog"
+	"allmyram.org/internal/hostmetrics"
 
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/otlp/logs/v1"
@@ -55,7 +56,7 @@ func testHeartbeat() Heartbeat {
 	return Heartbeat{
 		At: now, PrevAt: now.Add(-30 * time.Second), Uptime: 90 * time.Second,
 		MemPressureSome: 1.5, MemPressureFull: 0.25, CPUPressureSome: 3.5,
-		Hoardable: 8 << 30, IdleCores: 2.5,
+		Hoardable: 8 << 30, AvailableForJobs: 3 << 30, IdleCores: 2.5,
 		HoardableGiBMinutes: 4, IdleCoreMinutes: 1.25,
 		RunnerMemory: 100, WardenMemory: 200,
 		Shipper: ShipperStats{RAMBytes: 300, SpillBytes: 400, OldestAge: 5 * time.Second, Dropped: 7},
@@ -119,6 +120,7 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 		"allmyram.host.memory.pressure":              "%",
 		"allmyram.host.cpu.pressure":                 "%",
 		"allmyram.host.memory.hoardable":             "By",
+		"allmyram.host.memory.available_for_jobs":    "By",
 		"allmyram.host.cpu.idle_cores":               "{core}",
 		"allmyram.host.memory.hoardable_gib_minutes": "GiBy.min",
 		"allmyram.host.cpu.idle_core_minutes":        "{core}.min",
@@ -147,6 +149,9 @@ func TestHeartbeatNamesAndValues(t *testing.T) {
 
 	if got := ms["allmyram.host.memory.hoardable"].GetGauge().DataPoints[0].GetAsInt(); got != 8<<30 {
 		t.Errorf("hoardable = %d", got)
+	}
+	if got := ms["allmyram.host.memory.available_for_jobs"].GetGauge().DataPoints[0].GetAsInt(); got != 3<<30 {
+		t.Errorf("available_for_jobs = %d", got)
 	}
 	if got := ms["allmyram.runner.uptime"].GetGauge().DataPoints[0].GetAsDouble(); got != 90 {
 		t.Errorf("uptime = %v", got)
@@ -266,12 +271,72 @@ func TestHeartbeatWithoutHostOmitsHostMetrics(t *testing.T) {
 	}
 	for _, name := range []string{
 		"allmyram.host.memory.pressure", "allmyram.host.cpu.pressure", "allmyram.host.memory.hoardable",
-		"allmyram.host.cpu.idle_cores", "allmyram.host.memory.hoardable_gib_minutes", "allmyram.host.cpu.idle_core_minutes",
+		"allmyram.host.memory.available_for_jobs", "allmyram.host.cpu.idle_cores", "allmyram.host.memory.hoardable_gib_minutes", "allmyram.host.cpu.idle_core_minutes",
 		"allmyram.runner.memory", "allmyram.warden.memory",
 	} {
 		if ms[name] != nil {
 			t.Errorf("metric %s present without a host reading", name)
 		}
+	}
+}
+
+// A Mac's heartbeat carries its pressure level in place of Linux's stall
+// percentages, which it has none of, and no warden memory, as its warden
+// runs inside the VM. Linux's carries the percentages and warden memory and
+// no level.
+func TestHeartbeatPressureLevel(t *testing.T) {
+	mac := testHeartbeat()
+	mac.PressureLevel = hostmetrics.PressureWarn
+	ms := metricsByName(t, HeartbeatMetrics(res, mac))
+	m := ms["allmyram.host.memory.pressure_level"]
+	if m == nil {
+		t.Fatal("metric allmyram.host.memory.pressure_level missing")
+	}
+	if m.Unit != "{level}" {
+		t.Errorf("pressure_level unit = %q, want {level}", m.Unit)
+	}
+	if g := m.GetGauge(); g == nil || len(g.DataPoints) != 1 || g.DataPoints[0].GetAsInt() != 2 ||
+		g.DataPoints[0].TimeUnixNano != uint64(mac.At.UnixNano()) {
+		t.Errorf("pressure_level = %v, want a gauge of one int point 2 at the heartbeat's time", m)
+	}
+	for _, name := range []string{"allmyram.host.memory.pressure", "allmyram.host.cpu.pressure", "allmyram.warden.memory"} {
+		if ms[name] != nil {
+			t.Errorf("metric %s present on a heartbeat with a pressure level", name)
+		}
+	}
+	for _, name := range []string{"allmyram.host.memory.hoardable", "allmyram.host.memory.available_for_jobs",
+		"allmyram.host.cpu.idle_cores", "allmyram.runner.memory"} {
+		if ms[name] == nil {
+			t.Errorf("metric %s missing from a heartbeat with a pressure level", name)
+		}
+	}
+
+	linux := metricsByName(t, HeartbeatMetrics(res, testHeartbeat()))
+	for _, name := range []string{"allmyram.host.memory.pressure", "allmyram.host.cpu.pressure", "allmyram.warden.memory"} {
+		if linux[name] == nil {
+			t.Errorf("metric %s missing from a heartbeat without a pressure level", name)
+		}
+	}
+	if linux["allmyram.host.memory.pressure_level"] != nil {
+		t.Error("pressure_level present on a heartbeat without a pressure level")
+	}
+}
+
+// A heartbeat with no idle-cores reading leaves the gauge out, rather than
+// sending 0 idle cores, and adds 0 idle core-minutes.
+func TestHeartbeatWithoutIdleCores(t *testing.T) {
+	h := testHeartbeat()
+	h.IdleCores, h.IdleCoreMinutes, h.NoIdleCores = 0, 0, true
+	ms := metricsByName(t, HeartbeatMetrics(res, h))
+	if ms["allmyram.host.cpu.idle_cores"] != nil {
+		t.Error("idle_cores present on a heartbeat with no idle-cores reading")
+	}
+	s := ms["allmyram.host.cpu.idle_core_minutes"].GetSum()
+	if s == nil || len(s.DataPoints) != 1 || s.DataPoints[0].GetAsDouble() != 0 {
+		t.Errorf("idle_core_minutes = %v, want a sum of 0", ms["allmyram.host.cpu.idle_core_minutes"])
+	}
+	if ms["allmyram.host.memory.hoardable"] == nil {
+		t.Error("hoardable missing from a heartbeat with no idle-cores reading")
 	}
 }
 

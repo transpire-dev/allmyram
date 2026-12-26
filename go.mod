@@ -11,6 +11,7 @@ require (
 	github.com/coder/websocket v1.8.16
 	github.com/compose-spec/compose-go/v2 v2.17.0
 	github.com/coreos/go-systemd/v22 v22.6.0
+	github.com/ebitengine/purego v0.11.3
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/godbus/dbus/v5 v5.2.2
 	github.com/google/renameio/v2 v2.0.2

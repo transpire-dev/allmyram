@@ -15,6 +15,7 @@ import (
 // What flags can replace (the job's image, entrypoint and command, and its
 // limits) is left to Validate.
 func TestLoadRefusesWhatValidateWould(t *testing.T) {
+	t.Parallel()
 	// dependsOn makes the job service depend on each of names.
 	dependsOn := func(names ...string) string {
 		return "    depends_on: [" + strings.Join(names, ", ") + "]\n"
@@ -68,6 +69,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			_, err := loadCompose(t, c.compose)
 			problems := refusal(t, err)
 			if !slices.ContainsFunc(problems, func(p Problem) bool {
@@ -79,6 +81,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 	}
 
 	t.Run("nine pads", func(t *testing.T) {
+		t.Parallel()
 		var mounts, vols []string
 		for i := range 9 {
 			name := "p" + string(rune('a'+i))
@@ -94,6 +97,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 	})
 
 	t.Run("pad under the workspace refused once", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    volumes: [cache:/workspace/x]\nvolumes: {cache: {x-allmyram: {pad: }}}\n")
 		problems := refusal(t, err)
 		if len(problems) != 1 || !strings.Contains(problems[0].Reason, "workspace mount would hide it") {
@@ -105,6 +109,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 	// an optional one: with every profile enabled, no service is merely
 	// disabled. So checkJob never sees one to ask a healthcheck of.
 	t.Run("absent optional healthy dependency", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, "services:\n  job:\n    image: a:1\n"+
 			"    depends_on: {db: {condition: service_healthy, required: false}}\n")
 		var re *RefusalError
@@ -115,6 +120,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 
 	// A service that names itself in a mixed-case hostname is no collision.
 	t.Run("mixed-case service with its own hostname", func(t *testing.T) {
+		t.Parallel()
 		if _, err := loadCompose(t, "services:\n  job:\n    image: a:1\n"+dependsOn("MyDB")+
 			"  MyDB:\n    image: d:1\n    hostname: mydb\n"); err != nil {
 			var re *RefusalError
@@ -125,6 +131,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 	})
 
 	t.Run("all together", func(t *testing.T) {
+		t.Parallel()
 		_, err := loadCompose(t, `services:
   job:
     image: a:1
@@ -150,6 +157,7 @@ func TestLoadRefusesWhatValidateWould(t *testing.T) {
 // A job service may run with the job's flags replacing what Load can't
 // check: no Compose job is refused for its own image or entrypoint.
 func TestLoadLeavesFlagFieldsToValidate(t *testing.T) {
+	t.Parallel()
 	res, err := loadCompose(t, "services:\n  job:\n    image: a:1\n    entrypoint: ['']\n")
 	if err != nil {
 		t.Fatalf("Load: %v, want the job's entrypoint left to Validate, since --entrypoint can replace it", err)

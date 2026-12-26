@@ -21,6 +21,7 @@ import (
 	metricspb "go.opentelemetry.io/proto/otlp/metrics/v1"
 	"google.golang.org/protobuf/proto"
 
+	"allmyram.org/internal/hostmetrics"
 	"allmyram.org/internal/sinkquery"
 )
 
@@ -423,10 +424,15 @@ func readHeartbeat(runner string, rm *metricspb.ResourceMetrics) (sinkquery.Hear
 			case "allmyram.host.memory.hoardable":
 				v := pointInt(points[0])
 				hb.HoardableBytes = &v
+			case "allmyram.host.memory.available_for_jobs":
+				v := pointInt(points[0])
+				hb.AvailableForJobsBytes = &v
 			case "allmyram.host.cpu.idle_cores":
 				hb.IdleCores = finite(pointValue(points[0]))
 			case "allmyram.host.memory.pressure":
 				hb.MemoryPressureSome = someWindow(points)
+			case "allmyram.host.memory.pressure_level":
+				hb.MemoryPressureLevel = pressureLevel(pointValue(points[0]))
 			case "allmyram.host.cpu.pressure":
 				hb.CPUPressureSome = someWindow(points)
 			case "allmyram.run.memory":
@@ -454,6 +460,22 @@ func readHeartbeat(runner string, rm *metricspb.ResourceMetrics) (sinkquery.Hear
 	}
 	slices.SortFunc(hb.ActiveRuns, func(a, b sinkquery.HeartbeatRun) int { return cmp.Compare(a.RunID, b.RunID) })
 	return hb, true
+}
+
+// pressureLevel is the word for a Mac's memory pressure level, as sink.sql's
+// runners gives it, or nil for a value that is no level: anything but
+// exactly 1, 2 or 4.
+func pressureLevel(v float64) *string {
+	l := hostmetrics.PressureLevel(v)
+	if float64(l) != v {
+		return nil
+	}
+	switch l {
+	case hostmetrics.PressureNormal, hostmetrics.PressureWarn, hostmetrics.PressureCritical:
+		w := l.String()
+		return &w
+	}
+	return nil
 }
 
 // someWindow is the value of the point whose window is "some", if any.

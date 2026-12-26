@@ -4,6 +4,7 @@
 package jobslice
 
 import (
+	"math"
 	"testing"
 
 	godbus "github.com/godbus/dbus/v5"
@@ -46,7 +47,10 @@ func TestValidParent(t *testing.T) {
 }
 
 func TestProperties(t *testing.T) {
-	props := Properties(testRunID, job.Limits{MemoryBytes: 268435456, CPUMillis: 500, Pids: 128})
+	props, err := Properties(testRunID, job.Limits{MemoryBytes: 268435456, CPUMillis: 500, Pids: 128})
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := map[string]godbus.Variant{}
 	for _, p := range props {
 		got[p.Name] = p.Value
@@ -70,6 +74,40 @@ func TestProperties(t *testing.T) {
 	}
 	if len(props) != 6 {
 		t.Errorf("%d properties, want 6", len(props))
+	}
+}
+
+// At the job package's maximums every value systemd gets is exact, and one
+// past a maximum is refused rather than wrapped or clamped.
+func TestPropertiesBounds(t *testing.T) {
+	max := job.Limits{MemoryBytes: job.MaxMemoryBytes, CPUMillis: job.MaxCPUMillis, Pids: job.MaxPids}
+	props, err := Properties(testRunID, max)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]godbus.Variant{}
+	for _, p := range props {
+		got[p.Name] = p.Value
+	}
+	for name, v := range map[string]uint64{
+		"MemoryMax":          1 << 50,
+		"CPUQuotaPerSecUSec": 100_000_000_000,
+		"TasksMax":           4194304,
+	} {
+		if want := godbus.MakeVariant(v); got[name] != want {
+			t.Errorf("%s = %v, want %v", name, got[name], want)
+		}
+	}
+	for name, l := range map[string]job.Limits{
+		"memory":          {MemoryBytes: job.MaxMemoryBytes + 1, CPUMillis: 500, Pids: 128},
+		"cpu":             {MemoryBytes: 1 << 20, CPUMillis: job.MaxCPUMillis + 1, Pids: 128},
+		"cpu overflow":    {MemoryBytes: 1 << 20, CPUMillis: math.MaxInt64/1000 + 1, Pids: 128},
+		"pids":            {MemoryBytes: 1 << 20, CPUMillis: 500, Pids: job.MaxPids + 1},
+		"negative memory": {MemoryBytes: -1, CPUMillis: 500, Pids: 128},
+	} {
+		if _, err := Properties(testRunID, l); err == nil {
+			t.Errorf("%s: Properties(%+v) = nil error, want a refusal", name, l)
+		}
 	}
 }
 

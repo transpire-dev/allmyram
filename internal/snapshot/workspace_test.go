@@ -18,8 +18,6 @@ import (
 // history holds a file, an executable, a symlink and an empty file.
 func storedSnapshot(t *testing.T, format string) (store, snap, tip string) {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -89,6 +87,7 @@ func unpackedFiles(t *testing.T, store, sha string) string {
 }
 
 func TestInitWorkspaceRepoMakesTheSnapshotsFilesClean(t *testing.T) {
+	t.Parallel()
 	for _, format := range []string{"sha1", "sha256"} {
 		t.Run(format, func(t *testing.T) {
 			store, snap, tip := storedSnapshot(t, format)
@@ -137,6 +136,7 @@ func TestInitWorkspaceRepoMakesTheSnapshotsFilesClean(t *testing.T) {
 }
 
 func TestInitWorkspaceRepoCarriesNothingElseOfTheStore(t *testing.T) {
+	t.Parallel()
 	store, snap, _ := storedSnapshot(t, "sha1")
 	dir := unpackedFiles(t, store, snap)
 	if err := InitWorkspaceRepo(context.Background(), store, snap, "main", dir); err != nil {
@@ -170,6 +170,7 @@ func TestInitWorkspaceRepoCarriesNothingElseOfTheStore(t *testing.T) {
 }
 
 func TestInitWorkspaceRepoDetachedHead(t *testing.T) {
+	t.Parallel()
 	store, snap, _ := storedSnapshot(t, "sha1")
 	for name, branch := range map[string]string{
 		"no branch":            "",
@@ -240,6 +241,7 @@ func TestInitWorkspaceRepoIgnoresTheHostsGitConfig(t *testing.T) {
 }
 
 func TestInitWorkspaceRepoFailsOnAMissingSnapshot(t *testing.T) {
+	t.Parallel()
 	store, snap, _ := storedSnapshot(t, "sha1")
 	dir := unpackedFiles(t, store, snap)
 	missing := strings.Repeat("0", len(snap))

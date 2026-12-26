@@ -14,6 +14,13 @@ public final class FixedLink: ServeLink {
     public var serve: ServeUpdate?
     public var client: APIClient? { nil }
     public var runsError: String?
+    public var runsSinkError: String?
+    public var runsSinkAwaitedSince: Date?
+    public var runsSinkTook: TimeInterval?
+    /// How many times the run list was asked to be read again.
+    public private(set) var refreshes = 0
+
+    public func refreshRuns() async { refreshes += 1 }
 
     public init(serve: ServeUpdate?, runsError: String? = nil) {
         self.serve = serve
@@ -110,4 +117,14 @@ public final class Gate: Sendable {
         }
         waiting.forEach { $0.resume() }
     }
+}
+
+/// Settings kept in memory alone, for tests and previews.
+public final class MemoryDefaults: SettingsDefaults {
+    public private(set) var values: [String: Any] = [:]
+
+    public init() {}
+
+    public func string(forKey defaultName: String) -> String? { values[defaultName] as? String }
+    public func set(_ value: Any?, forKey defaultName: String) { values[defaultName] = value }
 }

@@ -43,6 +43,16 @@ func linkCLIEnv(t *testing.T, shellPATH string) string {
 	return home
 }
 
+func setTimeout(t *testing.T, target *time.Duration, d time.Duration) {
+	t.Helper()
+	prev := *target
+	if prev != 5*time.Second {
+		t.Fatalf("default timeout = %v, want 5s", prev)
+	}
+	*target = d
+	t.Cleanup(func() { *target = prev })
+}
+
 func decodeState(t *testing.T, out string) clilink.State {
 	t.Helper()
 	var s clilink.State
@@ -111,11 +121,12 @@ func TestLoginPATHNoisyAndSlowShell(t *testing.T) {
 		t.Fatalf("exit %d, state %+v", code, s)
 	}
 
+	setTimeout(t, &loginShellTimeout, 300*time.Millisecond)
 	os.WriteFile(os.Getenv("SHELL"), []byte("#!/bin/sh\nexec sleep 10\n"), 0o755)
 	start := time.Now()
 	code, out, _ = runCmd(t, "link-cli", "--check", "--json")
-	if took := time.Since(start); took > 7*time.Second {
-		t.Fatalf("took %v, want about 5 s", took)
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("took %v, want under 2 s", took)
 	}
 	s = decodeState(t, out)
 	if code != 0 || s.OnPath != nil || !strings.Contains(s.PathUnknownReason, "5 s") {
@@ -188,15 +199,17 @@ func TestCommandVersionSkipsUsageText(t *testing.T) {
 }
 
 func TestCommandVersionHangs(t *testing.T) {
+	setTimeout(t, &commandVersionTimeout, 300*time.Millisecond)
 	p := writeScript(t, "#!/bin/sh\nexec sleep 10\n", 0o755)
 	start := time.Now()
 	got := commandVersion(p)
-	if took := time.Since(start); got != "unknown" || took > 6500*time.Millisecond {
-		t.Fatalf("commandVersion = %q after %v, want unknown within about 5 s", got, took)
+	if took := time.Since(start); got != "unknown" || took > 2*time.Second {
+		t.Fatalf("commandVersion = %q after %v, want unknown within 2 s", got, took)
 	}
 }
 
 func TestShadowThatHangsOrBabblesIsUnknown(t *testing.T) {
+	setTimeout(t, &commandVersionTimeout, 300*time.Millisecond)
 	home := linkCLIEnv(t, "")
 	versionOf = commandVersion
 	bin := filepath.Join(home, ".local", "bin")
@@ -213,7 +226,7 @@ func TestShadowThatHangsOrBabblesIsUnknown(t *testing.T) {
 	if code != 0 || len(s.ShadowedBy) != 2 || s.ShadowedBy[0].Version != "unknown" || s.ShadowedBy[1].Version != "unknown" {
 		t.Fatalf("exit %d, state %+v", code, s)
 	}
-	if took := time.Since(start); took > 6500*time.Millisecond {
+	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("took %v", took)
 	}
 }

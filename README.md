@@ -8,7 +8,7 @@ Runners are Debian 13 hosts and Apple-silicon Macs. A Linux runner keeps job dat
 
 You need:
 
-- An Apple-silicon Mac with Touch ID, as the laptop you run jobs from.
+- An Apple-silicon Mac, as the laptop you run jobs from.
 - A machine to be a runner: a Debian 13 or Bazzite host (amd64) where you
   have `sudo`, or an Apple-silicon Mac, which can be the laptop itself.
 
@@ -29,6 +29,12 @@ Then:
 4. [Run a job](docs/how-to/run-a-job.md), with `--runner` and the name you
    gave your runner. The guides' examples call theirs `smaug`; put your
    runner's name in its place.
+5. If a coding agent such as Claude Code works in your checkouts, install
+   the `using-allmyram` skill, which teaches it when and how to send work
+   to your runners: run `allmyram link-skill`, or choose Install Agent
+   Skill in Hoard's Settings. Releases after v0.1.4 have both. [Install
+   the agent skill](docs/how-to/set-up-the-laptop.md#install-the-agent-skill)
+   says where it goes, and what to do with an older release.
 
 Something not working? Each guide ends with what to do when a step fails;
 [Look after keys and machines](docs/how-to/look-after-keys-and-machines.md)

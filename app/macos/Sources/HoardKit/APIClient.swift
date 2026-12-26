@@ -9,6 +9,10 @@ public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
     /// `serve` answered with this status and, from its `{"error":…}` body,
     /// these words.
     case status(Int, String)
+    /// As `status`, when serve's body also says `day_key_problem`: the
+    /// laptop's day key stopped the request, so a new one mends it. The
+    /// words are serve's, for a terminal.
+    case dayKey(DayKeyProblem, Int, String)
     /// `serve` could not be reached, or the request did not finish.
     case transport(String)
     /// `serve` answered 200 with something that is not the shape asked for.
@@ -16,7 +20,7 @@ public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .status(let code, let words): "serve answered \(code): \(words)"
+        case .status(let code, let words), .dayKey(_, let code, let words): "serve answered \(code): \(words)"
         case .transport(let words): "serve could not be reached: \(words)"
         case .badAnswer(let words): "serve's answer could not be read: \(words)"
         }
@@ -25,8 +29,8 @@ public enum APIError: Error, Hashable, Sendable, CustomStringConvertible {
 
 /// The filters of `GET /v1/runs`, as `runs`'s flags.
 public struct RunsQuery: Sendable, Hashable {
-    /// A Go duration such as `90m`, or whole days such as `7d`; nil for
-    /// serve's default, 24h.
+    /// A Go duration such as `90m`, whole days such as `7d`, or `all`; nil
+    /// for serve's default, 24h.
     public var since: String?
     public var repo: String?
     public var runner: String?
@@ -83,7 +87,14 @@ public struct APIClient: Sendable {
 
     /// `GET /v1/runs`.
     public func runs(_ query: RunsQuery = RunsQuery()) async throws(APIError) -> RunList {
-        try await get(["v1", "runs"], query: query.items)
+        try await send(runsRequest(query))
+    }
+
+    /// serve gives the run list's sink 30 s (hoard.SinkQueryBudget), as
+    /// for output; this waits longer, so its words come in place of a
+    /// timeout of its own.
+    func runsRequest(_ query: RunsQuery) -> URLRequest {
+        request(["v1", "runs"], query: query.items, timeout: 40)
     }
 
     /// `GET /v1/runs/ID`; `id` is a run's key or run ID.
@@ -185,8 +196,9 @@ public struct APIClient: Sendable {
         }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard code == 200 else {
-            let words = (try? HoardJSON.decode(ErrorBody.self, from: data))?.error
-                ?? String(decoding: data.prefix(200), as: UTF8.self)
+            let said = try? HoardJSON.decode(ErrorBody.self, from: data)
+            let words = said?.error ?? String(decoding: data.prefix(200), as: UTF8.self)
+            if let problem = said?.dayKeyProblem { throw .dayKey(problem, code, words) }
             throw .status(code, words)
         }
         return data

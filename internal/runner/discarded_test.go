@@ -61,6 +61,7 @@ const mib = 1 << 20
 // measured, not the last figures, and the directories from the walk nearest
 // the peak.
 func TestDiscardedPeaksAndNamesAreKept(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	ends := g.collectRunEnds()
 	var tmp, overlay atomic.Int64
@@ -103,6 +104,7 @@ func TestDiscardedPeaksAndNamesAreKept(t *testing.T) {
 // A walk happens only above the threshold, once it has grown, and not more
 // often than walkEvery; the totals are read all the while.
 func TestWalkOnlyWhenBigAndGrownAndNotTooOften(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var size atomic.Int64
 	size.Store(NotableDiscardBytes) // at the threshold, not over it
@@ -172,6 +174,7 @@ func waitForWalks(t *testing.T, g *testRig, n int) {
 
 // The overlay counts toward the threshold as /tmp does.
 func TestWalkWhenOnlyTheOverlayIsBig(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	id := g.discardedRun(func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
 		return warden.ProbeResponse{OverlayBytes: 2 * NotableDiscardBytes, Largest: walkNames(r)}, nil
@@ -182,6 +185,7 @@ func TestWalkWhenOnlyTheOverlayIsBig(t *testing.T) {
 
 // A run's probes never overlap, however slow one is.
 func TestProbesNeverOverlap(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var inFlight, most atomic.Int32
 	var mu sync.Mutex
@@ -204,6 +208,7 @@ func TestProbesNeverOverlap(t *testing.T) {
 // A probe that fails, for any reason, costs the run nothing and the client
 // no figures: the run's usage has the cgroup's numbers and no discarded part.
 func TestFailedProbesLeaveNoDiscardedFiguresAndWarnOnce(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	id := g.discardedRun(nil) // the fake warden has no probe: every call is refused
 	waitForProbes(t, g, 4)
@@ -222,6 +227,7 @@ func TestFailedProbesLeaveNoDiscardedFiguresAndWarnOnce(t *testing.T) {
 // A run with no figures at all, as one finished by a restarted runner,
 // records no usage: the client says nothing rather than zeros.
 func TestNoUsageWhenNothingWasMeasured(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
@@ -240,6 +246,7 @@ func TestNoUsageWhenNothingWasMeasured(t *testing.T) {
 // What attach and status show is written when the outcome is, before the
 // sandbox is stopped: the final line must not wait for the teardown.
 func TestUsageIsRecordedBeforeTheSandboxStops(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	g.backend.mu.Lock()
 	g.backend.hangStop = true
@@ -260,6 +267,7 @@ func TestUsageIsRecordedBeforeTheSandboxStops(t *testing.T) {
 // A walk that failed leaves the baseline where it was, so a stable big cache
 // is walked again, after walkEvery, rather than never named.
 func TestAFailedWalkIsTriedAgain(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var walks atomic.Int32
 	id := g.discardedRun(func(ctx context.Context, r warden.ProbeRequest) (warden.ProbeResponse, error) {
@@ -275,6 +283,7 @@ func TestAFailedWalkIsTriedAgain(t *testing.T) {
 
 // A small filesystem growing must not walk a big one that has stopped.
 func TestSmallGrowthDoesNotWalkABigFilesystemThatStopped(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var tmp, overlay atomic.Int64
 	tmp.Store(500 * mib)
@@ -297,6 +306,7 @@ func TestSmallGrowthDoesNotWalkABigFilesystemThatStopped(t *testing.T) {
 // The usage reaches the client through status and attach's final line as
 // the record holds it.
 func TestStatusAndAttachCarryTheUsage(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = 2 * time.Millisecond
 	s.r.probeEvery = 5 * time.Millisecond
@@ -338,6 +348,7 @@ func TestStatusAndAttachCarryTheUsage(t *testing.T) {
 // Each filesystem's peak keeps its own names: a later peak of the other one,
 // after the first was cleaned up, must not replace them.
 func TestEachPeakKeepsItsNames(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var tmp, overlay atomic.Int64
 	tmp.Store(600 * mib)
@@ -373,6 +384,7 @@ func TestEachPeakKeepsItsNames(t *testing.T) {
 // A run that is still going shows the figures so far: the latest samples and
 // the peaks, not nothing until it ends.
 func TestStatusOfARunningRunCarriesTheFiguresSoFar(t *testing.T) {
+	t.Parallel()
 	s := newSSHRig(t)
 	s.r.poll = 2 * time.Millisecond
 	s.r.probeEvery = 5 * time.Millisecond

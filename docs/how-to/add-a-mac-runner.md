@@ -123,7 +123,7 @@ release and `just build-darwin` carry inside it.
     ```
 
     If the name and the fingerprint match, type `y` or `yes`. Anything else
-    refuses the join. Touch ID asks only when the day key needs renewing. The
+    refuses the join. The owner key asks you to approve only when the day key needs renewing. The
     laptop signs the runner's host certificate, records the runner in
     `client.json` and prints `macbook joined`; the Mac prints `joined`.
 

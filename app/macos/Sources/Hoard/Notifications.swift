@@ -31,11 +31,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     func post(_ notice: Notice) {
         guard available else { return }
-        let words = NoticeContent(notice, ViewClock())
+        guard let words = NoticeContent(notice, ViewClock()) else { return }
         let content = UNMutableNotificationContent()
         content.title = words.title
         content.body = words.body
-        content.sound = .default
+        content.sound = words.sound ? .default : nil
         let request = UNNotificationRequest(identifier: words.identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(request) { _ in }
     }

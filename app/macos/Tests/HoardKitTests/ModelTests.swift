@@ -158,6 +158,30 @@ import Testing
         }
     }
 
+    /// serve says a day key problem stopped the query by `day_key_problem`,
+    /// left out when there is none; a problem added later is kept.
+    @Test func decodesWhatDayKeyProblemStoppedTheSink() throws {
+        func status(_ problem: String) throws -> SinkStatus {
+            try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"day_key_problem":"\#(problem)","error":"the day key has expired"}"#)
+        }
+        let ended = try status("ended")
+        #expect(ended.dayKeyProblem == .ended && ended.shouldWarn && !ended.dayKeyBusy)
+        #expect(try status("missing").dayKeyProblem == .missing)
+        #expect(try status("broken").dayKeyProblem == .broken)
+        #expect(try status("frozen").dayKeyProblem == DayKeyProblem(rawValue: "frozen"))
+        let other = try Fixture.decode(SinkStatus.self, #"{"name":"collector","asked":true,"answered":false,"day_key_busy":false,"error":"the day key has expired"}"#)
+        #expect(other.dayKeyProblem == nil)
+    }
+
+    /// Hoard's words for each problem, which never send the owner to a
+    /// terminal; one added later reads as a day key that can't be used.
+    @Test func saysEachDayKeyProblemInHoardsWords() {
+        #expect(DayKeyProblem.ended.words == "the day key has ended")
+        #expect(DayKeyProblem.missing.words == "this laptop has no day key yet")
+        #expect(DayKeyProblem.broken.words == "the day key can't be used")
+        #expect(DayKeyProblem(rawValue: "frozen").words == "the day key can't be used")
+    }
+
     @Test func refusesANullOrMissingListThatMustBeThere() {
         #expect(throws: (any Error).self) {
             try Fixture.decode(RunList.self, #"{"runs":null,"ledger":{"skipped_lines":0,"unread_files":[]},"sink":{"asked":false,"answered":false,"day_key_busy":false}}"#)
@@ -165,6 +189,17 @@ import Testing
         #expect(throws: (any Error).self) {
             try Fixture.decode(Health.self, Fixture.health().replacingOccurrences(of: #""runners":["#, with: #""x":["#))
         }
+    }
+
+    @Test func decodesWhatIsLeftForNewJobsBesideTheTotal() throws {
+        let json = #"""
+        {"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,
+         "hoardable_bytes":57982058496,"available_for_jobs_bytes":6442450944,
+         "active_runs":[],"host_cert":{"expires":null,"days_left":null}}
+        """#
+        let r = try Fixture.decode(RunnerHealth.self, json)
+        #expect(r.hoardableBytes == 54 << 30)
+        #expect(r.availableForJobsBytes == 6 << 30)
     }
 
     @Test func decodesARunnerTheSinkDidNotAnswerFor() throws {
@@ -176,6 +211,8 @@ import Testing
         #expect(r.state == nil)
         #expect(r.lastHeartbeat == nil)
         #expect(r.hoardableBytes == nil)
+        // From a serve older than the field, which leaves it out.
+        #expect(r.availableForJobsBytes == nil)
     }
 
     @Test func decodesOneEventOfEachType() throws {
@@ -205,6 +242,45 @@ import Testing
     @Test func skipsAnEventTypeItDoesNotKnow() throws {
         let e = try Event(json: Data(#"{"type":"weather","time":"2026-12-15T14:07:00.250000000Z","rain":true}"#.utf8))
         #expect(e == .unknown(type: "weather"))
+    }
+
+    @Test func decodesARunsUsualTimeAndWhenItIsPastIt() throws {
+        let r = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", runId: "r-1", state: "running",
+                                                            usual: 330.5, overdueAt: "2026-12-15T13:10:40.000000001Z"))
+        #expect(r.usualSeconds == 330.5)
+        #expect(r.overdueAt?.text == "2026-12-15T13:10:40.000000001Z")
+        #expect(r.overdueAt?.nanoseconds == 1)
+
+        let none = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", runId: "r-1", state: "running"))
+        #expect(none.usualSeconds == nil && none.overdueAt == nil)
+        #expect(!none.isOverdue(at: .distantFuture))
+        // An ended run keeps its usual time and has no overdue_at.
+        let ended = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", state: "ended", reason: "Completed", usual: 120))
+        #expect(ended.usualSeconds == 120 && ended.overdueAt == nil)
+        #expect(!ended.isOverdue(at: .distantFuture))
+    }
+
+    @Test func aRunIsOverdueOnlyWhileTheSinkSaysItRunsAndOnlyAfterItsTime() throws {
+        // overdue_at is 13:10:40 and one nanosecond.
+        let due = try APITime(parsing: "2026-12-15T13:10:40.000000001Z")
+        func run(_ state: String, elsewhere: Bool = false) throws -> Run {
+            var r = try Fixture.decode(Run.self, Fixture.ownRun(key: "k", runId: "r-1", state: state,
+                                                                usual: 120, overdueAt: due.text))
+            r.elsewhere = elsewhere
+            return r
+        }
+        let at = Date(timeIntervalSince1970: TimeInterval(due.seconds))
+        let after = at.addingTimeInterval(0.001)
+        let running = try run("running")
+        // At the whole second it is a nanosecond short, and at overdue_at
+        // itself it is not yet after it.
+        #expect(!running.isOverdue(at: at))
+        #expect(!running.isOverdue(at: due.date.addingTimeInterval(-1e-6)))
+        #expect(running.isOverdue(at: after))
+        for state in ["started", "unknown", "no_reply", "ended"] {
+            #expect(try !run(state).isOverdue(at: .distantFuture), "\(state)")
+        }
+        #expect(try !run("running", elsewhere: true).isOverdue(at: .distantFuture))
     }
 
     @Test func refusesAnEventThatIsNotJSON() {

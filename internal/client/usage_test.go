@@ -14,6 +14,7 @@ import (
 )
 
 func TestUsageReport(t *testing.T) {
+	t.Parallel()
 	const run = "r-0123456789abcdef"
 	const mib, gib = 1 << 20, 1 << 30
 	exited := runner.Exited
@@ -33,6 +34,16 @@ func TestUsageReport(t *testing.T) {
 		"cgroup figures only": {
 			usage: base(),
 			want:  []string{used},
+		},
+		// A native macOS run measures memory and no CPU: no 0s of CPU time.
+		"memory only": {
+			usage: &runner.RunUsage{MemoryPeakBytes: 2 * gib},
+			want:  []string{"allmyram: run " + run + " used 2.0 GiB of memory at its peak"},
+		},
+		"figures of 0": {usage: &runner.RunUsage{}},
+		"CPU only": {
+			usage: &runner.RunUsage{CPUSeconds: 90},
+			want:  []string{"allmyram: run " + run + " used 1m30s of CPU time"},
 		},
 		// Nothing notable: the figures, and no advice.
 		"quiet": {
@@ -93,6 +104,7 @@ func TestUsageReport(t *testing.T) {
 // A run stopped at its time limit still reports what was sampled, ahead of
 // the reason it stopped.
 func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
+	t.Parallel()
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
 	code := f.conclude(context.Background(), finalLine{State: runner.Stopped, Reason: "TimedOut", ExitCode: -1,
@@ -110,6 +122,7 @@ func TestUsageIsReportedForARunThatTimedOut(t *testing.T) {
 // A run the runner stopped because its disk was nearly full says so, in the
 // words the owner can act on, and has an exit status of its own.
 func TestDiskFullStopExits123(t *testing.T) {
+	t.Parallel()
 	var stderr bytes.Buffer
 	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
 	code := f.conclude(context.Background(), finalLine{State: runner.Stopped, Reason: "DiskFull", ExitCode: -1})

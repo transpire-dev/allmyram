@@ -20,6 +20,7 @@ import (
 )
 
 func TestConfigDataFreeFloor(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	trustPath := writeTrustFile(t, dir, validTrustFile(t))
 	full := `{"name":"smaug","state_dir":"/s","repo_dir":"/r","staging_root":"/st","workspace_root":"/ws","warden_socket":"/h.sock",
@@ -63,6 +64,7 @@ func submitRequest(g *testRig) SubmitRequest {
 }
 
 func TestSubmitRefusedBelowTheFloor(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	g.r.dataFloor = func() (uint64, error) { return aboveFilesystem, nil }
@@ -83,6 +85,7 @@ func TestSubmitRefusedBelowTheFloor(t *testing.T) {
 }
 
 func TestSubmitAboveTheFloorIsAccepted(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	g.r.dataFloor = func() (uint64, error) { return 1, nil }
@@ -94,6 +97,7 @@ func TestSubmitAboveTheFloorIsAccepted(t *testing.T) {
 // A client that lost the answer to its submit asks again with the same key;
 // it must get its run, not a refusal, even when the disk has since filled.
 func TestRepeatedKeyedSubmitFindsItsRunBelowTheFloor(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	req.IdempotencyKey = "k-1"
@@ -123,6 +127,7 @@ func TestRepeatedKeyedSubmitFindsItsRunBelowTheFloor(t *testing.T) {
 // A reading that fails is the runner's own trouble: it says so and lets the
 // run through, as it does for a probe it can't take.
 func TestSubmitGoesThroughWhenTheFloorCannotBeRead(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	g.r.dataFloor = func() (uint64, error) { return 0, errors.New("statfs: no such file") }
@@ -135,6 +140,7 @@ func TestSubmitGoesThroughWhenTheFloorCannotBeRead(t *testing.T) {
 // The real thing: statfs of the staging root against a floor from the
 // config, no stand-ins for the reading.
 func TestFloorIsReadFromTheStagingFilesystem(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		floor int64
@@ -157,6 +163,7 @@ func TestFloorIsReadFromTheStagingFilesystem(t *testing.T) {
 }
 
 func TestRefusalNamesSmallSizesInMiB(t *testing.T) {
+	t.Parallel()
 	err := diskNearlyFullError(20<<20, 32<<20)
 	if !strings.Contains(err.Error(), "20 MiB free") || !strings.Contains(err.Error(), "keeps 32 MiB free") {
 		t.Errorf("refusal %q", err)
@@ -168,6 +175,7 @@ func TestRefusalNamesSmallSizesInMiB(t *testing.T) {
 }
 
 func TestRunIsStoppedWhenFreeSpaceFallsUnderTheFloor(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	var low atomic.Bool
@@ -194,6 +202,7 @@ func TestRunIsStoppedWhenFreeSpaceFallsUnderTheFloor(t *testing.T) {
 }
 
 func TestEveryActiveRunIsStoppedBelowTheFloor(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	var low atomic.Bool
@@ -220,6 +229,7 @@ func TestEveryActiveRunIsStoppedBelowTheFloor(t *testing.T) {
 }
 
 func TestADiskFullRunPublishesNoPads(t *testing.T) {
+	t.Parallel()
 	if publishingReasons["DiskFull"] {
 		t.Error("a run stopped for a full disk would publish pads, which need the disk it ran out of")
 	}
@@ -228,6 +238,7 @@ func TestADiskFullRunPublishesNoPads(t *testing.T) {
 // A run that finishes on its own while the disk is above the floor is not
 // touched by the check.
 func TestRunBelowNothingEndsNormally(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	req := submitRequest(g)
 	g.r.dataFloor = func() (uint64, error) { return 1, nil }
@@ -247,6 +258,7 @@ func TestRunBelowNothingEndsNormally(t *testing.T) {
 // A service that fills the disk while the job's container waits on it is
 // stopped too: the run never reaches watch.
 func TestRunWaitingForServicesIsStoppedBelowTheFloor(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var low atomic.Bool
 	g.r.dataFloor = func() (uint64, error) {
@@ -272,6 +284,7 @@ func TestRunWaitingForServicesIsStoppedBelowTheFloor(t *testing.T) {
 // The runner says at start which floor it keeps, so an owner can read it
 // without reading runner.json.
 func TestReconcileLogsTheEffectiveFloor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		set  int64
 		want string
@@ -315,6 +328,7 @@ func (g *testRig) floorByArchives() *atomic.Int64 {
 }
 
 func TestFloorDeletesNearestExpiryFirst(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByArchives()
 	pub, _ := testClientKey(t)
@@ -348,6 +362,7 @@ func TestFloorDeletesNearestExpiryFirst(t *testing.T) {
 }
 
 func TestGuardFreesArchivesBeforeStoppingRuns(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByArchives()
 	pub, _ := testClientKey(t)
@@ -375,6 +390,7 @@ func TestGuardFreesArchivesBeforeStoppingRuns(t *testing.T) {
 }
 
 func TestSubmitFreesArchivesBeforeRefusing(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByArchives()
 	pub, _ := testClientKey(t)
@@ -397,6 +413,7 @@ func TestSubmitFreesArchivesBeforeRefusing(t *testing.T) {
 // Archives on another filesystem than the one the floor measures free
 // nothing there, so the floor leaves them.
 func TestFloorLeavesArchivesOnAnotherFilesystem(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	keep := g.floorByArchives()
 	pub, _ := testClientKey(t)
@@ -413,6 +430,7 @@ func TestFloorLeavesArchivesOnAnotherFilesystem(t *testing.T) {
 // time, and each decides from the reading after: a Submit that finds the
 // guard has already freed enough goes through.
 func TestFloorDecisionsUseTheReadingAfterFreeing(t *testing.T) {
+	t.Parallel()
 	g := newTestRig(t)
 	var low atomic.Bool
 	g.r.dataFloor = func() (uint64, error) {
@@ -432,6 +450,7 @@ func TestFloorDecisionsUseTheReadingAfterFreeing(t *testing.T) {
 }
 
 func TestOnSameFilesystem(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if !onSameFilesystem(dir, t.TempDir()) {
 		t.Error("two temporary directories are on different filesystems")

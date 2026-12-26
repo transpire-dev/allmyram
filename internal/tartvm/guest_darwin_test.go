@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -35,6 +36,7 @@ import (
 )
 
 func TestGuestWorkspace(t *testing.T) {
+	t.Parallel()
 	src := t.TempDir()
 	if err := os.Mkdir(filepath.Join(src, ".git"), 0700); err != nil {
 		t.Fatal(err)
@@ -86,6 +88,7 @@ func assertLog(t *testing.T, path, stdout, stderr string) {
 }
 
 func TestGuestLogs(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "job")
 	data := strings.Repeat("x", 200000) + "\r\n\n\x00tail"
 	cmd := exec.CommandContext(t.Context(), "/bin/cat")
@@ -100,6 +103,7 @@ func TestGuestLogs(t *testing.T) {
 }
 
 func TestGuestStatus(t *testing.T) {
+	t.Parallel()
 	for _, text := range []string{"", "1junk", "-1", "256", strings.Repeat("0", 1<<16)} {
 		cmd := exec.CommandContext(t.Context(), "/bin/cat")
 		cmd.Stdin = bytes.NewBufferString(text)
@@ -114,6 +118,7 @@ func TestGuestStatus(t *testing.T) {
 }
 
 func TestIncompleteWorkspace(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := transfer(exec.CommandContext(ctx, "/bin/cat"), t.TempDir()); err == nil {
@@ -125,6 +130,7 @@ func TestIncompleteWorkspace(t *testing.T) {
 }
 
 func TestGuestStopsReadingWorkspace(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "large"), make([]byte, 4<<20), 0600); err != nil {
 		t.Fatal(err)
@@ -138,6 +144,7 @@ func TestGuestStopsReadingWorkspace(t *testing.T) {
 // TestTransferSaysWhatTheGuestSaid: why a copy into the guest failed is in
 // the error, which is all the runner logs of it.
 func TestTransferSaysWhatTheGuestSaid(t *testing.T) {
+	t.Parallel()
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", "cat >/dev/null; echo 'Transport became inactive' >&2; exit 1")
 	err := transfer(cmd, t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), "Transport became inactive") {
@@ -148,6 +155,7 @@ func TestTransferSaysWhatTheGuestSaid(t *testing.T) {
 // TestGuestArtifactsEnv: the guest directory holds an artifacts directory
 // beside the workspace, and the job finds it in $ALLMYRAM_ARTIFACTS.
 func TestGuestArtifactsEnv(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	if info, err := os.Stat(filepath.Join(dest, "artifacts")); err != nil || !info.IsDir() {
 		t.Fatalf("artifacts directory after unpack: %v", err)
@@ -169,6 +177,7 @@ func TestGuestArtifactsEnv(t *testing.T) {
 // archived encrypted to the laptop's key; a link and a FIFO are left out
 // and counted.
 func TestGuestArchive(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	dir := filepath.Join(dest, "artifacts")
 	if err := os.Mkdir(filepath.Join(dir, "d"), 0700); err != nil {
@@ -229,6 +238,7 @@ func TestGuestArchive(t *testing.T) {
 
 // TestGuestArchiveEmpty: an empty artifacts directory leaves no archive.
 func TestGuestArchiveEmpty(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	out := filepath.Join(t.TempDir(), "r.artifacts.age")
 	resp, err := collect(archiveCommand(t, dest), newLaptopKey(t).recipient, out)
@@ -241,6 +251,7 @@ func TestGuestArchiveEmpty(t *testing.T) {
 // TestGuestArchiveOverLimit: content over the limit keeps nothing and says
 // why. The file is sparse, and the writer refuses it on its header alone.
 func TestGuestArchiveOverLimit(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	big := filepath.Join(dest, "artifacts", "big")
 	if err := os.WriteFile(big, nil, 0600); err != nil {
@@ -260,6 +271,13 @@ func TestGuestArchiveOverLimit(t *testing.T) {
 // TestGuestArchiveFails: a guest whose artifacts directory is gone, or a
 // stream cut short, is an error and leaves no archive; so is a bad key.
 func TestGuestArchiveFails(t *testing.T) {
+	prevDelay := guestWaitDelay
+	if prevDelay != 5*time.Second {
+		t.Fatalf("default guestWaitDelay = %v, want 5s", prevDelay)
+	}
+	guestWaitDelay = 200 * time.Millisecond
+	t.Cleanup(func() { guestWaitDelay = prevDelay })
+
 	k := newLaptopKey(t)
 	for name, tt := range map[string]struct {
 		cmd       func(t *testing.T) *exec.Cmd
@@ -275,8 +293,9 @@ func TestGuestArchiveFails(t *testing.T) {
 			}
 			// The directory and the whole file, then the guest goes: a tar
 			// reader sees a clean end, but the marker never came.
+			archive, _, end := guestTar(t, filepath.Join(dest, "artifacts"))
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; exit 1`, "archive", dest)
+				`head -c "$2" "$1"; exit 1`, "archive", archive, strconv.FormatInt(end, 10))
 		}, k.recipient, "end-of-archive marker", nil},
 		"cut short after a warning": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
@@ -285,8 +304,9 @@ func TestGuestArchiveFails(t *testing.T) {
 			}
 			// The script's own exit for a tar that warned, but the stream
 			// has no end-of-archive marker: never a whole archive.
+			archive, _, end := guestTar(t, filepath.Join(dest, "artifacts"))
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; exit 70`, "archive", dest)
+				`head -c "$2" "$1"; exit 70`, "archive", archive, strconv.FormatInt(end, 10))
 		}, k.recipient, "end-of-archive marker", nil},
 		"whole stream, exit 1": {func(t *testing.T) *exec.Cmd {
 			dest := unpackEmpty(t)
@@ -345,10 +365,11 @@ func TestGuestArchiveFails(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dest, "artifacts", "a"), bytes.Repeat([]byte("a"), 2048), 0600); err != nil {
 				t.Fatal(err)
 			}
-			// A file's header and part of its content, then the guest goes
+			// A file's header and half its content, then the guest goes
 			// and says so.
+			archive, content, _ := guestTar(t, filepath.Join(dest, "artifacts"))
 			return exec.CommandContext(t.Context(), "/bin/bash", "-c",
-				`cd "$1/artifacts" && /usr/bin/tar --no-mac-metadata -cf - . | head -c 3584; echo guest gone >&2; exit 1`, "archive", dest)
+				`head -c "$2" "$1"; echo guest gone >&2; exit 1`, "archive", archive, strconv.FormatInt(content+1024, 10))
 		}, k.recipient, "guest gone", io.ErrUnexpectedEOF},
 		"bad key": {func(t *testing.T) *exec.Cmd { return archiveCommand(t, unpackEmpty(t)) }, "ssh-rsa AAAA", "recipient", nil},
 	} {
@@ -371,6 +392,7 @@ func TestGuestArchiveFails(t *testing.T) {
 // unreadable) still ends its stream properly; the rest is kept and the
 // warning counted as a skipped entry.
 func TestGuestArchiveWarned(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	dir := filepath.Join(dest, "artifacts")
 	if err := os.WriteFile(filepath.Join(dir, "ok"), []byte("kept\n"), 0600); err != nil {
@@ -469,6 +491,7 @@ func TestGuestStreamAtCap(t *testing.T) {
 // TestGuestStderrBounded: a guest's diagnostics are kept for the error up
 // to a bound, and the command is never failed for writing more.
 func TestGuestStderrBounded(t *testing.T) {
+	t.Parallel()
 	var e guestStderr
 	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-c", `head -c 100000 /dev/zero | tr '\0' x >&2`)
 	cmd.Stderr = &e
@@ -483,6 +506,7 @@ func TestGuestStderrBounded(t *testing.T) {
 // TestArtifactsOnlyForCurrentRun: with no guest for the run, its artifacts
 // went with the guest.
 func TestArtifactsOnlyForCurrentRun(t *testing.T) {
+	t.Parallel()
 	b := &Backend{root: t.TempDir()}
 	for _, current := range []*run{nil, {id: "r-fedcba9876543210", guestDir: "/private/tmp/allmyram-x"}} {
 		b.current = current
@@ -507,6 +531,55 @@ func unpackEmpty(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return dest
+}
+
+// guestTar archives dir as the guest's tar does into a file and says where
+// in that stream the last entry's content starts and where the entries
+// end, which is where the end-of-archive marker starts, so a test can cut
+// the stream at either. Neither is fixed: bsdtar gives
+// an entry with extended attributes a pax header of its own, a block for
+// it and one for its data, and whether a file has any depends on the
+// machine (a Mac's processes can mark every file they make with
+// com.apple.provenance; a CI runner's files have none).
+func guestTar(t *testing.T, dir string) (archive string, lastContent, end int64) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/tar", "--no-mac-metadata", "-cf", "-", ".")
+	cmd.Dir = dir
+	stream, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("tar %s: %v", dir, err)
+	}
+	r := &countingReader{r: bytes.NewReader(stream)}
+	tr := tar.NewReader(r)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("read tar of %s: %v", dir, err)
+		}
+		// The reader reads only the blocks it needs, so what it has read is
+		// where this entry's content starts.
+		lastContent = r.n
+		end = lastContent + (h.Size+511)/512*512
+	}
+	archive = filepath.Join(t.TempDir(), "guest.tar")
+	if err := os.WriteFile(archive, stream, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return archive, lastContent, end
+}
+
+type countingReader struct {
+	r io.Reader
+	n int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func archiveCommand(t *testing.T, dest string) *exec.Cmd {
@@ -588,6 +661,7 @@ func groupAlive(pgid int) bool { return syscall.Kill(-pgid, 0) == nil }
 // TestGuestJobRunsInItsOwnGroup: the run script starts the job in a
 // process group of its own, children included, and records its id.
 func TestGuestJobRunsInItsOwnGroup(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	_, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & touch ready; sleep 30")
 	if pgid <= 1 || pgid == syscall.Getpgrp() {
@@ -601,6 +675,7 @@ func TestGuestJobRunsInItsOwnGroup(t *testing.T) {
 // TestGuestStopJob: stopping the job ends its whole group, the run script
 // records it ended by a signal, and the job's log gets no notice from bash.
 func TestGuestStopJob(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	run, pgid := startGuestJob(t, dest, "sh", "-c", "sleep 30 & touch ready; sleep 30")
 	stop := exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "50")
@@ -624,6 +699,7 @@ func TestGuestStopJob(t *testing.T) {
 // TestGuestStopJobKillsOneIgnoringTerm: a job that ignores TERM is killed
 // once the grace runs out.
 func TestGuestStopJobKillsOneIgnoringTerm(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	_, pgid := startGuestJob(t, dest, "sh", "-c", `trap "" TERM; touch ready; while :; do sleep 0.05; done`)
 	stop := exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3")
@@ -636,12 +712,32 @@ func TestGuestStopJobKillsOneIgnoringTerm(t *testing.T) {
 }
 
 func stopGuestJob(t *testing.T, dest string) error {
-	return exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3").Run()
+	return exec.CommandContext(t.Context(), "/bin/bash", "-ec", stopJobScript, "stopjob", dest, "3", "3").Run()
+}
+
+// TestStopJobScriptDefaultsWaitCountWithTwoArgs verifies that production's
+// 2-argument invocation of stopJobScript evaluates ${3:-50} cleanly under
+// bash -eu without an unbound-variable error.
+func TestStopJobScriptDefaultsWaitCountWithTwoArgs(t *testing.T) {
+	t.Parallel()
+	dest := unpackEmpty(t)
+	run, pgid := startGuestJob(t, dest, "sh", "-c", "touch ready; sleep 30")
+	stop := exec.CommandContext(t.Context(), "/bin/bash", "-euc", stopJobScript, "stopjob", dest, "3")
+	if out, err := stop.CombinedOutput(); err != nil {
+		t.Fatalf("2-arg stopJobScript under bash -eu: %v: %s", err, out)
+	}
+	if groupAlive(pgid) {
+		t.Fatal("the job's group is still running")
+	}
+	if err := run.Wait(); err != nil {
+		t.Fatalf("run script: %v", err)
+	}
 }
 
 // TestGuestStopJobBeforeItStarts: a stop that comes before the job starts
 // keeps it from starting, and it ends as one stopped by TERM would.
 func TestGuestStopJobBeforeItStarts(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	if err := stopGuestJob(t, dest); err != nil {
 		t.Fatalf("stop before the start: %v", err)
@@ -660,6 +756,7 @@ func TestGuestStopJobBeforeItStarts(t *testing.T) {
 // workspace keeps it from being unpacked, so no job runs, and leaves an
 // empty artifacts directory for the archive.
 func TestGuestStopJobBeforeTheWorkspace(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "guest")
 	if err := stopGuestJob(t, dest); err != nil {
 		t.Fatalf("stop before the workspace: %v", err)
@@ -677,6 +774,7 @@ func TestGuestStopJobBeforeTheWorkspace(t *testing.T) {
 // stopping. A started job whose group was not recorded, or whose record is
 // not a group id, can't be stopped.
 func TestGuestStopJobWithNoGroup(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	stop := func() error { return stopGuestJob(t, dest) }
 	run, _ := startGuestJob(t, dest, "touch", "ready")
@@ -702,17 +800,25 @@ func TestGuestStopJobWithNoGroup(t *testing.T) {
 	}
 }
 
-// fakeTart stands in for tart: it records each guest command's name and
-// runs it on this host, failing the one named in FAKE_TART_FAIL.
+// fakeTart stands in for tart: it lists no guests, records each guest
+// command's name and runs it on this host, failing the one named in
+// FAKE_TART_FAIL, hanging in the one in FAKE_TART_HANG (noted in the log
+// file's name with .hung added), and answering the
+// one in FAKE_TART_STUB with the contents of the file FAKE_TART_STUB_OUT.
+// The one in FAKE_TART_HANG_HELD hangs too, with a child of its own that
+// keeps its stdout open after it is killed, as a child of tart's could.
 func fakeTart(t *testing.T, fail string) (tart, log string) {
 	t.Helper()
 	dir := t.TempDir()
 	tart, log = filepath.Join(dir, "tart"), filepath.Join(dir, "calls")
 	script := `#!/bin/bash
+[ "$1" = list ] && { echo '[]'; exit 0; }
 [ "$1" = exec ] || exit 64
 echo "$6" >> "$FAKE_TART_LOG"
 [ "$6" = "$FAKE_TART_FAIL" ] && exit 1
-[ "$6" = "$FAKE_TART_HANG" ] && exec /bin/sleep 30
+[ "$6" = "$FAKE_TART_HANG" ] && { echo "$6" >> "$FAKE_TART_LOG.hung"; exec /bin/sleep 30; }
+[ "$6" = "$FAKE_TART_HANG_HELD" ] && { /bin/sleep 5 & wait; exit 1; }
+[ "$6" = "$FAKE_TART_STUB" ] && exec /bin/cat "$FAKE_TART_STUB_OUT"
 shift 2
 exec "$@"
 `
@@ -722,6 +828,8 @@ exec "$@"
 	t.Setenv("FAKE_TART_LOG", log)
 	t.Setenv("FAKE_TART_FAIL", fail)
 	t.Setenv("FAKE_TART_HANG", "")
+	t.Setenv("FAKE_TART_HANG_HELD", "")
+	t.Setenv("FAKE_TART_STUB", "")
 	return tart, log
 }
 
@@ -815,6 +923,7 @@ func TestArtifactsStopOutlivesItsDeadline(t *testing.T) {
 // TestGuestStopJobThatRemovedItsClaim: a job that removed the started
 // directory is still stopped by its recorded group.
 func TestGuestStopJobThatRemovedItsClaim(t *testing.T) {
+	t.Parallel()
 	dest := unpackEmpty(t)
 	_, pgid := startGuestJob(t, dest, "sh", "-c", `rmdir ../started; touch ready; sleep 30`)
 	if err := stopGuestJob(t, dest); err != nil {
@@ -828,6 +937,7 @@ func TestGuestStopJobThatRemovedItsClaim(t *testing.T) {
 // TestGuestStopJobMidUnpack: a stop that comes after the run's directory
 // is made, but before its artifacts directory, leaves one for the archive.
 func TestGuestStopJobMidUnpack(t *testing.T) {
+	t.Parallel()
 	dest := filepath.Join(t.TempDir(), "guest")
 	if err := os.Mkdir(dest, 0o700); err != nil {
 		t.Fatal(err)
@@ -837,5 +947,218 @@ func TestGuestStopJobMidUnpack(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dest, "artifacts")); err != nil || !info.IsDir() {
 		t.Errorf("no artifacts directory for the archive: %v", err)
+	}
+}
+
+// TestGuestListsProcessesBeforeTheJob: the run script lists the guest's
+// processes before it starts the job: the list holds processes already
+// running and not the job.
+func TestGuestListsProcessesBeforeTheJob(t *testing.T) {
+	t.Parallel()
+	dest := unpackEmpty(t)
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest, "sh", "-c", `printf %s $$ > jobpid; sleep 0.5`)
+	if err := runLogged(cmd, filepath.Join(t.TempDir(), "run.log")); err != nil {
+		t.Fatal(err)
+	}
+	jobPID, err := os.ReadFile(filepath.Join(dest, "work", "jobpid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := listedPIDs(t, filepath.Join(dest, "before.pids"))
+	if !listed[strconv.Itoa(os.Getpid())] {
+		t.Errorf("before.pids leaves out the test's own process %d", os.Getpid())
+	}
+	if listed[string(jobPID)] {
+		t.Errorf("before.pids holds the job's process %s", jobPID)
+	}
+}
+
+// TestGuestRunsTheJobWithoutAList: a list that can't be written (here a
+// directory stands where it goes) leaves no list, still runs the job, and
+// puts nothing in the job's log.
+func TestGuestRunsTheJobWithoutAList(t *testing.T) {
+	t.Parallel()
+	dest := unpackEmpty(t)
+	if err := os.Mkdir(filepath.Join(dest, "before.pids.new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "/bin/bash", "-ec", runScript, "run", dest, "touch", "ran")
+	logPath := filepath.Join(t.TempDir(), "run.log")
+	if err := runLogged(cmd, logPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "work", "ran")); err != nil {
+		t.Errorf("the job did not run: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "status")); err != nil || string(b) != "0" {
+		t.Errorf("status %q %v, want 0", b, err)
+	}
+	assertNoFile(t, filepath.Join(dest, "before.pids"))
+	assertLog(t, logPath, "", "")
+}
+
+func listedPIDs(t *testing.T, path string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pids := map[string]bool{}
+	for _, f := range strings.Fields(string(data)) {
+		pids[f] = true
+	}
+	return pids
+}
+
+// listEveryPIDBut writes a before.pids that holds every process ID macOS
+// can give (it never gives one above 99999) except those in unlisted, so
+// that only those count as new: a test measures only what it started,
+// whatever else this machine starts meanwhile.
+func listEveryPIDBut(t *testing.T, dest string, unlisted ...int) {
+	t.Helper()
+	var list bytes.Buffer
+	for pid := range 100000 {
+		if !slices.Contains(unlisted, pid) {
+			fmt.Fprintf(&list, "%5d\n", pid)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dest, "before.pids"), list.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// guestMemorySum runs memoryScript on this host as the guest would and
+// returns what it printed.
+func guestMemorySum(t *testing.T, dest string) string {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "/bin/bash", "-ec", memoryScript, "memory", dest).Output()
+	if err != nil {
+		t.Fatalf("memory script: %v", err)
+	}
+	return string(out)
+}
+
+func guestMemoryBytes(t *testing.T, dest string) int64 {
+	t.Helper()
+	said := guestMemorySum(t, dest)
+	n, err := strconv.ParseInt(strings.TrimSpace(said), 10, 64)
+	if err != nil {
+		t.Fatalf("memory script printed %q: %v", said, err)
+	}
+	return n
+}
+
+// residentBytes is the summed resident memory ps reports for the
+// processes which picks out: "-A" for every one, "-p", ID for one.
+func residentBytes(t *testing.T, which ...string) int64 {
+	t.Helper()
+	out, err := exec.CommandContext(t.Context(), "/bin/ps", append([]string{"-o", "rss="}, which...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum int64
+	for _, f := range strings.Fields(string(out)) {
+		kib, err := strconv.ParseInt(f, 10, 64)
+		if err != nil {
+			t.Fatalf("ps rss %q: %v", f, err)
+		}
+		sum += kib << 10
+	}
+	return sum
+}
+
+// TestGuestMemoryCountsOnlyNewProcesses: the sum covers a process that is
+// not on the list, at the resident size ps gives it, and none of those on
+// it.
+func TestGuestMemoryCountsOnlyNewProcesses(t *testing.T) {
+	t.Parallel()
+	dest := t.TempDir()
+	ready := filepath.Join(dest, "ready")
+	child := exec.Command("/usr/bin/perl", "-e", `$x = "a" x (64 << 20); open(F, ">", $ARGV[0]) or die; close F; sleep 30`, ready)
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the child never set up its memory")
+		}
+	}
+	held := residentBytes(t, "-p", strconv.Itoa(child.Process.Pid))
+	if held < 64<<20 {
+		t.Fatalf("the child holds %d bytes, want at least 64 MiB", held)
+	}
+	listEveryPIDBut(t, dest, child.Process.Pid)
+	sum := guestMemoryBytes(t, dest)
+	if sum < held*9/10 || sum > held*11/10 {
+		t.Fatalf("sum %d, want about the child's %d", sum, held)
+	}
+	if all := residentBytes(t, "-A"); sum >= all {
+		t.Fatalf("sum %d, want less than every process's %d", sum, all)
+	}
+	listEveryPIDBut(t, dest)
+	if sum := guestMemoryBytes(t, dest); sum != 0 {
+		t.Fatalf("with the child listed the sum is %d, want 0", sum)
+	}
+}
+
+// TestGuestMemoryLeavesOutItself: the measuring call's own bash, the ps
+// and awk it starts, and the processes that started that bash, which may
+// all have begun after the list, count for nothing; a new process that is
+// none of those counts. The program is fed a process table, since a real
+// one measured on this machine would count whatever else it starts.
+func TestGuestMemoryLeavesOutItself(t *testing.T) {
+	t.Parallel()
+	list := filepath.Join(t.TempDir(), "before.pids")
+	if err := os.WriteFile(list, []byte("    0\n    1\n  100\n  200\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// pid ppid rss, in KiB: 0, 1, 100 and 200 are on the list; 150 started
+	// the measuring bash 160, which started ps 170 and awk 171; the job 300
+	// and its child 301 are new.
+	table := `    0     0     1
+    1     0  1000
+  100     1  2000
+  150   100     4
+  160   150     8
+  170   160    16
+  171   160    32
+  200     1   256
+  300     1    64
+  301   300   128
+`
+	cmd := exec.CommandContext(t.Context(), "/usr/bin/awk", "-v", "self=160", "-v", "list="+list, memorySum)
+	cmd.Stdin = strings.NewReader(table)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(out), fmt.Sprintf("%d\n", (64+128)<<10); got != want {
+		t.Fatalf("sum %q, want %q: only the job and its child", got, want)
+	}
+}
+
+// TestGuestMemoryWithoutTheList: before the job starts there is no list,
+// and the script says nothing; nor does it for a list the job emptied or
+// wrote something other than process IDs into.
+func TestGuestMemoryWithoutTheList(t *testing.T) {
+	t.Parallel()
+	dest := t.TempDir()
+	if said := guestMemorySum(t, dest); said != "" {
+		t.Errorf("with no list the script printed %q, want nothing", said)
+	}
+	for _, list := range []string{"", "invalid\n", "    1\n  100\nx\n", "1 2\n"} {
+		if err := os.WriteFile(filepath.Join(dest, "before.pids"), []byte(list), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if said := guestMemorySum(t, dest); said != "" {
+			t.Errorf("with the list %q the script printed %q, want nothing", list, said)
+		}
 	}
 }

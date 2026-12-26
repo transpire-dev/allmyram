@@ -68,6 +68,22 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
         await #expect(throws: APIError.status(502, "the sink did not answer within 10s")) { try await client.run("k-faraway") }
     }
 
+    /// serve's `day_key_problem` on an error says a new day key mends it,
+    /// and which problem; the words alone never do.
+    @Test func saysWhenADayKeyProblemStoppedTheAnswer() async throws {
+        let (p, client, control) = try await startFake(scenario)
+        defer { Task { await p.stop() } }
+        try await control.route("GET /v1/runs/k-late/output", status: 502,
+                                body: #"{"error":"the day key has expired","day_key_problem":"ended"}"#)
+        await #expect(throws: APIError.dayKey(.ended, 502, "the day key has expired")) { try await client.output("k-late") }
+        try await control.route("GET /v1/runs/k-new/output", status: 502,
+                                body: #"{"error":"the laptop has no day key yet","day_key_problem":"missing"}"#)
+        await #expect(throws: APIError.dayKey(.missing, 502, "the laptop has no day key yet")) { try await client.output("k-new") }
+        try await control.route("GET /v1/runs/k-words/output", status: 502, body: #"{"error":"the day key has expired"}"#)
+        await #expect(throws: APIError.status(502, "the day key has expired")) { try await client.output("k-words") }
+        #expect(APIError.dayKey(.ended, 502, "the day key has expired").description == "serve answered 502: the day key has expired")
+    }
+
     @Test func isRefusedWithAnotherToken() async throws {
         let (p, client, _) = try await startFake(scenario)
         defer { Task { await p.stop() } }
@@ -121,6 +137,12 @@ func startFake(_ scenario: Scenario) async throws -> (ServeProcess, APIClient, F
         // own words; the request outlasts that so those words arrive.
         let c = APIClient(ready: Ready(listen: "127.0.0.1:4000", token: "t", version: "v"))
         #expect(c.outputRequest("k", from: OutputCursor()).timeoutInterval == 40)
+    }
+
+    @Test func theRunListWaitsLongerThanServeGivesTheSink() {
+        // serve gives the run list's sink 30 s too.
+        let c = APIClient(ready: Ready(listen: "127.0.0.1:4000", token: "t", version: "v"))
+        #expect(c.runsRequest(RunsQuery()).timeoutInterval == 40)
     }
 
     @Test func keepsAnIdWithASlashOneSegment() {

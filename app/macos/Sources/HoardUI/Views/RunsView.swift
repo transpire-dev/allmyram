@@ -8,31 +8,78 @@ import SwiftUI
 public struct RunsView: View {
     @Bindable var runs: RunsModel
     let warnings: [String]
-    /// Why the picture is not live; nil while it is.
+    /// Why the picture is not live; nil while it is, or when the day key
+    /// line says why.
     let notice: NoticeLine?
+    /// What is wrong with the day key, if anything: the line Renew Day Key
+    /// goes beside.
+    let dayKeyLine: NoticeLine?
+    /// Renew Day Key beside the day key line, when Hoard can run it.
+    let renewal: DayKeyRenewal.Status?
+    let renewDayKey: () -> Void
     let live: Bool
     let fixedClock: ViewClock?
     @Binding var inspectorShown: Bool
 
-    /// `clock` nil draws for the moment each change of the runs redraws
-    /// this view; previews give a fixed one.
-    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, live: Bool, clock: ViewClock?,
-                inspectorShown: Binding<Bool>) {
+    /// `clock` nil draws for the moment, again as `ClockTicks` says;
+    /// previews give a fixed one.
+    public init(runs: RunsModel, warnings: [String], notice: NoticeLine?, dayKeyLine: NoticeLine? = nil,
+                renewal: DayKeyRenewal.Status? = nil, renewDayKey: @escaping () -> Void = {},
+                live: Bool, clock: ViewClock?, inspectorShown: Binding<Bool>) {
         self.runs = runs
         self.warnings = warnings
         self.notice = notice
+        self.dayKeyLine = dayKeyLine
+        self.renewal = renewal
+        self.renewDayKey = renewDayKey
         self.live = live
         self.fixedClock = clock
         self._inspectorShown = inspectorShown
     }
 
     public var body: some View {
-        let clock = fixedClock ?? ViewClock()
-        return GeometryReader { pane in
+        Ticking(fixedClock, every: runs.tickInterval(live: live)) { clock in
+            table(clock)
+        }
+        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
+        .inspector(isPresented: $inspectorShown) {
+            GeometryReader { pane in
+                Ticking(fixedClock, every: runs.tickInterval(live: live)) { clock in
+                    RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock, live: live)
+                }
+                .frame(width: pane.size.width, height: pane.size.height)
+            }
+            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
+        }
+    }
+
+    private func table(_ clock: ViewClock) -> some View {
+        GeometryReader { pane in
             VStack(spacing: 0) {
-                RunFilters(runs: runs)
+                RunFilters(runs: runs, clock: fixedClock)
                 if let notice {
                     NoticeRow(notice)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
+                }
+                if let dayKeyLine {
+                    HStack(alignment: .firstTextBaseline) {
+                        NoticeRow(dayKeyLine)
+                        Spacer(minLength: 16)
+                        if let renewal {
+                            Button("Renew Day Key", action: renewDayKey)
+                                .controlSize(.small)
+                                .disabled(!renewal.canRenew)
+                                .accessibilityIdentifier("renewDayKeyRuns")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                }
+                ForEach(renewal?.lines ?? []) { line in
+                    NoticeRow(line)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 8)
@@ -54,35 +101,53 @@ public struct RunsView: View {
             }
             .frame(width: pane.size.width, height: pane.size.height)
         }
-        .frame(minWidth: 560, maxWidth: .infinity, maxHeight: .infinity)
-        .inspector(isPresented: $inspectorShown) {
-            GeometryReader { pane in
-                RunDetailView(run: runs.selectedRun, detail: runs.detail, clock: clock)
-                    .frame(width: pane.size.width, height: pane.size.height)
-            }
-            .inspectorColumnWidth(min: 360, ideal: 440, max: 700)
-        }
     }
 }
 
 /// The pop-ups that narrow the list, and how many runs are left.
 struct RunFilters: View {
     @Bindable var runs: RunsModel
+    /// nil draws for the moment; previews give a fixed one.
+    var clock: ViewClock? = nil
 
     var body: some View {
-        HStack(spacing: 14) {
-            Picker("Repository", selection: $runs.repo) {
+        // The bar whose end says most that fits: the count with how long
+        // the sink took, or "Waiting for the sink… 4s"; else the count, or
+        // the seconds alone beside the spinner. Judged on the whole bar, so
+        // the end never takes room the pop-ups need. The pop-ups are
+        // judged at their narrowest, and widen into what is left.
+        ViewThatFits(in: .horizontal) {
+            bar(.full)
+            bar(.plain)
+            bar(.short)
+        }
+    }
+
+    private func bar(_ form: RunCount.Form) -> some View {
+        HStack(spacing: 10) {
+            // Its choices say what it is, so it shows no label, leaving
+            // the narrowest pane room for the other three.
+            Picker("Since", selection: $runs.since) {
+                ForEach(RunsSince.allCases) { Text($0.title).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityIdentifier("runsSince")
+            // "Repo", as the list's column names it, so all four fit the
+            // narrowest pane.
+            Picker("Repo", selection: $runs.repo) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.repoChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(minWidth: 130, maxWidth: 220)
+            .frame(minWidth: 92, idealWidth: 92, maxWidth: 220)
+            .accessibilityIdentifier("runsRepo")
             Picker("Runner", selection: $runs.runner) {
                 Text("All").tag(String?.none)
                 Divider()
                 ForEach(runs.runnerChoices) { Text($0.title).tag(Optional($0.value)) }
             }
-            .frame(minWidth: 110, maxWidth: 200)
+            .frame(minWidth: 95, idealWidth: 95, maxWidth: 200)
             Picker("State", selection: $runs.outcome) {
                 Text("All").tag(RunOutcome?.none)
                 Divider()
@@ -92,17 +157,70 @@ struct RunFilters: View {
                     Text(o.title).tag(Optional(o))
                 }
             }
-            .frame(minWidth: 100, maxWidth: 180)
+            .frame(minWidth: 90, idealWidth: 90, maxWidth: 180)
             // The pop-ups take their full width before this takes any.
             Spacer(minLength: 0).layoutPriority(-1)
-            Text(runs.countText)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .lineLimit(1)
-                .fixedSize()
+            RunCount(runs: runs, clock: clock, form: form)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
+    }
+}
+
+/// The count at the end of the filter bar, or a spinner and how long the
+/// sink's figures have been awaited. While they are, it is drawn again
+/// from `waitShownAfter` into the wait, then each second.
+struct RunCount: View {
+    enum Form {
+        /// The count with the sink's time, or "Waiting for the sink… 4s".
+        case full
+        /// The count alone, or "Waiting for the sink… 4s".
+        case plain
+        /// The count alone, or the seconds alone.
+        case short
+    }
+
+    let runs: RunsModel
+    let clock: ViewClock?
+    let form: Form
+
+    var body: some View {
+        if let clock {
+            line(runs.countLine(clock.now))
+        } else if let since = runs.sinkAwaitedSince {
+            TimelineView(.periodic(from: since.addingTimeInterval(RunsModel.waitShownAfter), by: 1)) { context in
+                line(runs.countLine(context.date))
+            }
+        } else {
+            line(runs.countLine(Date()))
+        }
+    }
+
+    private func line(_ l: RunCountLine) -> some View {
+        HStack(spacing: 5) {
+            if l.waiting {
+                ProgressView().controlSize(.mini).accessibilityHidden(true)
+            }
+            // The tooltip says the sink's time in any form. The text stays
+            // a static text, whose label is what it shows, or while waiting
+            // one that does not change each second.
+            Text(text(l)).fixedSize()
+                .accessibilityLabel(Text(l.accessibilityLabel ?? text(l)))
+                .accessibilityValue(Text(l.accessibilityValue ?? ""))
+                .accessibilityIdentifier("runsCount")
+        }
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .lineLimit(1)
+        .help(l.help ?? "")
+    }
+
+    private func text(_ l: RunCountLine) -> String {
+        switch form {
+        case .full: l.withTime ?? l.text
+        case .plain: l.text
+        case .short: l.short ?? l.text
+        }
     }
 }
 
@@ -143,12 +261,23 @@ struct RunsTable: View {
             }
             .width(min: 96, ideal: 120, max: 280)
             TableColumn("Duration") { r in
-                Text(r.duration).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
-                    .help(r.duration)
+                Group {
+                    if let usual = r.usual {
+                        Text(r.elapsed) + Text(" " + usual).foregroundStyle(.secondary)
+                    } else {
+                        Text(r.elapsed)
+                    }
+                }
+                .monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
+                .help(r.duration)
             }
-            // "since 13:55 UTC", while not live, is cut short at the
-            // window's default width; its tooltip has it whole.
-            .width(64)
+            // Wide enough for "36m (usually 2m)", a run past its usual
+            // time, and "since 13:55 UTC", while not live. A Table gives a
+            // column less than its ideal width when the others' ideals
+            // fill the pane, so the minimum is what holds it. Longer text,
+            // as "1h04m (usually 12m)", is cut short; its tooltip has it
+            // whole.
+            .width(min: 116, ideal: 116, max: 160)
             TableColumn("Peak memory") { r in
                 Text(r.memory).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -164,21 +293,27 @@ public struct RunDetailView: View {
     let run: Run?
     let detail: RunDetailModel?
     let clock: ViewClock
+    /// Whether the picture is live: see `RunDetail`.
+    let live: Bool
     @State private var confirmingCancel = false
 
-    public init(run: Run?, detail: RunDetailModel?, clock: ViewClock) {
+    public init(run: Run?, detail: RunDetailModel?, clock: ViewClock, live: Bool = true) {
         self.run = run
         self.detail = detail
         self.clock = clock
+        self.live = live
     }
 
     public var body: some View {
         if let run, let detail {
-            content(run, detail, RunDetail(run, clock))
+            content(run, detail, RunDetail(run, clock, live: live))
                 // The run ID and whether it is from elsewhere too: a run
                 // selected before its output could be asked for gets its
                 // first page once it can be.
                 .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere)") { await detail.loadFirstPage(for: run) }
+                // Started again as the run's state changes; cancelled as
+                // another run is selected or the pane goes.
+                .task(id: "\(detail.runID) \(run.runId ?? "") \(run.elsewhere) \(run.state)") { await detail.follow(run) }
         } else {
             Text("Select a run to see its details and output.")
                 .foregroundStyle(.secondary)

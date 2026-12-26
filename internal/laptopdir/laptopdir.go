@@ -141,6 +141,12 @@ func DefaultConfigPath() (string, error) {
 	return filepath.Join(home, ".config", "allmyram", "client.json"), nil
 }
 
+// HoardAgentSocket is where the Hoard app's ssh-agent listens for the user
+// whose home directory is home.
+func HoardAgentSocket(home string) string {
+	return filepath.Join(home, "Library", "Application Support", "Hoard", "agent.sock")
+}
+
 // Command is the command line to tell the user to run on the laptop: allmyram
 // with subcommand sub and operands args, each quoted for the shell. It carries
 // --config PATH, placed after sub because flags must come before operands,
@@ -312,7 +318,9 @@ func (d Dir) OwnerPub() (ssh.PublicKey, error) {
 	path := DefaultsBeside(d.ConfigPath)(cfg.OwnerPublicKey, OwnerPubFile)
 	text, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("the laptop has no owner key (%w); run `%s` to set it up", err, Command(d.ConfigPath, "init", "--owner-key", "SHA256:..."))
+		// client.json is there, so plain init would refuse: the laptop has
+		// an owner, whose key is in Hoard or in another agent.
+		return nil, fmt.Errorf("this laptop's owner key file %s is missing (%w); put it back, or replace the owner key with `%s` (adding --owner-key SHA256:... and --agent-socket SOCKET for a key in another ssh-agent), which drops every runner and sink", path, err, Command(d.ConfigPath, "init", "--new-owner"))
 	}
 	if err != nil {
 		return nil, err
@@ -377,7 +385,7 @@ type RevocationsReset struct {
 // ErrDayKeyBusy is LockDayKey's error when its ctx ended while another
 // process held the day key lock. The error also wraps ctx's, but says only
 // this: nothing else was tried.
-var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for Touch ID")
+var ErrDayKeyBusy = errors.New("the day key is in use by another allmyram process, which may be waiting for you to approve a signature")
 
 // dayKeyBusy is ErrDayKeyBusy with the ctx error that ended the wait.
 type dayKeyBusy struct{ ctxErr error }
@@ -385,14 +393,52 @@ type dayKeyBusy struct{ ctxErr error }
 func (e dayKeyBusy) Error() string   { return ErrDayKeyBusy.Error() }
 func (e dayKeyBusy) Unwrap() []error { return []error{ErrDayKeyBusy, e.ctxErr} }
 
+// DayKeyProblem says why a command could not use the day key, when only a
+// new day key (`allmyram renew-day-key`) mends it. serve reports it as
+// day_key_problem, so Hoard can offer the renewal without reading the
+// error's words, which are for a terminal.
+type DayKeyProblem string
+
+const (
+	// DayKeyEnded: the day key, or the client certificate it signed, has ended.
+	DayKeyEnded DayKeyProblem = "ended"
+	// NoDayKey: the laptop has no day key yet.
+	NoDayKey DayKeyProblem = "missing"
+	// DayKeyBroken: the day key's files can't be used as they are.
+	DayKeyBroken DayKeyProblem = "broken"
+)
+
+// DayKeyError is an error that says text, for a person at a terminal, and
+// carries problem for DayKeyProblemOf.
+func DayKeyError(problem DayKeyProblem, text string) error { return dayKeyError{problem, text} }
+
+type dayKeyError struct {
+	problem DayKeyProblem
+	text    string
+}
+
+func (e dayKeyError) Error() string                { return e.text }
+func (e dayKeyError) DayKeyProblem() DayKeyProblem { return e.problem }
+
+// DayKeyProblemOf is the day key problem anywhere in err's chain: an error
+// with a DayKeyProblem method, as DayKeyError makes. "" when there is none.
+func DayKeyProblemOf(err error) DayKeyProblem {
+	var p interface{ DayKeyProblem() DayKeyProblem }
+	if errors.As(err, &p) {
+		return p.DayKeyProblem()
+	}
+	return ""
+}
+
 // dayKeyLockPoll is how often LockDayKey tries the lock again.
 const dayKeyLockPoll = 50 * time.Millisecond
 
 // LockDayKey takes DayKeyLock, as filelock.Lock does, but gives up when ctx
-// ends: another allmyram process holds that lock across a Touch ID prompt,
-// which may sit unanswered. It is for callers that never prompt and must
-// keep their caller's deadline, such as a sink query; the others wait with
-// filelock.Lock. Call unlock to release it.
+// ends: another allmyram process holds that lock while the owner key's agent
+// waits for the owner to approve a signature, which may sit unanswered. It
+// is for callers that never prompt and must keep their caller's deadline,
+// such as a sink query; the others wait with filelock.Lock. Call unlock to
+// release it.
 func (d Dir) LockDayKey(ctx context.Context) (unlock func(), err error) {
 	path := d.File(DayKeyLock)
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)

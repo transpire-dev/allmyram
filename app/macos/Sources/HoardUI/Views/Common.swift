@@ -47,7 +47,14 @@ public struct NoticeRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(line.text)
                     .fixedSize(horizontal: false, vertical: true)
-                if let d = line.detail {
+                if let c = line.detailCommands {
+                    // Commands the owner may copy into a terminal.
+                    Text(c.attributed)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                } else if let d = line.detail {
                     Text(d)
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -76,5 +83,30 @@ public struct StatusLabel: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(badge.words)
         .help(badge.words)
+    }
+}
+
+/// Draws `content` for the timeline's moment, again every `interval`, so
+/// relative times and running durations move on by themselves. A fixed
+/// clock, as previews and tests give, draws once.
+public struct Ticking<Content: View>: View {
+    let fixed: ViewClock?
+    let interval: TimeInterval
+    @ViewBuilder let content: (ViewClock) -> Content
+
+    public init(_ fixed: ViewClock?, every interval: TimeInterval, @ViewBuilder content: @escaping (ViewClock) -> Content) {
+        self.fixed = fixed
+        self.interval = interval
+        self.content = content
+    }
+
+    public var body: some View {
+        if let fixed {
+            content(fixed)
+        } else {
+            TimelineView(.periodic(from: .now, by: interval)) { context in
+                content(ViewClock(now: context.date))
+            }
+        }
     }
 }

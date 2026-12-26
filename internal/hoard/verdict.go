@@ -30,13 +30,14 @@ const CertWarning = 7 * 24 * time.Hour
 // judge is h's verdict and its problems, worst first: every problem that
 // makes it wrong (a runner lost, then a host certificate ended), then every
 // one that needs attention (a host certificate within CertWarning of its
-// end, then the sink not answering), runners before the sink. problems is
+// end, then an up runner whose memory left for new jobs is unknown because
+// it or the sink is older, then the sink not answering), runners before the sink. problems is
 // [] when there are none.
 //
 // A quiet runner is not a problem: one that sleeps when idle, like a
 // desktop, is quiet most of the day. The laptop's day key and client
 // certificate do not count either: they last a day. A new day key takes
-// the owner key's signature (Touch ID, as Secretive is set up), from
+// the owner key's signature, which its agent may ask the owner to approve, from
 // `allmyram renew-day-key` or a command such as `run`; the
 // queries only re-sign the client certificate from a valid one. A query an
 // expired day key stops shows as the sink not answering, in words that name
@@ -72,6 +73,11 @@ func judge(h Health) (verdict string, problems []Problem) {
 	}
 	if h.Sink.Name != "" {
 		cert("the sink "+h.Sink.Name+"'s", h.Sink.HostCert)
+	}
+	for _, r := range h.Runners {
+		if r.State == RunnerUp && r.HoardableBytes != nil && r.AvailableForJobsBytes == nil {
+			attention = append(attention, "how much memory "+r.Name+" has left for new jobs is unknown: it or the sink runs an older allmyram")
+		}
 	}
 	if s := h.Sink.SinkStatus; s.Asked && !s.Answered {
 		said := "did not answer"

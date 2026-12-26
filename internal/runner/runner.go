@@ -57,6 +57,7 @@ type Backend interface {
 }
 
 var _ Backend = warden.Client{}
+var _ LogRemover = warden.Client{}
 
 // Config is the runner's configuration, read by LoadConfig from a JSON file
 // (by default /etc/allmyram/runner.json). JSON names are in parentheses.
@@ -581,7 +582,8 @@ func (c Config) TailcatKeyFile() string { return filepath.Join(c.StateDir, "tail
 func (c Config) TelemetryDir() string { return filepath.Join(c.StateDir, "telemetry") }
 
 // SubmitRequest asks for one run of Job against a snapshot already pushed to
-// the runner. Submits that share a non-empty IdempotencyKey are one run.
+// the runner. Submits from one client key that share a non-empty
+// IdempotencyKey are one run.
 type SubmitRequest struct {
 	Job            job.Job `json:"job"`
 	Repo           string  `json:"repo"`     // the repo key: the repo's root commit SHA

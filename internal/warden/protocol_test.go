@@ -57,6 +57,8 @@ func TestRequestCount(t *testing.T) {
 		{request{Create: &CreateRequest{}, Stop: &StopRequest{}, Status: &StatusRequest{}, Start: &StartRequest{}, Healthcheck: &HealthcheckRequest{}}, 5},
 		{request{Artifacts: &ArtifactsRequest{}}, 1},
 		{request{Stop: &StopRequest{}, Artifacts: &ArtifactsRequest{}}, 2},
+		{request{RemoveLogs: &RemoveLogsRequest{}}, 1},
+		{request{Stop: &StopRequest{}, RemoveLogs: &RemoveLogsRequest{}}, 2},
 	} {
 		if got := tc.req.count(); got != tc.want {
 			t.Errorf("%+v: count %d, want %d", tc.req, got, tc.want)
@@ -148,5 +150,24 @@ func TestArtifactsRoundTrip(t *testing.T) {
 	var werr *Error
 	if !errors.As(err, &werr) || werr.Error() != "warden: run r-1 has no artifacts directory" || werr.Detail != "the run's artifacts directory is gone" {
 		t.Errorf("Artifacts refusal: err = %#v", err)
+	}
+}
+
+// RemoveLogs sends one RemoveLogsRequest; a refusal comes back as an *Error
+// with the warden's detail.
+func TestRemoveLogsRoundTrip(t *testing.T) {
+	client, sent := answerOnce(t, RemoveLogsResponse{})
+	if err := client.RemoveLogs(context.Background(), "r-0123456789abcdef"); err != nil {
+		t.Errorf("RemoveLogs: %v", err)
+	}
+	if req := <-sent; req.RemoveLogs == nil || req.RemoveLogs.RunID != "r-0123456789abcdef" || req.count() != 1 {
+		t.Errorf("RemoveLogs sent %+v", req)
+	}
+
+	client, _ = answerOnce(t, RemoveLogsResponse{Error: "warden: run r-1 still has pod sandbox p", Detail: "the run's sandbox is still there; stop it first"})
+	err := client.RemoveLogs(context.Background(), "r-1")
+	var werr *Error
+	if !errors.As(err, &werr) || werr.Error() != "warden: run r-1 still has pod sandbox p" || werr.Detail != "the run's sandbox is still there; stop it first" {
+		t.Errorf("RemoveLogs refusal: err = %#v", err)
 	}
 }

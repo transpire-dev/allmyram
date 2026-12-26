@@ -117,6 +117,30 @@ func TestReadSinceSkipsOlderWeeks(t *testing.T) {
 	}
 }
 
+func TestReadBeforeReadsOnlyTheWeeksBetween(t *testing.T) {
+	l, _ := openLedger(t)
+	writeWeek(t, l, week49, jsonLine(t, KindSubmit, week49, "w49"))
+	writeWeek(t, l, week50, "not json\n"+jsonLine(t, KindSubmit, week50, "w50"))
+	writeWeek(t, l, week51, "not json\n"+jsonLine(t, KindSubmit, week51, "w51"))
+	for _, c := range []struct {
+		since, before time.Time
+		want          string
+		skipped       int
+	}{
+		// Weeks from since's up to, not including, before's.
+		{week49.Add(48 * time.Hour), week51, "w49,w50", 1},
+		{time.Time{}, week50, "w49", 0},
+		{week50, week50.Add(24 * time.Hour), "", 0},
+		{week51, week49, "", 0},
+	} {
+		lines, skipped, unread, err := l.ReadBefore(c.since, c.before)
+		if err != nil || len(unread) != 0 || keys(lines) != c.want || skipped != c.skipped {
+			t.Errorf("ReadBefore(%v, %v) = %q, %d skipped, %v unread, %v; want %q, %d skipped",
+				c.since, c.before, keys(lines), skipped, unread, err, c.want, c.skipped)
+		}
+	}
+}
+
 func TestReadIgnoresOtherFiles(t *testing.T) {
 	l, _ := openLedger(t)
 	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
@@ -234,5 +258,43 @@ func TestReadKeepsTheFramesBeforeATruncatedOne(t *testing.T) {
 	}
 	if !slices.Equal(unread, []string{name}) {
 		t.Errorf("unread %v, want [%s]", unread, name)
+	}
+}
+
+// Stamps are equal while nothing is written, and differ after an append
+// and after compression.
+func TestStamps(t *testing.T) {
+	l, _ := openLedger(t)
+	l.now = func() time.Time { return week51 }
+	if s, err := l.Stamps(); err != nil || s != nil {
+		t.Fatalf("Stamps of a missing ledger = %v, %v; want none", s, err)
+	}
+	writeWeek(t, l, week50, jsonLine(t, KindSubmit, week50, "a"))
+	writeWeek(t, l, week51, jsonLine(t, KindSubmit, week51, "b"))
+	stamps := func() []FileStamp {
+		t.Helper()
+		s, err := l.Stamps()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	first := stamps()
+	if len(first) != 2 || first[0].Name != "2026-W50.jsonl" || first[1].Name != "2026-W51.jsonl" {
+		t.Fatalf("Stamps = %+v; want the two weeks by name", first)
+	}
+	if again := stamps(); !slices.Equal(first, again) {
+		t.Errorf("Stamps changed with nothing written: %+v, then %+v", first, again)
+	}
+	writeWeek(t, l, week51, jsonLine(t, KindEnded, week51, "b"))
+	appended := stamps()
+	if slices.Equal(first, appended) {
+		t.Errorf("Stamps did not change after an append: %+v", appended)
+	}
+	if err := l.CompressFinished(); err != nil {
+		t.Fatal(err)
+	}
+	if compressed := stamps(); slices.Equal(appended, compressed) || compressed[0].Name != "2026-W50.jsonl.zst" {
+		t.Errorf("Stamps after compression = %+v; want week 50 compressed", compressed)
 	}
 }

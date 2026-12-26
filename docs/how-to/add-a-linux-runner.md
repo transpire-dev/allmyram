@@ -120,7 +120,7 @@ up.
     ```
 
     If the name and the fingerprint match, type `y` or `yes`. Anything else
-    refuses the join. Touch ID asks only when the day key needs renewing. The host
+    refuses the join. The owner key asks you to approve only when the day key needs renewing. The host
     prints `joined`, and the laptop prints `smaug joined`.
 
 7. Wait for install to finish. It prints each unit's state, the allmyram

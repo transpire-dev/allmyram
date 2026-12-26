@@ -94,16 +94,7 @@ func installedConfig(t *testing.T) ServerConfig {
 func startTestWarden(t *testing.T) (Client, ServerConfig) {
 	t.Helper()
 	cfg := installedConfig(t)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, cfg) }()
-	t.Cleanup(func() {
-		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("Serve: %v", err)
-		}
-	})
-	waitFor(t, 5*time.Second, func() bool { _, err := os.Stat(cfg.Socket); return err == nil })
+	runServer(t, &cfg, func(ctx context.Context) error { return Serve(ctx, cfg) })
 	return Client{Socket: cfg.Socket}, cfg
 }
 
@@ -589,6 +580,100 @@ func TestProxyEnvironmentInGVisor(t *testing.T) {
 		if !strings.Contains(string(svc), line) {
 			t.Errorf("svc lacks %q; log:\n%s", line, svc)
 		}
+	}
+}
+
+// processView defines processes(who), which lists every process the
+// container can see in /proc, one line each: "<who> sees <pid>: <cmdline>".
+const processView = `
+import os
+
+def processes(who):
+    out = []
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                with open("/proc/%s/cmdline" % p, "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").replace(b"\n", b" ")
+                out.append("%s sees %s: %s" % (who, p, cmd.decode().strip()))
+            except OSError:
+                pass
+    return "\n".join(out)
+`
+
+// isolationService serves its processView on localhost:8080. Its last
+// argument names it in the job's /proc, should the job see it.
+const isolationService = processView + `
+from http.server import HTTPServer, BaseHTTPRequestHandler
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(processes("service").encode())
+
+HTTPServer(("127.0.0.1", 8080), Handler).serve_forever()
+`
+
+// isolationJob starts a marker process, asks the service over localhost what
+// it sees, and prints that and what the job sees itself.
+const isolationJob = processView + `
+import subprocess, time, urllib.request
+
+marker = subprocess.Popen(["sleep", "3601"])
+for _ in range(120):
+    try:
+        seen = urllib.request.urlopen("http://localhost:8080/", timeout=5).read().decode()
+        break
+    except OSError:
+        time.sleep(0.5)
+else:
+    raise SystemExit("service never answered on localhost:8080")
+print(seen, flush=True)
+print(processes("job"), flush=True)
+marker.kill()
+`
+
+// A service shares the job's network, so it answers on localhost, but not its
+// processes: a service often runs as root, and through /proc/<pid>/root it
+// could otherwise reach into the job's workspace, pads and artifacts.
+func TestServiceCannotSeeTheJobsProcessesInGVisor(t *testing.T) {
+	client, cfg := startTestWarden(t)
+	st, log := runToExit(t, client, cfg, job.Job{
+		Image:   "docker.io/library/python:3.13-alpine",
+		Command: []string{"python3", "-c", isolationJob},
+		Limits:  limits(256),
+		Services: []job.Service{{
+			Name: "svc", Image: "docker.io/library/python:3.13-alpine",
+			Command: &[]string{"python3", "-c", isolationService, "isolation-service-marker"},
+		}},
+	})
+	if st.ExitCode != 0 {
+		t.Fatalf("exit %d (%s), want 0; log:\n%s", st.ExitCode, st.Reason, log)
+	}
+	sees := func(who, what string) bool {
+		for line := range strings.Lines(log) {
+			if strings.Contains(line, " "+who+" sees ") && strings.Contains(line, what) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range []struct {
+		who, what string
+		want      bool
+	}{
+		{"service", "isolation-service-marker", true},
+		{"service", "sleep 3601", false},
+		{"job", "sleep 3601", true},
+		{"job", "isolation-service-marker", false},
+	} {
+		if got := sees(c.who, c.what); got != c.want {
+			t.Errorf("%s sees %q = %v, want %v", c.who, c.what, got, c.want)
+		}
+	}
+	if t.Failed() {
+		t.Logf("log:\n%s", log)
 	}
 }
 

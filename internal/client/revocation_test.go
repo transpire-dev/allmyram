@@ -58,6 +58,7 @@ func (a archivingBackend) Artifacts(ctx context.Context, r warden.ArtifactsReque
 // laptop's trust exchange delivers the revocation, through the same
 // OnRevoked wiring cmd/allmyram's runner has.
 func TestRevocationDeletesArtifacts(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	// The rig's runner, replaced by one whose runs keep archives.
 	g.mu.Lock()
@@ -66,7 +67,7 @@ func TestRevocationDeletesArtifacts(t *testing.T) {
 	g.mu.Unlock()
 	old.Close()
 	g.runnerCfg.ArtifactsRoot = filepath.Join(filepath.Dir(g.runnerCfg.StateDir), "artifacts")
-	g.start(runner.New(g.runnerCfg, archivingBackend{g.backend, g.runnerCfg.StagingRoot}))
+	g.start(g.newRunner(archivingBackend{g.backend, g.runnerCfg.StagingRoot}))
 
 	// A run from the laptop puts a snapshot on the runner for the two runs
 	// under test.

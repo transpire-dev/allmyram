@@ -66,7 +66,7 @@ public struct RunnerRow: Sendable, Hashable, Identifiable {
         }
         lastHeartbeat = r.lastHeartbeat.map { "\(Format.relative($0.date, clock)), at \(Format.clock($0.date, clock))" } ?? "–"
         // Only an up runner's figure is now; a quiet or lost one's is old.
-        hoardable = r.state == .up ? r.hoardableBytes.map(Format.bytes) ?? "–" : "–"
+        hoardable = r.state == .up ? r.availableForJobsBytes.map(Format.bytes) ?? "–" : "–"
         let n = r.activeRuns.count
         if r.state == .up || r.state == nil {
             activeRuns = n == 0 ? "none" : "\(n) running"
@@ -104,6 +104,8 @@ public struct HoardOverview: Sendable, Hashable {
     public var sink: SinkRow?
     public var dayKey: CertLine?
     public var clientCert: CertLine?
+    /// Renew Day Key on the day key's row, and what the renewal says.
+    public var renewal: DayKeyRenewal.Status
     /// "allmyram serve v0.1.0", or what it is doing.
     public var serve: String
     /// Hoard's own version, then serve's line: what a report of a problem
@@ -111,10 +113,13 @@ public struct HoardOverview: Sendable, Hashable {
     public var versions: String { [app, serve].compactMap { $0 }.joined(separator: " · ") }
     private let app: String?
 
-    public init(_ p: HoardPicture, _ clock: ViewClock, app: String? = AppVersion.current) {
+    public init(_ p: HoardPicture, _ clock: ViewClock, app: String? = AppVersion.current,
+                renewal: DayKeyRenewal.Status = .unavailable) {
         self.app = app
-        problems = Verdicts.lines(p)
-        headline = Verdicts.headline(p)
+        self.renewal = renewal
+        problems = Verdicts.lines(p, clock, hoardRenews: renewal.available)
+        // The day key's row below says when it ended, beside Renew Day Key.
+        headline = Verdicts.headline(p, clock, dayKeyDetail: false, hoardRenews: renewal.available)
         let live = p.isLive
         if p.health != nil, let t = p.newestNews {
             asOf = (live ? "Live, as of " : "Not live; as of ") + Format.clock(t.date, clock)
@@ -133,7 +138,13 @@ public struct HoardOverview: Sendable, Hashable {
             let st = s.status
             let words: String
             let mark: Mark
-            if st.answered {
+            if p.dayKeyProblem != nil || (st.asked && st.dayKeyProblem != nil) {
+                // The head of the tab says why, and the day key's row offers
+                // the renewal; serve's words send the owner to a terminal.
+                // A Health from before the stream was lost to it still says
+                // the sink answered.
+                (words, mark) = ("could not be asked", Mark(Symbols.attention, .attention))
+            } else if st.answered {
                 (words, mark) = ("answered", Mark(Symbols.runnerUp, .ok))
             } else if st.asked {
                 (words, mark) = (st.error ?? "did not answer", Mark(Symbols.attention, .attention))

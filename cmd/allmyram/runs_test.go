@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -156,8 +157,10 @@ func TestRunsJSON(t *testing.T) {
 			t.Errorf("run %d state %q, want %q", i, r.State, state)
 		}
 	}
-	if list.Sink.Asked || list.Sink.Error != "" || list.Sink.Skipped != "not asked (--no-sink)" {
-		t.Errorf("sink %+v, want not asked (--no-sink)", list.Sink)
+	// This laptop has no sink, which the ledger's list says whatever
+	// --no-sink asks.
+	if list.Sink.Asked || list.Sink.Error != "" || list.Sink.Skipped != "the laptop has no sink" {
+		t.Errorf("sink %+v, want the laptop has no sink", list.Sink)
 	}
 }
 
@@ -166,6 +169,7 @@ func TestRunsFilters(t *testing.T) {
 	threeRuns(t, config)
 	appendLines(t, config, submitted(26*time.Hour, "k-old", "alpha", "rk1", "old"))
 	appendLines(t, config, submitted(50*time.Hour, "k-older", "alpha", "rk1", "older"))
+	appendLines(t, config, submitted(60*24*time.Hour, "k-oldest", "alpha", "rk1", "oldest"))
 	startedOnly := startedLine(10*time.Minute, "k-live", "run-live", "alpha")
 	appendLines(t, config, startedOnly)
 
@@ -200,6 +204,9 @@ func TestRunsFilters(t *testing.T) {
 	}
 	if got := count("--since", "2d"); got != 5 {
 		t.Errorf("--since 2d lists %d runs, want 5", got)
+	}
+	if got := count("--since", "all"); got != 7 { // k-oldest too, from a week months back
+		t.Errorf("--since all lists %d runs, want 7", got)
 	}
 }
 
@@ -388,6 +395,33 @@ func TestRunsRefusedSubmit(t *testing.T) {
 	}
 }
 
+// A run whose ending has usage with a peak of 0 measured nothing: its
+// MEMORY is -, never 0 B.
+func TestRunsShowsNoMemoryForARunThatMeasuredNone(t *testing.T) {
+	config := ledgerConfig(t)
+	end := endedLine(4*time.Minute, "run-mac", "Completed", 0)
+	end.End.Usage = &ledger.Usage{}
+	appendLines(t, config,
+		submitted(6*time.Minute, "k-mac", "macbook", "rk", "swift", "test"),
+		startedLine(5*time.Minute, "k-mac", "run-mac", "macbook"),
+		end,
+	)
+	code, out, errs := runsCmd(t, config)
+	if code != 0 || errs != "" {
+		t.Fatalf("code %d, stderr %q", code, errs)
+	}
+	rows := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	if len(rows) != 2 {
+		t.Fatalf("want a header and one row:\n%s", out)
+	}
+	f := strings.Fields(rows[1])
+	// WHEN is two fields; then RUNNER, STATE two, RUN, TIME, MEMORY,
+	// ARTIFACTS, REPO, COMMAND two.
+	if len(f) != 12 || f[7] != "-" {
+		t.Errorf("row %q; want MEMORY -", rows[1])
+	}
+}
+
 // REPO is the repo's name from its origin, else from its path, else -.
 func TestRunsRepoName(t *testing.T) {
 	for _, c := range []struct {
@@ -437,8 +471,12 @@ func TestRunsRepoName(t *testing.T) {
 
 func TestRunsEmpty(t *testing.T) {
 	code, out, errs := runsCmd(t, ledgerConfig(t))
-	if code != 0 || out != "" || !strings.Contains(errs, "no runs in the last 24h") {
+	if code != 0 || out != "" || errs != "no runs in the last 24h\n" {
 		t.Errorf("code %d, stdout %q, stderr %q", code, out, errs)
+	}
+	code, out, errs = runsCmd(t, ledgerConfig(t), "--since", "all")
+	if code != 0 || out != "" || errs != "no runs\n" {
+		t.Errorf("--since all: code %d, stdout %q, stderr %q; want no runs", code, out, errs)
 	}
 }
 
@@ -676,7 +714,7 @@ func tableRunList() hoard.RunList {
 func printedRows(t *testing.T, list hoard.RunList) (map[string]string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	if code := printRuns(&out, &errOut, list, false); code != 0 {
+	if code := printRuns(&out, &errOut, list, false, fixedSeen); code != 0 {
 		t.Fatalf("code %d, stderr %q", code, errOut.String())
 	}
 	rows := map[string]string{}
@@ -725,6 +763,19 @@ func TestPrintRunsTable(t *testing.T) {
 	}
 }
 
+// A running run whose live memory is 0 has not been measured yet, as a
+// native macOS run before its first sample: its MEMORY is -, never 0 B.
+func TestPrintRunsShowsNoLiveMemoryBeforeTheFirstMeasurement(t *testing.T) {
+	list := tableRunList()
+	list.Runs[1].Live.MemoryBytes = 0
+	rows, _ := printedRows(t, list)
+	f := strings.Fields(rows["r-00000000000000a1"])
+	// WHEN two fields, RUNNER, STATE, RUN, TIME, MEMORY, ...
+	if len(f) < 7 || f[6] != "-" {
+		t.Errorf("running run's row %q; want - for its memory", rows["r-00000000000000a1"])
+	}
+}
+
 func TestRunDuration(t *testing.T) {
 	for _, c := range []struct {
 		seconds float64
@@ -742,7 +793,7 @@ func TestRunDuration(t *testing.T) {
 func TestPrintRunsEmptyJSON(t *testing.T) {
 	var out, errOut bytes.Buffer
 	list := hoard.RunList{Runs: []hoard.Run{}, Ledger: hoard.LedgerStatus{UnreadFiles: []string{}}, Sink: hoard.SinkStatus{Skipped: "the laptop has no sink"}}
-	if code := printRuns(&out, &errOut, list, true); code != 0 || errOut.String() != "" {
+	if code := printRuns(&out, &errOut, list, true, fixedSeen); code != 0 || errOut.String() != "" {
 		t.Fatalf("code %d, stderr %q", code, errOut.String())
 	}
 	if !strings.Contains(out.String(), `"runs":[]`) {
@@ -761,7 +812,7 @@ func TestPrintRunsUnreadableLedger(t *testing.T) {
 		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
 	}
 	var out, errOut bytes.Buffer
-	if code := printRuns(&out, &errOut, list, false); code != 0 {
+	if code := printRuns(&out, &errOut, list, false, fixedSeen); code != 0 {
 		t.Fatalf("code %d", code)
 	}
 	if !strings.Contains(out.String(), "r-00000000000000d1") {
@@ -776,7 +827,7 @@ func TestPrintRunsSaysWhenTheSinkDidNotAnswer(t *testing.T) {
 	stderrOf := func(list hoard.RunList) string {
 		t.Helper()
 		var out, errOut bytes.Buffer
-		if code := printRuns(&out, &errOut, list, false); code != 0 {
+		if code := printRuns(&out, &errOut, list, false, fixedSeen); code != 0 {
 			t.Fatalf("code %d", code)
 		}
 		return errOut.String()
@@ -788,7 +839,7 @@ func TestPrintRunsSaysWhenTheSinkDidNotAnswer(t *testing.T) {
 		t.Errorf("stderr %q, want %q", got, want)
 	}
 
-	busy := "the day key is in use by another allmyram process, which may be waiting for Touch ID; 100 runs were not asked about"
+	busy := "the day key is in use by another allmyram process, which may be waiting for you to approve a signature; 100 runs were not asked about"
 	list.Sink = hoard.SinkStatus{Name: "collector", Asked: true, DayKeyBusy: true, Error: busy}
 	if got, want := stderrOf(list), "allmyram runs: the sink could not be asked, so this is the ledger alone: "+busy+"\n"; got != want {
 		t.Errorf("day key busy: stderr %q, want %q", got, want)
@@ -810,7 +861,7 @@ func TestPrintRunsJSON(t *testing.T) {
 	list := tableRunList()
 	list.Sink = hoard.SinkStatus{Name: "collector", Asked: true, Error: "the sink did not answer within 10s"}
 	var out, errOut bytes.Buffer
-	if code := printRuns(&out, &errOut, list, true); code != 0 {
+	if code := printRuns(&out, &errOut, list, true, fixedSeen); code != 0 {
 		t.Fatalf("code %d", code)
 	}
 	got := decodeRunList(t, out.String())
@@ -867,7 +918,7 @@ func TestPrintRunsCleansCells(t *testing.T) {
 		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
 	}
 	var out, errOut bytes.Buffer
-	printRuns(&out, &errOut, list, false)
+	printRuns(&out, &errOut, list, false, fixedSeen)
 	if strings.ContainsRune(out.String(), 0x1b) || !strings.Contains(out.String(), "al pha") {
 		t.Errorf("table %q; want the escape shown as a space", out.String())
 	}
@@ -904,10 +955,82 @@ func TestRunsShowsArtifacts(t *testing.T) {
 	}
 
 	var out, errOut bytes.Buffer
-	if code := printRuns(&out, &errOut, list, true); code != 0 {
+	if code := printRuns(&out, &errOut, list, true, fixedSeen); code != 0 {
 		t.Fatalf("code %d, stderr %q", code, errOut.String())
 	}
 	if want := `"artifacts":{"files":3,"bytes":2048,"expires":"2026-12-16T13:30:00.123456789Z"}`; !strings.Contains(out.String(), want) {
 		t.Errorf("--json lacks %s: %s", want, out.String())
+	}
+}
+
+// usualRunList holds four runs whose usual time is 2m, at fixedSeen: one
+// running past its overdue_at, one running not yet past it, one the ledger
+// alone has as started past it, and one ended.
+func usualRunList() hoard.RunList {
+	submit := &ledger.Submit{RepoPath: "/home/me/src/proj", RepoKey: "rk", Command: []string{"make", "test"}}
+	run := func(id, state string, started time.Time) hoard.Run {
+		submitted := started.Add(-10 * time.Second)
+		return hoard.Run{
+			Run:          ledger.Run{Key: "k-" + id, RunID: id, Runner: "alpha", State: state, Submitted: &submitted, Started: &started, Submit: submit},
+			UsualSeconds: ptr(120.0), OverdueAt: &hoard.Time{Time: started.Add(7 * time.Minute)},
+		}
+	}
+	over := run("r-0000000000000001", hoard.StateRunning, fixedSeen.Add(-36*time.Minute))
+	over.DurationSeconds = ptr(36 * 60.0)
+	under := run("r-0000000000000002", hoard.StateRunning, fixedSeen.Add(-6*time.Minute))
+	under.DurationSeconds = ptr(6 * 60.0)
+	started := run("r-0000000000000003", ledger.StateStarted, fixedSeen.Add(-36*time.Minute))
+	ended := run("r-0000000000000004", ledger.StateEnded, fixedSeen.Add(-time.Hour))
+	ended.OverdueAt, ended.DurationSeconds = nil, ptr(40*60.0)
+	ended.End = &ledger.End{Reason: "Completed", From: ledger.FromClient}
+	return hoard.RunList{
+		Runs:   []hoard.Run{over, under, started, ended},
+		Ledger: hoard.LedgerStatus{UnreadFiles: []string{}},
+		Sink:   hoard.SinkStatus{Name: "collector", Asked: true, Answered: true},
+	}
+}
+
+func TestPrintRunsUsualTime(t *testing.T) {
+	rows, errs := printedRows(t, usualRunList())
+	if errs != "" {
+		t.Errorf("stderr %q", errs)
+	}
+	// TIME is the cell after the run ID.
+	timeOf := func(id string) string {
+		_, after, _ := strings.Cut(rows[id], id)
+		cells := regexp.MustCompile(`\s{2,}`).Split(strings.TrimSpace(after), -1)
+		return cells[0]
+	}
+	for id, want := range map[string]string{
+		"r-0000000000000001": "36m (usually 2m)",
+		"r-0000000000000002": "6m",
+		// The sink has not said it runs: it may have ended unseen.
+		"r-0000000000000003": "-",
+		"r-0000000000000004": "40m",
+	} {
+		if got := timeOf(id); got != want {
+			t.Errorf("%s: TIME %q; want %q, in row %q", id, got, want, rows[id])
+		}
+	}
+	for _, row := range rows {
+		for _, word := range []string{"overdue", "warning", "attention", "slow"} {
+			if strings.Contains(row, word) {
+				t.Errorf("row %q says %q", row, word)
+			}
+		}
+	}
+}
+
+func TestPrintRunsUsualTimeJSON(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := printRuns(&out, &errOut, usualRunList(), true, fixedSeen); code != 0 || errOut.String() != "" {
+		t.Fatalf("code %d, stderr %q", code, errOut.String())
+	}
+	// 14:07 less 36m is 13:31; with 7m, 13:38.
+	if want := `"usual_seconds":120,"overdue_at":"2026-12-15T13:38:00.000000000Z"`; !strings.Contains(out.String(), want) {
+		t.Errorf("stdout %s lacks %s", out.String(), want)
+	}
+	if want := `"duration_seconds":2400,"usual_seconds":120}`; !strings.Contains(out.String(), want) {
+		t.Errorf("stdout %s lacks the ended run's %s", out.String(), want)
 	}
 }

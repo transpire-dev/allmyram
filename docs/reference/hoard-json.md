@@ -44,7 +44,9 @@ these besides. A field that does not apply is left out.
 | `elsewhere` | `true` for a run the sink knows and this laptop's ledger does not: it was sent from another machine, so it has no `submit`. Left out otherwise, and also when the ledger could not be read whole, since then the laptop cannot tell where a run came from |
 | `live` | for a `running` or `unknown` run, the run's reading in its runner's latest heartbeat: `seen` (that heartbeat's time), `age_seconds` (seconds since it, by the sink's clock), `memory_bytes` and `cpu_seconds` |
 | `duration_seconds` | how long the run took: `end.sink.finished` minus `end.sink.created` when the sink's ending has them; else `ended` minus `started`; for a `running` run, the laptop's clock minus `started`. Left out otherwise, as for an `unknown` run |
-| `peak_memory_bytes` | an `ended` run's peak memory, `end.usage.memory_peak_bytes`, when its ending has usage. Left out otherwise; a `running` or `unknown` run's memory so far is `live.memory_bytes` |
+| `peak_memory_bytes` | an `ended` run's peak memory, `end.usage.memory_peak_bytes`, when its ending has usage with a peak above 0. For a native macOS run it is the largest sampled sum of guest process memory, as the [Mac runner reference](mac-runner.md#native-macos-jobs) says. Left out otherwise, since a peak of 0 was not measured; a `running` or `unknown` run's memory so far is `live.memory_bytes` |
+| `usual_seconds` | how long the same command usually takes, in seconds: the median of its history, as [below](#usual-time). Left out when it has too little history, and for a run from elsewhere. An `ended` run keeps it |
+| `overdue_at` | when the run, if the sink says it is still running, has run well past its usual time, as below: its `started` plus the threshold. Left out with `usual_seconds`, and for a run that has ended or has no `started` |
 
 An ending the sink gave has `end.from` `sink` and an `end.sink` object with
 `created`, `finished`, `memory_limit_bytes`, `used_gib_minutes`,
@@ -101,12 +103,51 @@ A run from another machine is listed only while it is `running` or
 | `name` | the sink's name in `client.json`, read from the laptop's own files, so it is there with `--no-sink` too; left out when the laptop has no sink or those files cannot name it |
 | `asked` | whether the laptop set out to ask the sink: `false` with `--no-sink` or when the laptop has no sink. It is `true` when the day key was busy, though the query then stopped before it reached the sink |
 | `answered` | whether every query answered |
-| `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for Touch ID; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
+| `day_key_busy` | `true` when the sink could not be asked because another `allmyram` process held the day key, as while it waits for you to approve a signature; `asked` is then `true`, `answered` `false`, and `error` says so. `false` otherwise |
+| `day_key_problem` | why the sink could not be asked when it was the laptop's day key, which only a new one (`allmyram renew-day-key`) mends: `ended` when the day key, or the client certificate it signed, has ended; `missing` when the laptop has no day key yet; `broken` when the day key's files can't be used as they are. `asked` is then `true`, `answered` `false`, and `error` says so. Left out otherwise |
 | `too_old` | `true` when the sink is too old for what the laptop asked of it: the `query` command behind `runs` and `hoard`, or `watch`'s `follow`. `asked` is then `true`, `answered` `false`, and `error` says so. Left out otherwise |
-| `error` | why the sink's part is missing, in words, whether the query stopped before it reached the sink or the sink did not answer. Read it as words for a person; test `day_key_busy` to tell a busy day key, and `too_old` to tell a sink too old. Those an owner will meet: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`), `the day key is in use by another allmyram process, which may be waiting for Touch ID` (with `day_key_busy` true), or `the sink did not answer within 10s`, each perhaps ending with how many runs were not asked about when an earlier batch was answered; or a fault in the laptop's own files, such as a missing `owner.pub` beside `client.json`. Present only when `asked` is true and `answered` false |
-| `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config. Present only when `asked` is false |
+| `error` | why the sink's part is missing, in words, whether the query stopped before it reached the sink or the sink did not answer. Read it as words for a person; test `day_key_busy` to tell a busy day key, `day_key_problem` one a renewal mends, and `too_old` to tell a sink too old. Those an owner will meet: an older sink's `the sink is too old to answer queries; upgrade it`, the sink's DuckDB line, `the sink is busy with other queries; try again`, an expired day key's (naming `allmyram renew-day-key`, with `day_key_problem` `ended`), `the day key is in use by another allmyram process, which may be waiting for you to approve a signature` (with `day_key_busy` true), or `the sink did not answer within 10s` (`within 30s` in a list from `GET /v1/runs`, which gives the sink 30 seconds; `allmyram runs`, `allmyram hoard` and `GET /v1/hoard` give it 10), each perhaps ending with how many runs were not asked about when an earlier batch was answered; or a fault in the laptop's own files, such as a missing `owner.pub` beside `client.json`. Present only when `asked` is true and `answered` false |
+| `skipped` | why the sink was not asked, in words: `not asked (--no-sink)`, or `the laptop has no sink`, also when it has no client config and with `--no-sink`. Present only when `asked` is false |
 
 A reader warns only when `asked` is true and `answered` false.
+
+### Usual time
+
+A run's history is the earlier runs in this laptop's ledger with the same
+repo (`submit.repo_key`), the same `submit.target`, the same `runner` and
+the same command, every argument equal, that completed (`end.reason`
+`Completed`) with exit code 0 and have a duration, submitted before the
+run and no more than 30 days before it; the newest ten of them. A run whose
+command was cut short in the ledger (`submit.command_truncated`), or has
+none, has no history and is in none. A refused, failed, cancelled or
+timed-out run is in no history. The runner is part of the match because the
+same command can take different times on different machines.
+
+With fewer than five runs in its history a run has no usual time, and
+neither `usual_seconds` nor `overdue_at`. Otherwise:
+
+- `usual_seconds` is the median of their durations, each as
+  `duration_seconds` gives it.
+- The threshold is the later of Tukey's upper fence over the durations,
+  Q3 + 1.5 × (Q3 − Q1), and the median plus 5 minutes. Quartiles are taken
+  by linear interpolation between the sorted durations, at position
+  p × (n − 1) counting from 0. The fence follows the job's own spread, and
+  one long run in the history barely moves it: nine runs of 2 minutes and
+  one of 50 give a fence of 2 minutes. The 5 minutes keep a job that always
+  takes the same time from being marked a second past it, so that job is
+  marked at 7 minutes.
+- A run has run past its usual time when its `state` is `running` and the
+  laptop's clock is after `overdue_at`. A `started` run is not marked,
+  since it may have ended without this laptop seeing it, as a detached run
+  can; nor an `unknown` run. A viewer compares `overdue_at` with its own
+  clock, so the mark appears without a new event.
+
+The mark is for information. It changes no verdict and no exit status, and
+nothing stops the run.
+
+`runs` reads the ledger weeks before its window that the history of its runs
+reaches. A file among those weeks that cannot be read is not reported in
+`ledger`: the runs have less history.
 
 ## `Health`
 
@@ -115,6 +156,7 @@ A reader warns only when `asked` is true and `answered` false.
 | `time` | the laptop's clock when it asked |
 | `verdict` | `ok`, `attention` or `wrong`: the hoard in one word, as [below](#verdict); the worst `level` in `problems`, or `ok` when there are none |
 | `problems` | why, worst first, each `{"level":"wrong","text":"…"}`: `level` is `wrong` or `attention`, `text` a sentence for a person; `[]` when the verdict is `ok` |
+| `notes` | each run of this laptop's the sink lists as running on an up runner that has run past its [usual time](#usual-time), newest first, as `{"run_id":"…","runner":"alpha","text":"r-… on alpha has run 36m; it usually takes 2m"}`; `text` is a sentence for a person. They change neither `verdict` nor `problems`. `[]` when there are none. Left out when they could not be checked: the sink was asked and did not answer, or the ledger of the last 8 days could not be read whole (it could not be listed, a file could not be read, or a line was skipped), or a file of the weeks before them that those runs' history reaches could not be read (a skipped line there costs at most one run of history, and does not count); then nothing is said either way. Left out of a snapshot's `health` on the event stream too: its `run` events carry `overdue_at` instead |
 | `runners` | every runner in `client.json`, by name |
 | `sink` | the sink: the fields of `RunList`'s `sink`, and `host_cert` |
 | `laptop` | `day_key` and `client_cert`, each a certificate as below |
@@ -124,18 +166,20 @@ A reader warns only when `asked` is true and `answered` false.
 | Verdict | When |
 |---|---|
 | `wrong` | a runner is `lost`, or a runner's or the sink's host certificate has ended |
-| `attention` | nothing is wrong, but a host certificate ends within 7 days, or the sink was asked and did not answer |
+| `attention` | nothing is wrong, but a host certificate ends within 7 days, an up runner's memory left for new jobs is unknown because it or the sink is older, or the sink was asked and did not answer |
 | `ok` | neither |
 
 `problems` has one entry for each, everything `wrong` first, then
 everything that needs `attention`; within each, lost runners, then
-certificates, runners before the sink, then the sink not answering. Their
+certificates, runners before the sink, then runners whose memory left for
+new jobs is unknown, then the sink not answering. Their
 `text`, with times in UTC and the date when it is not the day of `time`:
 
 - `alpha is lost, with 2 runs in flight when last seen 14:02 UTC`
 - `alpha's certificate expired 2026-12-12 09:00 UTC`
 - `alpha's certificate expires in 3 days` (`in 1 day`, `within a day`)
 - `the sink collector's certificate expires in 3 days`
+- `how much memory alpha has left for new jobs is unknown: it or the sink runs an older allmyram`
 - `the sink did not answer: ` and the sink's `error`; with `day_key_busy`,
   `the sink could not be asked: ` and the same
 
@@ -143,8 +187,8 @@ Show `text` as words and draw by `level`; never parse `text`. Test
 `verdict`, `level` and the fields themselves.
 A `quiet` runner is not a problem: one that sleeps when idle is quiet most of
 the day. Neither are the laptop's day key and client certificate, which last
-a day. A new day key takes the owner key's signature (Touch ID, set up as
-recommended in Secretive), from `allmyram renew-day-key` or a command such
+a day. A new day key takes the owner key's signature (with Hoard's key, a
+macOS prompt for your password, Touch ID or Apple Watch), from `allmyram renew-day-key` or a command such
 as `run`; `hoard`, `watch` and `serve` never get one, though they re-sign
 the client certificate from a day key that is still valid. A
 query stopped by an expired day key shows as the sink not answering, in
@@ -158,7 +202,8 @@ words that name `allmyram renew-day-key`.
 | `state` | `up`, `quiet` or `lost`, as below; null when the sink did not answer |
 | `last_heartbeat` | the time of its latest heartbeat; null when the sink has none from it in the last 7 days, or did not answer |
 | `age_seconds` | seconds since that heartbeat, by the sink's clock; null as above |
-| `hoardable_bytes` | bytes of memory it could lend to jobs at that heartbeat; null as above, or when the heartbeat could not read the host |
+| `hoardable_bytes` | bytes of memory it lends to jobs in all at that heartbeat, counting what its running jobs hold. A Mac runner adds nothing back for what its running jobs hold, so its figure can fall while a job runs. Null as above, or when the heartbeat could not read the host |
+| `available_for_jobs_bytes` | bytes of that memory left for new jobs; null as `hoardable_bytes` is, and when the runner or the sink is older than this field, which the verdict then points out while the runner is up |
 | `active_runs` | the runs its latest heartbeat lists that have not ended, each `run_id`, `memory_bytes` and `cpu_seconds`; `[]` when none, or when the sink did not answer. For a runner that is not up they are as of `last_heartbeat`: unknown since then, not running |
 | `host_cert` | its host certificate, as the laptop last saw it on connecting |
 
@@ -251,7 +296,11 @@ event.
   sent live, or still listed by a heartbeat it holds, past those 8 days.
 - A `run` event has the fields `runs --json` would give that run at that
   moment: the ledger's `submit` when this laptop sent it, `elsewhere` when
-  it did not, `live` while it runs, `end` once it has ended.
+  it did not, `live` while it runs, `end` once it has ended, and
+  `usual_seconds` and `overdue_at` as `runs` gives them. `watch` finds a
+  run's history in the ledger lines it reads when it starts, from the 30
+  days and a week before the 8 days it holds, and in the lines the ledger
+  gains while it runs.
 - An ending the sink gives for a run in this laptop's ledger is saved to
   the ledger, as `runs` saves it: only when it has a `finished` time and
   the ledger has no ending from the sink for that run yet.
@@ -328,7 +377,7 @@ window `runs` lists, since no event tells it they have.
 while the stream is open. With no sink, a busy or expired day key, or a
 sink that cannot be reached, it prints `disconnected` with the reason, in
 `error` and in `sink`: `skipped` with no sink, `day_key_busy` true with a
-busy day key, `too_old` true with a sink too old to follow, and otherwise
+busy day key, `day_key_problem` with an expired, missing or broken one, `too_old` true with a sink too old to follow, and otherwise
 `asked` true with the words in `error`. It
 keeps trying: after 1 second, then 2, 4 and so on up to 30, starting again
 from 1 after an attempt that lasted longer than 30 seconds, connecting
@@ -343,8 +392,8 @@ it is interrupted.
 ### One event of each type
 
 ```json
-{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
-{"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
+{"type":"snapshot","time":"2026-12-15T14:07:00.250000000Z","health":{"time":"2026-12-15T14:07:00.250000000Z","verdict":"ok","problems":[],"runners":[{"name":"alpha","state":"up","last_heartbeat":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"hoardable_bytes":8589934592,"available_for_jobs_bytes":2147483648,"active_runs":[{"run_id":"r-0000000000000001","memory_bytes":1048576,"cpu_seconds":12.5}],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}],"sink":{"name":"collector","asked":true,"answered":true,"day_key_busy":false,"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}},"laptop":{"day_key":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0},"client_cert":{"expires":"2026-12-16T09:00:00.000000000Z","days_left":0}}}}
+{"type":"runner","time":"2026-12-15T14:07:00.250000000Z","runner":{"name":"bravo","state":"quiet","last_heartbeat":"2026-12-15T14:05:59.000000000Z","age_seconds":61.25,"hoardable_bytes":null,"available_for_jobs_bytes":null,"active_runs":[],"host_cert":{"expires":"2027-01-14T00:00:00.000000000Z","days_left":29}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"run_id":"r-0000000000000001","runner":"alpha","state":"running","elsewhere":true,"live":{"seen":"2026-12-15T14:06:59.850000000Z","age_seconds":0.4,"memory_bytes":1048576,"cpu_seconds":12.5}}}
 {"type":"run","time":"2026-12-15T14:07:00.250000000Z","run":{"key":"k-0000000000000002","run_id":"r-0000000000000002","runner":"alpha","state":"ended","submitted":"2026-12-15T13:59:58.125000000Z","started":"2026-12-15T14:00:00.500000000Z","ended":"2026-12-15T14:05:00.750000000Z","submit":{"repo_path":"/home/me/src/proj","repo_key":"0123456789abcdef0123456789abcdef01234567","branch":"main","snapshot":"89abcdef0123456789abcdef0123456789abcdef","image":"docker.io/library/golang:1.27","command":["go","test","./..."],"limits":{"memory_bytes":4294967296,"cpu_millis":4000,"pids":4096},"client_version":"v0.1.2"},"end":{"state":"Exited","reason":"Error","exit_code":1,"artifacts":{"files":3,"bytes":20480,"skipped":1,"expires":"2026-12-15T16:05:01.000000250Z"},"from":"client"},"duration_seconds":300.25}}
 {"type":"disconnected","time":"2026-12-15T14:07:00.250000000Z","error":"the laptop has no sink","sink":{"asked":false,"answered":false,"day_key_busy":false,"skipped":"the laptop has no sink"}}

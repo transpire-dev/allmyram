@@ -69,6 +69,7 @@ func (g *rig) runnerRepo(rk string) string {
 }
 
 func TestRunRecordsSubmitStartedEnded(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog(criLine("stdout", "F", "out"))
 	g.exited(3)
@@ -134,6 +135,7 @@ func TestRunRecordsSubmitStartedEnded(t *testing.T) {
 }
 
 func TestRunRecordsSubmitBeforeSending(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(0)
@@ -179,6 +181,7 @@ func TestRunRecordsSubmitBeforeSending(t *testing.T) {
 }
 
 func TestRunRecordsNoEnv(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(0)
@@ -201,6 +204,7 @@ func TestRunRecordsNoEnv(t *testing.T) {
 // A job from Compose records its service and Compose files; one from the
 // flags alone records neither.
 func TestRunRecordsComposeServiceAndFiles(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(0)
@@ -239,6 +243,7 @@ func TestRunRecordsComposeServiceAndFiles(t *testing.T) {
 }
 
 func TestRunRecordsOriginWithoutCredentials(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(0)
@@ -258,6 +263,7 @@ func TestRunRecordsOriginWithoutCredentials(t *testing.T) {
 }
 
 func TestAttachRecordsEnded(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog(criLine("stdout", "F", "out"))
 	g.exited(3)
@@ -283,6 +289,7 @@ func TestAttachRecordsEnded(t *testing.T) {
 }
 
 func TestUnwritableLedgerDoesNotFailARun(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(3)
@@ -303,6 +310,7 @@ func TestUnwritableLedgerDoesNotFailARun(t *testing.T) {
 }
 
 func TestLedgerCompressFailureWarnsOnce(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(0)
@@ -328,6 +336,7 @@ func TestLedgerCompressFailureWarnsOnce(t *testing.T) {
 }
 
 func TestLedgerWriteFailureWarnsOnce(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.writeLog()
 	g.exited(0)
@@ -348,6 +357,7 @@ func TestLedgerWriteFailureWarnsOnce(t *testing.T) {
 // An interrupted follow whose cancel finds the run already ended, with its
 // sandbox not yet stopped, has still seen the end.
 func TestCancelOfAnEndedRunRecordsEnded(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.backend.mu.Lock()
 	g.backend.stopErr = errors.New("warden: dial unix: connection refused")
@@ -430,6 +440,7 @@ func TestSubmitRecordBoundsAHungGit(t *testing.T) {
 // A submit the runner refuses, on a fresh connection too, started no run:
 // the ledger ends it there, by its key.
 func TestRunRecordsARefusedSubmit(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
 		cmds["submit"] = func(ctx context.Context, s sshsrv.Session) error {
@@ -464,6 +475,7 @@ func TestRunRecordsARefusedSubmit(t *testing.T) {
 // A submit the client gave up on may or may not have started a run, so the
 // ledger keeps only the submit: no reply.
 func TestRunGivenUpRecordsOnlyTheSubmit(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	c := g.client(runnerName)
@@ -491,6 +503,7 @@ func TestRunGivenUpRecordsOnlyTheSubmit(t *testing.T) {
 
 // The ended line keeps every usage figure the runner reported.
 func TestLedgerUsageCopiesEveryField(t *testing.T) {
+	t.Parallel()
 	if ledgerUsage(nil) != nil {
 		t.Error("no usage from the runner gave usage in the ledger")
 	}

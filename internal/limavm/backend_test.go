@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -29,6 +30,7 @@ import (
 var (
 	_ Machine           = (*VM)(nil)
 	_ runner.Backend    = (*Backend)(nil)
+	_ runner.LogRemover = (*Backend)(nil)
 	_ selfcheck.Backend = (*Backend)(nil)
 	_ selfcheck.Backend = WardenView{}
 )
@@ -179,6 +181,7 @@ func (s *wardenServer) serve(conn net.Conn) {
 		Healthcheck *warden.HealthcheckRequest
 		Probe       *warden.ProbeRequest
 		Artifacts   *warden.ArtifactsRequest
+		RemoveLogs  *warden.RemoveLogsRequest
 	}
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return
@@ -225,6 +228,9 @@ func (s *wardenServer) serve(conn net.Conn) {
 		if req.Artifacts.Discard {
 			resp = testArtifactsRefusal
 		}
+	case req.RemoveLogs != nil:
+		s.ev.add(fmt.Sprintf("warden.RemoveLogs %s (VM %s)", req.RemoveLogs.RunID, s.m.state()))
+		resp = warden.RemoveLogsResponse{}
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
@@ -701,8 +707,11 @@ func TestWardenViewOnlyCallsWarden(t *testing.T) {
 	if resp, err := v.Stop(ctx, run1); err != nil || !isTestStopResponse(resp) {
 		t.Fatalf("Stop = %+v, %v; want the warden's %+v", resp, err, testStopResponse())
 	}
+	if err := v.RemoveLogs(ctx, run1); err != nil {
+		t.Fatalf("RemoveLogs: %v", err)
+	}
 	assertEvents(t, f.ev.take(), "warden.Create "+run1+" (VM running)",
-		"warden.Status "+run1+" (VM running)", "warden.Stop "+run1+" (VM running)")
+		"warden.Status "+run1+" (VM running)", "warden.Stop "+run1+" (VM running)", "warden.RemoveLogs "+run1+" (VM running)")
 }
 
 func TestStopIfRunning(t *testing.T) {
@@ -955,4 +964,81 @@ func TestArtifactsHoldsTheVM(t *testing.T) {
 	}
 	// Once it settles the VM is idle again and stops.
 	waitForState(t, f.m, Stopped, time.Second)
+}
+
+// RemoveLogs deletes a stopped run's logs in the share on the Mac, with the
+// VM stopped as when idle: it needs no warden. A run that may still have a
+// sandbox, and a run ID that is not one, are refused.
+func TestRemoveLogsDeletesInTheShareOnTheMac(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	share := t.TempDir()
+	f.b.h = NewWardenView(warden.Client{Socket: f.h.socket}, share, testShareVM)
+	logs := map[string]string{}
+	for _, id := range []string{run1, run2} {
+		logs[id] = filepath.Join(share, "logs", id)
+		if err := os.MkdirAll(logs[id], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(logs[id], "main.log"), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.create(t, run1)
+	if err := f.b.RemoveLogs(context.Background(), run1); err == nil || !strings.Contains(err.Error(), "may still have a sandbox") {
+		t.Errorf("RemoveLogs of a run with a sandbox = %v; want a refusal", err)
+	}
+	if _, err := os.Stat(logs[run1]); err != nil {
+		t.Errorf("a running run's logs went: %v", err)
+	}
+	f.stop(t, run1)
+	if err := f.b.StopIfRunning(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.ev.take()
+	if err := f.b.RemoveLogs(context.Background(), run1); err != nil {
+		t.Fatalf("RemoveLogs: %v", err)
+	}
+	if _, err := os.Lstat(logs[run1]); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the run's logs are still there (lstat err %v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(logs[run2], "main.log")); err != nil {
+		t.Errorf("another run's logs went: %v", err)
+	}
+	if err := f.b.RemoveLogs(context.Background(), run1); err != nil {
+		t.Errorf("RemoveLogs of logs already gone: %v", err)
+	}
+	assertEvents(t, f.ev.take())
+	if s := f.m.state(); s != Stopped {
+		t.Errorf("VM %s after RemoveLogs, want it left stopped", s)
+	}
+	for _, id := range []string{"", "..", "r-../x"} {
+		if err := f.b.RemoveLogs(context.Background(), id); err == nil {
+			t.Errorf("RemoveLogs(%q) succeeded; want the run id refused", id)
+		}
+	}
+}
+
+// The VM can write the share: a link it put in place of the share's logs
+// directory can't take RemoveLogs outside the share.
+func TestRemoveLogsStaysInTheShare(t *testing.T) {
+	f := newFixture(t, Stopped, time.Hour)
+	share := t.TempDir()
+	f.b.h = NewWardenView(warden.Client{Socket: f.h.socket}, share, testShareVM)
+	outside := t.TempDir()
+	victim := filepath.Join(outside, run1)
+	if err := os.Mkdir(victim, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(victim, "file"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(share, "logs")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.b.RemoveLogs(context.Background(), run1); err == nil {
+		t.Error("RemoveLogs through a link out of the share succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(victim, "file")); err != nil {
+		t.Errorf("RemoveLogs deleted outside the share: %v", err)
+	}
 }

@@ -101,6 +101,64 @@ enum RealServe {
         #expect(ContinuousClock.now - began < .seconds(2), "serve ends within 2 s of its input closing")
         await #expect(throws: APIError.self) { try await client.health() }
     }
+
+    /// Writes a submit line for each age into the ledger of the config
+    /// directory, each in the file of its ISO week, as the ledger keeps them.
+    static func writeLedger(_ configPath: String, ages: [String: TimeInterval]) throws {
+        let dir = URL(fileURLWithPath: configPath).deletingLastPathComponent().appendingPathComponent("ledger")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        for (key, age) in ages {
+            let at = Date().addingTimeInterval(-age)
+            let c = calendar.dateComponents([.yearForWeekOfYear, .weekOfYear], from: at)
+            let file = dir.appendingPathComponent(String(format: "%04d-W%02d.jsonl", c.yearForWeekOfYear!, c.weekOfYear!))
+            let line = #"{"kind":"submit","time":"\#(at.ISO8601Format())","key":"\#(key)","runner":"alpha","submit":{"repo_path":"/src/example","repo_key":"rk","snapshot":"s","image":"alpine:3","command":["true"],"limits":{"memory_bytes":1,"cpu_millis":1,"pids":1},"client_version":"test"}}"#
+            if !FileManager.default.fileExists(atPath: file.path) {
+                FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            }
+            let h = try FileHandle(forWritingTo: file)
+            try h.seekToEnd()
+            try h.write(contentsOf: Data((line + "\n").utf8))
+            try h.close()
+        }
+    }
+
+    @Test(.enabled("allmyram built from this checkout has no serve command yet") {
+        try RealServe.available()
+    })
+    func aRealServeListsTheRunsOfTheRangeAsked() async throws {
+        let configuration = try RealServe.configuration()
+        try Self.writeLedger(configuration.configPath!, ages: [
+            "k-hour": 3600, "k-days": 3 * 86400, "k-months": 60 * 86400,
+        ])
+        let store = HoardStore(notifyEndingsAfter: .distantPast)
+        store.runsSince = "24h"
+        let session = HoardSession(configuration: configuration, store: store)
+        session.start()
+        defer { Task { await session.stop() } }
+
+        try await waitUntil("serve is ready") { session.client != nil }
+        let client = try #require(session.client)
+        func keys(_ since: String) async throws -> Set<String> {
+            Set(try await client.runs(RunsQuery(since: since, sink: false)).runs.compactMap(\.key))
+        }
+        #expect(try await keys("24h") == ["k-hour"])
+        #expect(try await keys("7d") == ["k-hour", "k-days"])
+        #expect(try await keys("30d") == ["k-hour", "k-days"])
+        #expect(try await keys("all") == ["k-hour", "k-days", "k-months"])
+
+        // The session's own list follows the store's range.
+        try await waitUntil("the day's list") { store.ledger != nil && session.runListWaiters == 0 }
+        #expect(store.runs.compactMap(\.key) == ["k-hour"])
+        store.runsSince = "all"
+        await session.refreshRuns()
+        #expect(store.runs.compactMap(\.key) == ["k-hour", "k-days", "k-months"])
+        store.runsSince = "7d"
+        await session.refreshRuns()
+        #expect(store.runs.compactMap(\.key) == ["k-hour", "k-days"])
+    }
 }
 
 /// Whether an event stream with nothing to send stays open: the WebSocket's

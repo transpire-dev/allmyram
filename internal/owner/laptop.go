@@ -26,7 +26,7 @@ import (
 
 // EarlyRenewal is how little of a day key's life must be left for a command
 // run at a terminal to renew it ahead of time, while the owner is there to
-// touch the sensor. Commands without a terminal wait until it expires.
+// approve the signature. Commands without a terminal wait until it expires.
 const EarlyRenewal = 8 * time.Hour
 
 // Laptop is the laptop's keys and certificates.
@@ -44,6 +44,19 @@ type Laptop struct {
 	// what was asked, such as the sink's runner list left out of date by a
 	// runner joining or being removed. nil discards them.
 	Warn io.Writer
+	// HoardSocket is where Hoard's ssh-agent listens; Open sets it on a Mac
+	// and leaves it empty elsewhere. Commands that need the owner key from
+	// that socket start Hoard when nothing answers there.
+	HoardSocket string
+	// StartHoard launches Hoard; nil means the package's StartHoard. Tests set
+	// it so that nothing is ever launched.
+	StartHoard HoardStarter
+	// HoardWait is how long to wait for Hoard's agent after launching it; zero
+	// means HoardStartWait. Tests shorten it.
+	HoardWait time.Duration
+	// HoardListWait is how long Hoard may take to list its keys; zero means
+	// hoardListTimeout. Tests shorten it.
+	HoardListWait time.Duration
 }
 
 // warn is Warn, or io.Discard.
@@ -76,15 +89,44 @@ func (l *Laptop) command(sub string, args ...string) string {
 	return laptopdir.Command(l.Dir.ConfigPath, sub, args...)
 }
 
-// connectOwner is trust.ConnectOwner for the laptop whose config is
-// configPath; when the agent lacks the owner key it says how to start over.
-func connectOwner(configPath, socket string, pub ssh.PublicKey) (*trust.Owner, error) {
-	o, err := trust.ConnectOwner(socket, pub)
+// connectOwner is trust.ConnectOwner for the laptop, after making sure Hoard
+// is running when the agent at socket is Hoard's; when the agent lacks the
+// owner key it says how to start over.
+func (l *Laptop) connectOwner(ctx context.Context, socket string, pub ssh.PublicKey) (*trust.Owner, error) {
+	if err := l.reachHoard(ctx, socket); err != nil {
+		return nil, err
+	}
+	// Hoard answers a listing within moments or is stuck; any other agent
+	// is waited for. The wait ends before the first signature.
+	var wait time.Duration
+	if l.isHoard(socket) {
+		wait = l.hoardListWait()
+	}
+	o, err := trust.ConnectOwnerWithin(socket, pub, wait)
+	if wait > 0 && errors.Is(err, os.ErrDeadlineExceeded) {
+		err = hoardDidNotAnswer(socket, err)
+	}
+	err = hoardRefused(l.HoardSocket, socket, err)
 	if errors.Is(err, trust.ErrOwnerKeyMissing) {
-		err = fmt.Errorf("%w. If it is lost, make a new key with the \"current biometry\" unlock mode in Secretive, run `%s`, then rejoin each runner",
-			err, laptopdir.Command(configPath, "init", "--new-owner"))
+		err = fmt.Errorf("%w. If it is lost, %s, then rejoin each runner", err, l.newOwnerSteps(socket))
 	}
 	return o, err
+}
+
+// newOwnerSteps says how to replace a lost owner key whose agent is at
+// socket. A key in another agent is not Hoard's, so `init` must name it:
+// with no --owner-key it would take Hoard's key instead.
+func (l *Laptop) newOwnerSteps(socket string) string {
+	if l.isHoard(socket) {
+		return "make a new owner key in Hoard's Settings"
+	}
+	return fmt.Sprintf("make a new key in your ssh-agent and run `%s` (add --agent-socket if that agent isn't $SSH_AUTH_SOCK's)", l.newOwnerCommand())
+}
+
+// newOwnerCommand is the `init` command that replaces the owner key with one
+// held in another ssh-agent, whose fingerprint the owner fills in.
+func (l *Laptop) newOwnerCommand() string {
+	return l.command("init", "--new-owner", "--owner-key", "SHA256:...")
 }
 
 // Open opens the laptop directory that holds the config at configPath.
@@ -93,7 +135,11 @@ func Open(configPath string) (*Laptop, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Laptop{Dir: d, Now: time.Now}, nil
+	l := &Laptop{Dir: d, Now: time.Now}
+	if home, err := os.UserHomeDir(); err == nil {
+		l.HoardSocket = hoardSocketFor(home)
+	}
+	return l, nil
 }
 
 // EnsureClientCert makes sure the client certificate is valid and follows the
@@ -138,7 +184,7 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if day, err = l.makeDayKey(ownerPub, now); err != nil {
+		if day, err = l.makeDayKey(ctx, ownerPub, now); err != nil {
 			return err
 		}
 	}
@@ -149,8 +195,8 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 // is an error if there is none or it has expired.
 func (l *Laptop) CurrentDayKey() (trust.DayKey, error) {
 	// Under the lock, so a renewal's two file writes are never seen half done.
-	// This can wait behind another process's Touch ID prompt, but never
-	// prompts itself.
+	// This can wait behind another process's request for the owner's
+	// approval, but never asks for one itself.
 	unlock, err := filelock.Lock(l.Dir.File(laptopdir.DayKeyLock))
 	if err != nil {
 		return trust.DayKey{}, err
@@ -168,9 +214,9 @@ func (l *Laptop) currentDayKeyLocked(ownerPub ssh.PublicKey) (trust.DayKey, erro
 	day, err := l.loadDayKey(ownerPub, l.Now())
 	switch {
 	case errors.Is(err, errNoDayKey):
-		return trust.DayKey{}, fmt.Errorf("the laptop has no day key yet; run an allmyram command at a terminal to make one")
+		return trust.DayKey{}, laptopdir.DayKeyError(laptopdir.NoDayKey, "the laptop has no day key yet; run an allmyram command at a terminal to make one")
 	case errors.Is(err, errDayKeyExpired):
-		return trust.DayKey{}, fmt.Errorf("the day key has expired; run an allmyram command at a terminal to renew it")
+		return trust.DayKey{}, laptopdir.DayKeyError(laptopdir.DayKeyEnded, "the day key has expired; run an allmyram command at a terminal to renew it")
 	}
 	return day, err
 }
@@ -179,7 +225,8 @@ func (l *Laptop) currentDayKeyLocked(ownerPub ssh.PublicKey) (trust.DayKey, erro
 // key, as EnsureClientCert does, but never asks the owner key for anything:
 // a missing or expired day key is an error that names `allmyram renew-day-key`.
 // It waits for the day key lock only until ctx ends, so another process's
-// unanswered Touch ID prompt cannot hold it past its caller's deadline.
+// unanswered request for the owner's approval cannot hold it past its
+// caller's deadline.
 func (l *Laptop) RefreshClientCert(ctx context.Context) error {
 	// Signing under the lock too: RotateClientKey writes the client key and
 	// its approval under it, and a certificate signed between those writes

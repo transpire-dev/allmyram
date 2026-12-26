@@ -54,9 +54,13 @@ func (s *Slices) Start(ctx context.Context, runID string, l job.Limits) error {
 	if err := checkRunID(runID); err != nil {
 		return err
 	}
+	props, err := Properties(runID, l)
+	if err != nil {
+		return err
+	}
 	name := s.Name(runID)
 	ch := make(chan string, 1)
-	if _, err := s.conn.StartTransientUnitContext(ctx, name, "fail", Properties(runID, l), ch); err != nil {
+	if _, err := s.conn.StartTransientUnitContext(ctx, name, "fail", props, ch); err != nil {
 		return fmt.Errorf("jobslice: start %s: %w", name, err)
 	}
 	return awaitJob(ctx, "start", name, ch)

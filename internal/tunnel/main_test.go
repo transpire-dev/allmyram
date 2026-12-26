@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 		"TUNNEL_TEST_MIN_LIFE":       &minLife,
 		"TUNNEL_TEST_START_DEADLINE": &startDeadline,
 		"TUNNEL_TEST_DIAL_TIMEOUT":   &dialTimeout,
+		"TUNNEL_TEST_DEAD_SILENCE":   &deadSilence,
 	} {
 		if v := os.Getenv(env); v != "" {
 			d, err := time.ParseDuration(v)

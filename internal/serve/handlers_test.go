@@ -58,6 +58,7 @@ func TestRunsParameters(t *testing.T) {
 		{"?state=running&sink=1", 24 * time.Hour, hoard.RunsFilter{State: hoard.StateRunning}},
 		{"?state=&runner=", 24 * time.Hour, hoard.RunsFilter{}},
 		{"?repo=" + url.QueryEscape(repo), 24 * time.Hour, hoard.RunsFilter{RepoKey: repoKey}},
+		{"?since=all", 0, hoard.RunsFilter{}},
 	} {
 		before := time.Now()
 		status, _, body := sv.do(http.MethodGet, "/v1/runs"+c.query, nil)
@@ -68,10 +69,20 @@ func TestRunsParameters(t *testing.T) {
 		}
 		calls := f.called()
 		got := calls[len(calls)-1].filter
-		if got.Since.Before(before.Add(-c.since)) || got.Since.After(after.Add(-c.since)) {
+		if c.query == "?since=all" {
+			if !got.Since.IsZero() {
+				t.Errorf("GET /v1/runs%s: since %v; want the zero time, every week", c.query, got.Since)
+			}
+		} else if got.Since.Before(before.Add(-c.since)) || got.Since.After(after.Add(-c.since)) {
 			t.Errorf("GET /v1/runs%s: since %v; want %v before now", c.query, got.Since, c.since)
 		}
+		// The run list gives the sink longer than `allmyram runs` does:
+		// Hoard shows the ledger's list while it waits.
+		if got.SinkBudget != hoard.SinkQueryBudget {
+			t.Errorf("GET /v1/runs%s: sink budget %v; want %v", c.query, got.SinkBudget, hoard.SinkQueryBudget)
+		}
 		got.Since = time.Time{}
+		got.SinkBudget = 0
 		if got != c.want {
 			t.Errorf("GET /v1/runs%s: filter %+v; want %+v", c.query, got, c.want)
 		}
@@ -83,7 +94,7 @@ func TestRunsParameters(t *testing.T) {
 	n := len(f.called())
 	for _, query := range []string{
 		"?since=soon", "?since=", "?since=-1h", "?state=done", "?sink=2", "?sink=", "?sink=true",
-		"?repo=", "?repo=" + url.QueryEscape(t.TempDir()), "?limit=5", "?Since=1h", "?since=1h&since=2h", "?since=%zz",
+		"?repo=", "?repo=" + url.QueryEscape(t.TempDir()), "?limit=5", "?Since=1h", "?since=1h&since=2h", "?since=%zz", "?since=All",
 	} {
 		status, header, body := sv.do(http.MethodGet, "/v1/runs"+query, nil)
 		if status != http.StatusBadRequest || header.Get("Content-Type") != "application/json" {
@@ -131,6 +142,8 @@ func TestErrorStatuses(t *testing.T) {
 		{"no sink", hoard.ErrNoSink, http.StatusBadGateway},
 		{"day key busy", fmt.Errorf("sink: %w", laptopdir.ErrDayKeyBusy), http.StatusBadGateway},
 		{"runner", errors.New(`runner "alpha": connection refused`), http.StatusBadGateway},
+		{"day key ended", fmt.Errorf("%w (or run that)", laptopdir.DayKeyError(laptopdir.DayKeyEnded, "the day key has expired")), http.StatusBadGateway},
+		{"no day key", fmt.Errorf("%w (or run that)", laptopdir.DayKeyError(laptopdir.NoDayKey, "the laptop has no day key yet")), http.StatusBadGateway},
 	} {
 		f := &fakeBackend{runErr: c.err, outputErr: c.err, cancelErr: c.err}
 		sv := serveFor(t, f)
@@ -140,12 +153,21 @@ func TestErrorStatuses(t *testing.T) {
 			{http.MethodPost, "/v1/runs/k1/cancel"},
 		} {
 			want := c.want
-			if req.path == "/v1/runs/k1" && want == http.StatusConflict {
-				continue // Run never refuses so
+			if req.path == "/v1/runs/k1" && (want == http.StatusConflict || laptopdir.DayKeyProblemOf(c.err) != "") {
+				// Run never refuses so: a day key that stops the sink
+				// query is in its answer's sink status, with a 200.
+				continue
 			}
 			status, _, body := sv.do(req.method, req.path, nil)
 			if status != want || errorWords(t, body) != c.err.Error() {
 				t.Errorf("%s %s, %s: %d %s; want %d with the error's words", req.method, req.path, c.name, status, body, want)
+			}
+			// day_key_problem tells a viewer a new day key mends it, never
+			// the words; it is left out for any other error.
+			problem := laptopdir.DayKeyProblemOf(c.err)
+			if problem != "" && !strings.Contains(body, `"day_key_problem":"`+string(problem)+`"`) ||
+				problem == "" && strings.Contains(body, "day_key_problem") {
+				t.Errorf("%s %s, %s: %s; want day_key_problem only for a day key problem, naming it", req.method, req.path, c.name, body)
 			}
 		}
 	}

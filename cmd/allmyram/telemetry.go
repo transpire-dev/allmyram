@@ -174,6 +174,7 @@ func (t *runnerTelemetry) install(p pipeline) {
 func (t *runnerTelemetry) start() {
 	t.r.OnRunEnd(t.runEnded)
 	t.r.OnLogPath(t.followRun)
+	t.r.OnLogsRemoving(t.forgetRun)
 	t.mu.Lock()
 	if t.buffer == nil {
 		t.mu.Unlock()
@@ -389,6 +390,16 @@ func (t *runnerTelemetry) followRun(runID, logPath string) {
 	}
 }
 
+// forgetRun stops shipping a run's job output, letting go of its log, before
+// the runner deletes the log for disk space.
+func (t *runnerTelemetry) forgetRun(ctx context.Context, runID string) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if t.shipper != nil {
+		t.shipper.Forget(ctx, runID)
+	}
+}
+
 func (t *runnerTelemetry) shipperStats() telemetry.ShipperStats {
 	s := t.buffer.Stats()
 	return telemetry.ShipperStats{
@@ -409,6 +420,7 @@ func (t *runnerTelemetry) heartbeats() {
 		Read:     t.readHost,
 		Runs:     t.r.RunGauges,
 		Shipper:  t.shipperStats,
+		Reserved: t.r.ReservedMemory,
 		Reserve:  t.cfg.OwnerReserve,
 		ARCShare: t.cfg.ZFSCacheShare,
 		Started:  t.started,

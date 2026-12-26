@@ -223,6 +223,7 @@ func serveScriptedReplies(c net.Conn, cfg *ssh.ServerConfig, replies map[string]
 func lines(s string) int { return strings.Count(s, "\n") }
 
 func TestHostKeyMismatchRefused(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	// A valid certificate from the owner's day key, but for a host key other
 	// than the one client.json pins.
@@ -242,6 +243,7 @@ func TestHostKeyMismatchRefused(t *testing.T) {
 // A host certificate that states another role, or none, fails the host
 // check: a sink's certificate never passes as a runner's.
 func TestHostCertOfAnotherRoleRefused(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		certify func(g *rig, hostKey ssh.PublicKey) *ssh.Certificate
@@ -284,6 +286,7 @@ func TestHostCertOfAnotherRoleRefused(t *testing.T) {
 }
 
 func TestHostCertFromOldDayKeyAccepted(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	// Its day key was made 6 days ago, so it expired 5 days ago.
 	g.serveHostCertAged(6 * 24 * time.Hour)
@@ -293,6 +296,7 @@ func TestHostCertFromOldDayKeyAccepted(t *testing.T) {
 }
 
 func TestSyncTrustOnConnect(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	r1, r2, r3 := g.revoke(newSigner(t).PublicKey()), g.revoke(newSigner(t).PublicKey()), g.revoke(newSigner(t).PublicKey())
 	g.restartSSH(func() { g.srvRevocations = []trust.Revocation{r1} })
@@ -320,6 +324,7 @@ func TestSyncTrustOnConnect(t *testing.T) {
 }
 
 func TestSyncFailureOnlyWarns(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	other, _ := newOwnerAndDayKey(t)
 	forged, err := trust.SignRevocation(other, g.clientKey)
@@ -356,6 +361,7 @@ func TestSyncFailureOnlyWarns(t *testing.T) {
 }
 
 func TestSyncLearnsOwnKeyRevoked(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	set := trust.NewRevocations(g.owner.PublicKey())
 	if _, err := set.Merge([]trust.Revocation{g.revoke(g.clientKey)}); err != nil {
@@ -385,6 +391,7 @@ func TestSyncLearnsOwnKeyRevoked(t *testing.T) {
 }
 
 func TestAutoRenewUnder10Days(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		left  time.Duration
 		renew bool
@@ -425,6 +432,7 @@ func TestAutoRenewUnder10Days(t *testing.T) {
 }
 
 func TestRenewFailureOnlyWarns(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.serveHostCertAged(trust.HostLifetime - 9*24*time.Hour)
 	var warn lockedBuffer
@@ -459,6 +467,7 @@ func readHostExpiry(t *testing.T, g *rig) map[string]int64 {
 }
 
 func TestExpiryCacheBesideConfig(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	before, err := os.ReadFile(g.configPath)
 	if err != nil {
@@ -488,6 +497,7 @@ func TestExpiryCacheBesideConfig(t *testing.T) {
 }
 
 func TestRefusedCertExplained(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	// The runner holds a revocation of the laptop's key; the laptop does not.
 	g.restartSSH(func() { g.srvRevocations = []trust.Revocation{g.revoke(g.clientKey)} })
@@ -501,6 +511,7 @@ func TestRefusedCertExplained(t *testing.T) {
 }
 
 func TestRelaxHostExpiry(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.serveHostCertAged(trust.HostLifetime + 24*time.Hour) // expired a day ago
 	err := g.client(runnerName).SyncTrust(context.Background())
@@ -513,6 +524,7 @@ func TestRelaxHostExpiry(t *testing.T) {
 }
 
 func TestRenewHostCert(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.serveHostCertAged(trust.HostLifetime + 24*time.Hour) // expired a day ago
 	if err := g.clientWith(runnerName, Options{RelaxHostExpiry: true}).RenewHostCert(context.Background()); err == nil {
@@ -531,6 +543,7 @@ func TestRenewHostCert(t *testing.T) {
 }
 
 func TestRenewHostCertWithTimeLeft(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.serveHostCertAged(10 * 24 * time.Hour) // 20 days left
 	if err := g.clientWith(runnerName, Options{SignHost: g.signHost}).RenewHostCert(context.Background()); err != nil {
@@ -542,6 +555,7 @@ func TestRenewHostCertWithTimeLeft(t *testing.T) {
 }
 
 func TestDialDefaultsToThePackageDialer(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c, err := Load(g.configPath, runnerName, Options{})
 	if err != nil {
@@ -557,6 +571,7 @@ func TestDialDefaultsToThePackageDialer(t *testing.T) {
 }
 
 func TestLoadRequiresPinnedHostKey(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	for name, hostKey := range map[string]string{
 		"missing":     "",
@@ -579,6 +594,7 @@ func TestLoadRequiresPinnedHostKey(t *testing.T) {
 }
 
 func TestCancelDuringSyncWarnsNothing(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.addScriptedRunner("mute", nil)
 	var warn lockedBuffer
@@ -600,6 +616,7 @@ func TestCancelDuringSyncWarnsNothing(t *testing.T) {
 }
 
 func TestMuteRunnerExchangeTimesOut(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.addScriptedRunner("mute", nil)
 	var warn lockedBuffer
@@ -627,6 +644,7 @@ func TestMuteRunnerExchangeTimesOut(t *testing.T) {
 }
 
 func TestDeafRunnerExchangeTimesOut(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.addDeafRunner("deaf")
 	c := g.clientWith("deaf", Options{})
@@ -675,6 +693,7 @@ func sameRecord(a, b *trust.SinkRecord) bool {
 }
 
 func TestExchangeDeliversSinkRecord(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	rec := g.sinkRecord(time.Now())
 	g.laptopHoldsSinkRecord(rec)
@@ -695,6 +714,7 @@ func TestExchangeDeliversSinkRecord(t *testing.T) {
 }
 
 func TestLaptopAdoptsNewerSinkRecord(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	at := time.Now()
 	older, newer := g.sinkRecord(at.Add(-time.Hour)), g.sinkRecord(at)
@@ -719,6 +739,7 @@ func TestLaptopAdoptsNewerSinkRecord(t *testing.T) {
 }
 
 func TestLaptopWithoutSinkRecordAdoptsRunners(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	rec := g.sinkRecord(time.Now())
 	g.restartSSH(func() { g.srvSinkRecord = &rec })
@@ -731,6 +752,7 @@ func TestLaptopWithoutSinkRecordAdoptsRunners(t *testing.T) {
 }
 
 func TestNoSinkRecordAnywhere(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	if err := g.client(runnerName).SyncTrust(context.Background()); err != nil {
 		t.Fatalf("SyncTrust = %v", err)
@@ -746,6 +768,7 @@ func TestNoSinkRecordAnywhere(t *testing.T) {
 // A member without the sink-record command, such as a sink, is skipped
 // without a warning.
 func TestSinkRecordSkippedWhereUnknown(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	rec := g.sinkRecord(time.Now())
 	g.laptopHoldsSinkRecord(rec)
@@ -768,6 +791,7 @@ func TestSinkRecordSkippedWhereUnknown(t *testing.T) {
 }
 
 func TestForgedSinkRecordRefused(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	other, _ := newOwnerAndDayKey(t)
 	forged, err := trust.SignSinkRecord(other, time.Now(), key.NewNode().Public())
@@ -806,6 +830,7 @@ func TestForgedSinkRecordRefused(t *testing.T) {
 // A laptop sink record that cannot be read is warned about, not sent, and
 // replaced by the runner's.
 func TestUnreadableLaptopSinkRecordRepaired(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	rec := g.sinkRecord(time.Now())
 	g.restartSSH(func() { g.srvSinkRecord = &rec })
@@ -830,6 +855,7 @@ func TestUnreadableLaptopSinkRecordRepaired(t *testing.T) {
 // A revocation swap that fails is returned as it is, with a failed sink
 // record swap on the same connection only warned about.
 func TestRevocationFailureOutranksSinkRecord(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	other, _ := newOwnerAndDayKey(t)
 	forgedRec, err := trust.SignSinkRecord(other, time.Now(), key.NewNode().Public())
@@ -854,6 +880,7 @@ func TestRevocationFailureOutranksSinkRecord(t *testing.T) {
 // A sink's pinned host key and missing tailcat identity are reported in
 // words that fit a sink as well as a runner.
 func TestSharedErrorsDoNotCallASinkARunner(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	for name, line := range map[string]string{
 		"missing":     "",
@@ -873,6 +900,7 @@ func TestSharedErrorsDoNotCallASinkARunner(t *testing.T) {
 // A warning keeps the spaces in a command it quotes, where a config path may
 // have two in a row, and puts a multi-line error on one line.
 func TestWarnIfKeepsSpacesInQuotedCommands(t *testing.T) {
+	t.Parallel()
 	var warn lockedBuffer
 	c := &Client{name: runnerName, configPath: "/srv/my  laptop/client.json", warn: &warn}
 	c.warnIf(fmt.Errorf("the key is revoked;\n  run `%s`\n", c.command("rotate-client-key")))

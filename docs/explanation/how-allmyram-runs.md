@@ -100,9 +100,16 @@ firewall that admits only the proxy port, and no pod-to-pod switching; the
 firewall held even when a job added its own route. On a Mac the same layers
 sit inside the runner's VM. A job's containers share a pod, so services
 reach each other on `localhost` on both platforms. The proxy decides on the
-resolved address and logs every decision. Every runner checks all of this
-when it starts (on a Mac, each time its VM starts) and takes no jobs until
-it passes. The evidence is in the [spike experiments](../experiments/index.md),
+resolved address, refusing private space and the networks of the machine it
+runs on (on a Mac, the VM's; see [the Mac runner](../reference/mac-runner.md#inside-the-vm)),
+and logs every decision. Every runner that takes Linux jobs checks samples
+of this when it starts (on a Mac, each time its VM starts): direct
+connections fail, a public site answers through the proxy, the proxy
+refuses (403) the runner host's IPv4 default gateway, a tailnet address, `localhost`
+and the host's bridge address, and it opens no tunnel to a canary port on
+any of the host's interface addresses but loopback and link-local (on a
+Mac, also the VM's gateway, which is the Mac). It takes no
+Linux jobs until that passes. The evidence is in the [spike experiments](../experiments/index.md),
 numbers 13, 16 and 17.
 </figcaption>
 </figure>
@@ -156,7 +163,14 @@ network namespace, one cgroup, one set of limits. That is what keeps the
 sandbox simple, and it costs two things. Two containers can't listen on
 the same port, so allmyram refuses services that declare one twice. And
 the services share the job's memory and CPUs, so a job with a database
-needs `--memory` for both. Real networking between containers, a pod per
+needs `--memory` for both.
+
+Each container sees only its own processes. A service often runs as root,
+and if it could see the job's processes it could reach the job's
+workspace, pads and artifacts through `/proc/<pid>/root`. SysV IPC stays
+shared: gVisor gives every container in a pod one IPC namespace.
+
+Real networking between containers, a pod per
 service joined by CNI plugins as nerdctl compose's networks are, is
 possible later; nothing here rules it out.
 
@@ -437,5 +451,10 @@ stateDiagram-v2
 admit against the memory that's free now; when you need the machine back, the
 newest jobs are preempted and reported as such. Memory admission and
 preemption aren't built yet: today a runner takes every job it's sent, each
-within its own limits. A restarted runner stops any sandbox it has no record
-of, so nothing runs on without supervision.
+within its own limits. On a Linux host, `allmyram.slice`, which holds every
+job, the warden and containerd, has `cpu.idle` and the lowest `io.weight`, so
+the owner's processes win the CPU, and the disk where the host uses the BFQ
+scheduler or `io.cost`. Each job's slice has `cpu.idle` too, which ranks it
+against the other jobs only. On a Mac nothing lowers the VM's priority.
+A restarted runner stops any sandbox it has no record of, so nothing runs on
+without supervision.

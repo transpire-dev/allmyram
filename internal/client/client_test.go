@@ -62,6 +62,10 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "git-ssh" {
 		os.Exit(GitSSH(os.Args[2:], os.Stdin, os.Stdout, os.Stderr, nil))
 	}
+	// Isolate git subprocesses once per test process so tests using newRig can
+	// call t.Parallel() without per-test t.Setenv.
+	_ = os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
+	_ = os.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	slog.SetDefault(slog.New(slog.NewTextHandler(runnerLogs, nil)))
 	os.Exit(m.Run())
 }
@@ -243,6 +247,7 @@ type rig struct {
 	ln           net.Listener
 	configPath   string
 	logPath      string // the job's CRI log
+	logs         *lockedBuffer
 
 	mu  sync.Mutex
 	r   *runner.Runner
@@ -264,8 +269,6 @@ type rig struct {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
-	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -283,6 +286,7 @@ func newRig(t *testing.T) *rig {
 		},
 		backend: &fakeBackend{stagingRoot: filepath.Join(dir, "staging")},
 		logPath: filepath.Join(dir, "main.log"),
+		logs:    &lockedBuffer{},
 		store:   &recordingStore{},
 	}
 	if err := os.Mkdir(g.runnerCfg.StagingRoot, 0o770); err != nil {
@@ -291,7 +295,6 @@ func newRig(t *testing.T) *rig {
 	if err := os.Mkdir(g.runnerCfg.PadsRoot, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	logStart := len(runnerLogs.String())
 	g.owner, g.day = newOwnerAndDayKey(t)
 	g.srvOwner = g.owner.PublicKey()
 	g.hostKey, g.hostCert = newHostCert(t, g.day, runnerName)
@@ -300,7 +303,7 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.start(runner.New(g.runnerCfg, g.backend))
+	g.start(g.newRunner(g.backend))
 	go func() {
 		for {
 			c, err := g.ln.Accept()
@@ -326,7 +329,7 @@ func newRig(t *testing.T) *rig {
 		g.served.Wait()
 		r.Close()
 		if t.Failed() {
-			t.Logf("runner logs:\n%s", runnerLogs.String()[logStart:])
+			t.Logf("runner logs:\n%s", g.logs.String())
 		}
 	})
 
@@ -354,6 +357,15 @@ func (g *rig) dial(ctx context.Context, addr, keyFile string, tailcatLog io.Writ
 	g.conns = append(g.conns, tc)
 	g.connMu.Unlock()
 	return tc, nil
+}
+
+// newRunner builds a Runner configured for this rig's fast poll interval and
+// isolated log buffer, before Reconcile or Serve runs.
+func (g *rig) newRunner(b runner.Backend) *runner.Runner {
+	r := runner.New(g.runnerCfg, b)
+	r.SetPollInterval(20 * time.Millisecond)
+	r.SetLogger(slog.New(slog.NewTextHandler(g.logs, nil)))
+	return r
 }
 
 // start serves r's commands; connections made from now on reach it.
@@ -506,7 +518,7 @@ func (g *rig) restart() {
 	old := g.r
 	g.mu.Unlock()
 	old.Close()
-	r := runner.New(g.runnerCfg, g.backend)
+	r := g.newRunner(g.backend)
 	if err := r.Reconcile(context.Background()); err != nil {
 		g.t.Errorf("reconcile: %v", err)
 	}
@@ -834,6 +846,7 @@ func jobStderr(s string) string {
 }
 
 func TestRunStreamsAndExits(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "out"), criLine("stderr", "F", "err"))
@@ -866,6 +879,7 @@ func TestRunStreamsAndExits(t *testing.T) {
 }
 
 func TestSnapshotIncludesUncommittedWork(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0o644); err != nil {
@@ -894,6 +908,7 @@ func TestSnapshotIncludesUncommittedWork(t *testing.T) {
 }
 
 func TestResumeAfterDisconnect(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(
@@ -936,9 +951,15 @@ func TestResumeAfterDisconnect(t *testing.T) {
 	if !strings.Contains(stderr.String(), "reconnecting") {
 		t.Errorf("stderr %q does not say the client is reconnecting", stderr.String())
 	}
+	// The tunnel holder cuts a stream the same way when it closes a dead
+	// tailcat Client under it: a lost connection never cancels the run.
+	if strings.Contains(stderr.String(), "cancel") {
+		t.Errorf("stderr %q: a dropped connection made the client cancel the run", stderr.String())
+	}
 }
 
 func TestResumeAfterSleep(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "before"), criLine("stderr", "F", "e"), criLine("stdout", "F", "after"))
@@ -965,6 +986,7 @@ func TestResumeAfterSleep(t *testing.T) {
 }
 
 func TestRunnerGoneExit(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "working"))
@@ -990,6 +1012,7 @@ func TestRunnerGoneExit(t *testing.T) {
 }
 
 func TestGivesUpOnUnreachableRunner(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "working"))
@@ -1019,6 +1042,7 @@ func TestGivesUpOnUnreachableRunner(t *testing.T) {
 }
 
 func TestRetriesFailedDials(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "ok"))
@@ -1036,6 +1060,7 @@ func TestRetriesFailedDials(t *testing.T) {
 }
 
 func TestSendPackUsesNoHooks(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	marker := filepath.Join(t.TempDir(), "hook-ran")
@@ -1058,6 +1083,7 @@ func TestSendPackUsesNoHooks(t *testing.T) {
 }
 
 func TestLFSPathsRefused(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{".gitattributes": "*.bin filter=lfs\n", "a.bin": "x", "b.txt": "b"})
 	var stdout, stderr bytes.Buffer
@@ -1077,6 +1103,7 @@ func TestLFSPathsRefused(t *testing.T) {
 }
 
 func TestOutputTruncatedWarns(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "whole"), "2026-11-22T10:00:00.000000000Z stdout F cut")
@@ -1094,6 +1121,7 @@ func TestOutputTruncatedWarns(t *testing.T) {
 }
 
 func TestAttachReplaysFinishedRun(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "out"), criLine("stderr", "F", "err"))
@@ -1111,6 +1139,7 @@ func TestAttachReplaysFinishedRun(t *testing.T) {
 }
 
 func TestAttachUnknownRun(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	var stdout, stderr bytes.Buffer
 	code := g.client(runnerName).Attach(context.Background(), "r-0123456789abcdef", &stdout, &stderr)
@@ -1123,6 +1152,7 @@ func TestAttachUnknownRun(t *testing.T) {
 }
 
 func TestCancel(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "working"))
@@ -1149,7 +1179,127 @@ func TestCancel(t *testing.T) {
 	}
 }
 
+// A detached run returns once the runner has answered the submit, with the
+// run ID alone on stdout, and leaves the run going: nothing the client does
+// afterwards, an interrupt included, stops it. attach later follows it to
+// its end and records that end in the ledger.
+func TestRunDetachLeavesTheRunGoing(t *testing.T) {
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "working"))
+	g.running()
+	var stops atomic.Int32
+	g.backend.onStop = func() { stops.Add(1) }
+
+	// Signals go through NotifyInterrupts, as in the binary; a SIGTERM that
+	// comes after the detached run returned, as from an agent harness
+	// cleaning up, finds nothing to cancel.
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	signalSelf(t, syscall.SIGTERM)
+	<-intr.Cancel.Done()
+	if code != 0 {
+		t.Fatalf("exit %d, want 0; stderr %q", code, stderr.String())
+	}
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runner created %d runs, want 1", len(ids))
+	}
+	runID := ids[0]
+	if got := stdout.String(); got != runID+"\n" {
+		t.Errorf("stdout %q, want the run ID alone, %q", got, runID+"\n")
+	}
+	if want := "allmyram attach" + g.cfg() + " --runner smaug " + runID; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr %q should say how to follow the run: %s", stderr.String(), want)
+	}
+	if n := g.dials.Load(); n != 2 {
+		t.Errorf("dialled %d times, want 2: the submit and the check that the run did not fail to start, and no attach", n)
+	}
+
+	var status bytes.Buffer
+	if err := g.client(runnerName).Status(context.Background(), runID, &status); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(status.String(), `"state":"Running"`) {
+		t.Errorf("status after detaching %q, want Running", status.String())
+	}
+	if n := stops.Load(); n != 0 {
+		t.Errorf("the runner was asked to stop the run %d times, want none", n)
+	}
+	lines, _ := g.readLedger()
+	if len(lines) != 2 || lines[0].Kind != ledger.KindSubmit || lines[1].Kind != ledger.KindStarted || lines[1].RunID != runID {
+		t.Fatalf("ledger after detaching %+v, want a submit and a started line naming %s", lines, runID)
+	}
+
+	g.exited(0)
+	var aout, aerr bytes.Buffer
+	if code := g.client(runnerName).Attach(context.Background(), runID, &aout, &aerr); code != 0 || aout.String() != "working\n" {
+		t.Fatalf("attach: exit %d, stdout %q, stderr %q", code, aout.String(), aerr.String())
+	}
+	lines, _ = g.readLedger()
+	runs := ledger.Runs(lines)
+	if len(runs) != 1 || runs[0].State != ledger.StateEnded || runs[0].Key != lines[0].Key {
+		t.Errorf("ledger runs %+v, want the one run, ended", runs)
+	}
+}
+
+// A run that has already failed to start, as the retried submit after a
+// refusal finds it, is no run to detach from: run --detach reports it as an
+// attached run would, with no run ID on stdout.
+func TestRunDetachReportsAStartFailure(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog()
+	g.backend.createErr = fmt.Errorf("boom")
+	var stdout, stderr bytes.Buffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	if code != ExitFailed || !strings.Contains(stderr.String(), `failed to start on runner "smaug"`) {
+		t.Errorf("exit %d, stderr %q; want 125 and the start failure", code, stderr.String())
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want no run ID", stdout.String())
+	}
+	lines, _ := g.readLedger()
+	if runs := ledger.Runs(lines); len(runs) != 1 || runs[0].State != ledger.StateEnded || runs[0].End.Reason != "StartFailed" {
+		t.Errorf("ledger runs %+v, want the run ended StartFailed", runs)
+	}
+}
+
+// failingWriter fails every write, as a stdout on a full disk.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+// A run ID that could not be written is a failure, but the run goes on, and
+// stderr names it so the caller need not submit again.
+func TestRunDetachReportsAnUnwritableRunID(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog()
+	g.running()
+	var stderr lockedBuffer
+	code := g.client(runnerName).Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, failingWriter{}, &stderr)
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runner created %d runs, want 1", len(ids))
+	}
+	if want := "allmyram attach" + g.cfg() + " --runner smaug " + ids[0]; code != ExitFailed || !strings.Contains(stderr.String(), "no space left") || !strings.Contains(stderr.String(), want) {
+		t.Errorf("exit %d, stderr %q; want 125, the write error and %s", code, stderr.String(), want)
+	}
+	var status bytes.Buffer
+	if err := g.client(runnerName).Status(context.Background(), ids[0], &status); err != nil || !strings.Contains(status.String(), `"state":"Running"`) {
+		t.Errorf("status %q, %v; want the run still Running", status.String(), err)
+	}
+}
+
 func TestStatusUnknownRun(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	var out bytes.Buffer
 	err := g.client(runnerName).Status(context.Background(), "r-0123456789abcdef", &out)
@@ -1159,6 +1309,7 @@ func TestStatusUnknownRun(t *testing.T) {
 }
 
 func TestTailcatLogIsQuietUnlessAsked(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	lastLog := func() io.Writer {
 		g.connMu.Lock()
@@ -1179,6 +1330,7 @@ func TestTailcatLogIsQuietUnlessAsked(t *testing.T) {
 }
 
 func TestSendPackEnvSetsVerboseExplicitly(t *testing.T) {
+	t.Parallel()
 	inherited := []string{"PATH=/bin", VerboseEnv + "=1", "GIT_SSH_VARIANT=ssh"}
 	c := &Client{name: "smaug", configPath: "/c.json"}
 	count := func(env []string, kv string) (n int) {
@@ -1204,6 +1356,7 @@ func TestSendPackEnvSetsVerboseExplicitly(t *testing.T) {
 }
 
 func TestRunCapturingOutputIsRaceFree(t *testing.T) {
+	t.Parallel()
 	// A real subprocess writing to stdout and stderr at once; run with -race.
 	script := `i=0; while [ $i -lt 300 ]; do echo "out $i"; echo "err $i" >&2; i=$((i+1)); done; exit 3`
 	var live bytes.Buffer
@@ -1225,6 +1378,7 @@ func TestRunCapturingOutputIsRaceFree(t *testing.T) {
 }
 
 func TestRefusesUncertifiedRunner(t *testing.T) {
+	t.Parallel()
 	t.Run("wrong principal", func(t *testing.T) {
 		g := newRig(t)
 		// "impostor" is the same address, but the host certificate names smaug.
@@ -1266,6 +1420,7 @@ func TestRefusesUncertifiedRunner(t *testing.T) {
 }
 
 func TestHandshakeHonoursCancel(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	// A peer that accepts and then never speaks SSH.
 	silent, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1306,6 +1461,7 @@ func TestHandshakeHonoursCancel(t *testing.T) {
 }
 
 func TestReattachAfterOneRefusal(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "out"), criLine("stderr", "F", "err"))
@@ -1338,6 +1494,7 @@ func TestReattachAfterOneRefusal(t *testing.T) {
 }
 
 func TestPrintSkipsWhatWasPrinted(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		have    int64 // stdout bytes already printed
 		frame   crilog.Frame
@@ -1366,6 +1523,7 @@ func TestPrintSkipsWhatWasPrinted(t *testing.T) {
 }
 
 func TestLoad(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	if _, err := Load(g.configPath, "nope", Options{}); err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Errorf("unknown runner: %v", err)
@@ -1388,6 +1546,7 @@ func TestLoad(t *testing.T) {
 }
 
 func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := filepath.Dir(g.configPath)
 	key, tailcatKey := filepath.Join(dir, "client"), filepath.Join(dir, "tailcat.json")
@@ -1425,6 +1584,7 @@ func TestLoadRefusesExposedOrMissingSecrets(t *testing.T) {
 }
 
 func TestMissingTailcatKeyFailsAtOnce(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	c := g.client(runnerName)
 	tailcatKey := filepath.Join(filepath.Dir(g.configPath), "tailcat.json")
@@ -1448,6 +1608,7 @@ func TestMissingTailcatKeyFailsAtOnce(t *testing.T) {
 }
 
 func TestClientKey(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "allmyram", "client.json") // neither exists yet
 	k1, err := ClientKey(cfg)
@@ -1479,6 +1640,7 @@ func TestClientKey(t *testing.T) {
 }
 
 func TestLoadRefusesExpiredCertificate(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	cfgDir := filepath.Dir(g.configPath)
 	keyPEM, err := os.ReadFile(filepath.Join(cfgDir, "client"))
@@ -1507,9 +1669,14 @@ func TestLoadRefusesExpiredCertificate(t *testing.T) {
 	if _, err := Load(g.configPath, runnerName, Options{}); err == nil || !strings.Contains(err.Error(), "expired") || !strings.Contains(err.Error(), "`allmyram renew-day-key"+g.cfg()+"`") {
 		t.Errorf("expired client certificate: %v, want a refusal naming renew-day-key with the config", err)
 	}
+	// A new day key is the remedy, so serve can tell Hoard by this.
+	if _, err := Load(g.configPath, runnerName, Options{}); laptopdir.DayKeyProblemOf(err) != laptopdir.DayKeyEnded {
+		t.Errorf("expired client certificate: %v, want the day key problem ended", err)
+	}
 }
 
 func TestSubmitReplayAfterLostReply(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "once"))
@@ -1551,6 +1718,7 @@ func TestSubmitReplayAfterLostReply(t *testing.T) {
 }
 
 func TestTimedOutExits124(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog(criLine("stdout", "F", "slow"))
@@ -1565,6 +1733,7 @@ func TestTimedOutExits124(t *testing.T) {
 }
 
 func TestEndingsWithoutAJobStatus(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		setup func(g *rig)
 		want  string
@@ -1594,6 +1763,7 @@ func TestEndingsWithoutAJobStatus(t *testing.T) {
 // The client's submit is retried with the same idempotency key, so the
 // answer it acts on is the failed run's record: the reason must be there.
 func TestStartFailureReasonReachesTheClient(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		setup func(g *rig, j *job.Job)
 		want  string
@@ -1626,6 +1796,7 @@ func TestStartFailureReasonReachesTheClient(t *testing.T) {
 }
 
 func TestInterruptedPushSubmitsNothing(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.stop()
@@ -1641,6 +1812,7 @@ func TestInterruptedPushSubmitsNothing(t *testing.T) {
 
 // The suggested command must work when pasted into a shell.
 func TestMissingTailcatKeyHintQuotesTheConfig(t *testing.T) {
+	t.Parallel()
 	for config, want := range map[string]string{
 		"/home/me/.config/allmyram/client.json": "--config /home/me/.config/allmyram/client.json`",
 		"/Users/me/My Config/client.json":       "--config '/Users/me/My Config/client.json'`",
@@ -1842,6 +2014,73 @@ func TestInterruptDuringSubmitCancelsTheRun(t *testing.T) {
 	}
 }
 
+// A detached run's caller has no run ID until the runner answers the submit,
+// so an interrupt before then cancels the run, as it does an attached one.
+func TestInterruptDuringDetachedSubmitCancelsTheRun(t *testing.T) {
+	g := newRig(t)
+	entered, release := holdSubmits(g)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.running()
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	}()
+	<-entered
+	signalSelf(t, syscall.SIGTERM)
+	<-intr.Cancel.Done()
+	close(release)
+	if c := waitCode(t, code, 10*time.Second); c != ExitCancelled || !strings.Contains(stderr.String(), "was cancelled") {
+		t.Errorf("exit %d, stderr %q; want 130 and the cancellation", c, stderr.String())
+	}
+	if stdout.String() != "" {
+		t.Errorf("stdout %q, want no run ID for a run that was cancelled", stdout.String())
+	}
+	ids := g.backend.runIDs()
+	if len(ids) != 1 {
+		t.Fatalf("runs %v", ids)
+	}
+	out, err := g.client(runnerName).call(context.Background(), "status "+ids[0], nil)
+	if err != nil || !strings.Contains(string(out), `"reason":"Cancelled"`) {
+		t.Errorf("runner status %s, %v; want the run Cancelled", out, err)
+	}
+}
+
+// A detached run's stdout carries its run ID and nothing else: when an
+// interrupt before the handoff finds the job already finished, its output
+// is not replayed there, so a caller capturing the ID never gets output
+// instead.
+func TestInterruptedDetachKeepsJobOutputOffStdout(t *testing.T) {
+	g := newRig(t)
+	entered, release := holdSubmits(g)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.writeLog(criLine("stdout", "F", "out"))
+	g.exited(0)
+	intr := NotifyInterrupts()
+	t.Cleanup(intr.Stop)
+	c := g.client(runnerName)
+	c.AbortWaitOn(intr.Abort)
+	var stdout, stderr lockedBuffer
+	code := make(chan int, 1)
+	go func() {
+		code <- c.Run(intr.Cancel, RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Detach: true}, &stdout, &stderr)
+	}()
+	<-entered
+	signalSelf(t, syscall.SIGTERM)
+	<-intr.Cancel.Done()
+	close(release)
+	// The exit status is how the run ended, by the cancel or before it,
+	// whichever the runner saw first.
+	c2 := waitCode(t, code, 10*time.Second)
+	if stdout.String() != "" {
+		t.Errorf("stdout %q (exit %d), want nothing: neither a run ID nor the job's output", stdout.String(), c2)
+	}
+}
+
 // A second interrupt before the reply ends the wait, and the client says a
 // run may have started, which it can't name.
 func TestSecondInterruptDuringSubmit(t *testing.T) {
@@ -1862,6 +2101,7 @@ func TestSecondInterruptDuringSubmit(t *testing.T) {
 // A cancel that reaches a run which has already ended, but whose sandbox
 // the runner can't stop yet, must not say the run may still be running.
 func TestCancelOfAnEndedRunWhoseTeardownIsPending(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.backend.mu.Lock()
 	g.backend.stopErr = errors.New("warden: dial unix: connection refused")
@@ -1973,6 +2213,7 @@ func TestInterruptShowsOutputWrittenDuringTheStop(t *testing.T) {
 // status. The client then reports how the run ended, not a teardown that is
 // over.
 func TestCancelFailedButTheTeardownFinished(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	g.wrapCommands = func(cmds map[string]sshsrv.Handler) {
 		cmds["cancel"] = func(context.Context, sshsrv.Session) error {
@@ -2056,6 +2297,7 @@ type bytesStdinSession struct {
 func (b bytesStdinSession) Stdin() io.Reader { return b.in }
 
 func TestRunSendsPadsAndBranch(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		prepare func(t *testing.T, dir string)
 		branch  string
@@ -2095,6 +2337,7 @@ func TestRunSendsPadsAndBranch(t *testing.T) {
 }
 
 func TestRunRefusesOverlongBranch(t *testing.T) {
+	t.Parallel()
 	g := newRig(t)
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	// Two components, each under the filesystem's 255-byte name limit.
@@ -2115,6 +2358,7 @@ func TestRunRefusesOverlongBranch(t *testing.T) {
 }
 
 func TestPadWarnings(t *testing.T) {
+	t.Parallel()
 	const run = "r-0123456789abcdef"
 	exited := runner.Exited
 	for name, tc := range map[string]struct {
@@ -2198,6 +2442,7 @@ func TestPadsPendingHintNamesTheConfig(t *testing.T) {
 }
 
 func TestSessionErrorAddsTheLaptopVersion(t *testing.T) {
+	t.Parallel()
 	refusal := &ssh.ExitError{Waitmsg: ssh.Waitmsg{}}
 	err := sessionError("smaug", refusal, `allmyram v0.1.0 can't read the request: json: unknown field "pads"`)
 	if !strings.Contains(err.Error(), "this laptop runs allmyram") {
@@ -2206,5 +2451,17 @@ func TestSessionErrorAddsTheLaptopVersion(t *testing.T) {
 	plain := sessionError("smaug", refusal, "run r_123 not found")
 	if strings.Contains(plain.Error(), "this laptop runs") {
 		t.Errorf("sessionError = %q, want no laptop version on an unrelated refusal", plain)
+	}
+}
+
+// A run whose output the runner deleted for disk space still ends with its
+// own exit status; the client says why there was no output.
+func TestConcludeWarnsOfRemovedOutput(t *testing.T) {
+	t.Parallel()
+	var stderr bytes.Buffer
+	f := &follower{c: &Client{name: runnerName}, runID: "r-0123456789abcdef", stderr: &stderr}
+	code := f.conclude(context.Background(), finalLine{State: runner.Exited, ExitCode: 3, Reason: "Error", OutputRemoved: true})
+	if code != 3 || !strings.Contains(stderr.String(), "deleted run r-0123456789abcdef's output to free disk space") {
+		t.Errorf("exit %d, stderr %q; want 3 and a warning that the output was deleted", code, stderr.String())
 	}
 }
