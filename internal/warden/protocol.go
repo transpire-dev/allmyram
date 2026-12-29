@@ -8,13 +8,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 
 	"allmyram.org/job"
 )
 
 // The runner talks to the warden with JSON over a unix socket, one request
-// and one response per connection.
+// and one response per connection, each ended by a newline. After a Dial
+// that worked, the connection carries the stream to the pod.
 
 // CreateRequest asks the warden to start a run. The workspace is not named
 // here: the warden takes <StagingRoot>/<RunID> from its own configuration.
@@ -203,6 +205,38 @@ type RemoveLogsResponse struct {
 	Detail string `json:",omitempty"` // as in CreateResponse
 }
 
+// DialRequest asks the warden to connect to a TCP port of the run's own pod.
+type DialRequest struct {
+	RunID string
+	Port  int
+}
+
+// DialResponse reports whether the warden connected. If it did, the bytes
+// after the response's newline are the pod's, and what the runner sends goes
+// to the pod.
+type DialResponse struct {
+	Error  string `json:",omitempty"`
+	Detail string `json:",omitempty"` // as in CreateResponse
+}
+
+// DialCheckRequest asks whether the warden would connect to pods: it does
+// only on a host that denies it every other address.
+type DialCheckRequest struct{}
+
+// DialCheckResponse has no Error if the warden would connect to pods.
+type DialCheckResponse struct {
+	Error  string `json:",omitempty"`
+	Detail string `json:",omitempty"` // as in CreateResponse
+}
+
+// NothingListeningDetail is the Detail of a Dial the pod refused, a format
+// for the port.
+const NothingListeningDetail = "nothing is listening on port %d; a server must listen on 0.0.0.0, not 127.0.0.1"
+
+// DialUnconfinedDetail is the Detail of a Dial or DialCheck on a host that
+// lets the warden connect to other addresses than the pods'.
+const DialUnconfinedDetail = "this runner cannot confine the warden's connections, so it serves no previews"
+
 // Error is a failure the warden reported for an operation whose client
 // method returns only an error. Detail says why in words fit for the client,
 // as CreateResponse.Detail does, and is empty when the reason lies with the
@@ -229,12 +263,14 @@ type request struct {
 	Probe       *ProbeRequest       `json:",omitempty"`
 	Artifacts   *ArtifactsRequest   `json:",omitempty"`
 	RemoveLogs  *RemoveLogsRequest  `json:",omitempty"`
+	Dial        *DialRequest        `json:",omitempty"`
+	DialCheck   *DialCheckRequest   `json:",omitempty"`
 }
 
 // count is how many operations the request names.
 func (r request) count() int {
 	n := 0
-	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil, r.Artifacts != nil, r.RemoveLogs != nil} {
+	for _, set := range []bool{r.Create != nil, r.Stop != nil, r.Status != nil, r.Start != nil, r.Healthcheck != nil, r.Probe != nil, r.Artifacts != nil, r.RemoveLogs != nil, r.Dial != nil, r.DialCheck != nil} {
 		if set {
 			n++
 		}
@@ -242,7 +278,7 @@ func (r request) count() int {
 	return n
 }
 
-// maxRequestBytes bounds what the warden reads from one connection.
+// maxRequestBytes bounds a request, not counting the newline that ends it.
 const maxRequestBytes = 1 << 20
 
 // Client calls the warden over its socket.
@@ -355,6 +391,76 @@ func (c Client) Artifacts(ctx context.Context, r ArtifactsRequest) (ArtifactsRes
 func (c Client) RemoveLogs(ctx context.Context, runID string) error {
 	var resp RemoveLogsResponse
 	if err := c.call(ctx, request{RemoveLogs: &RemoveLogsRequest{RunID: runID}}, &resp); err != nil {
+		return err
+	}
+	if resp.Error != "" {
+		return &Error{Message: resp.Error, Detail: resp.Detail}
+	}
+	return nil
+}
+
+// Dial connects to a TCP port of the run's pod and returns the stream to
+// it, a *net.UnixConn, so its write side can be closed on its own. ctx
+// bounds the dialling only. A refusal is returned as an *Error.
+func (c Client) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", c.Socket)
+	if err != nil {
+		return nil, fmt.Errorf("warden: %w", err)
+	}
+	// Unblocks the exchange below if ctx ends.
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	err = requestDial(conn, DialRequest{RunID: runID, Port: port})
+	if !stop() {
+		err = fmt.Errorf("warden: %w", ctx.Err())
+	}
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// requestDial sends r and reads the answer, and nothing after it.
+func requestDial(conn net.Conn, r DialRequest) error {
+	if err := json.NewEncoder(conn).Encode(request{Dial: &r}); err != nil {
+		return fmt.Errorf("warden: send request: %w", err)
+	}
+	line, err := readLine(conn)
+	if err != nil {
+		return fmt.Errorf("warden: read response: %w", err)
+	}
+	var resp DialResponse
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return fmt.Errorf("warden: read response: %w", err)
+	}
+	if resp.Error != "" {
+		return &Error{Message: resp.Error, Detail: resp.Detail}
+	}
+	return nil
+}
+
+// readLine reads up to a newline, which it takes off. It reads a byte at a
+// time so as to take nothing that follows.
+func readLine(r io.Reader) ([]byte, error) {
+	var line []byte
+	var b [1]byte
+	for {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return nil, err
+		}
+		if b[0] == '\n' {
+			return line, nil
+		}
+		line = append(line, b[0])
+	}
+}
+
+// DialCheck reports whether the warden would connect to pods on this host;
+// if not, the reason is an *Error.
+func (c Client) DialCheck(ctx context.Context) error {
+	var resp DialCheckResponse
+	if err := c.call(ctx, request{DialCheck: &DialCheckRequest{}}, &resp); err != nil {
 		return err
 	}
 	if resp.Error != "" {

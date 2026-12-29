@@ -6,11 +6,11 @@
 package warden
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -90,9 +90,9 @@ type server struct {
 	// creating holds, per run, a cancel function for each Create in
 	// progress. Stop cancels them; Status reports such a run as running.
 	creating map[string]map[*int]context.CancelFunc
-	// operating holds, per run, a cancel function for each Start or
-	// Healthcheck in progress. Stop cancels them too, so it never waits on
-	// one for the run's lock.
+	// operating holds, per run, a cancel function for each Start,
+	// Healthcheck or Dial in progress. Stop cancels them too, so it never
+	// waits on one for the run's lock.
 	operating map[string]map[*int]context.CancelFunc
 	// registries is the set of registries images may come from.
 	registries map[string]bool
@@ -110,6 +110,13 @@ type server struct {
 	// testHookPadsPlaced, if set, runs once a Create has moved the job's
 	// pads into the workspace root. Tests use it to inspect them there.
 	testHookPadsPlaced func()
+	// connectPod connects to a pod's address and port, and probeConfinement
+	// tries a connection the warden must be denied and returns its failure;
+	// tests replace both. dialDrain is the constant of that name outside
+	// tests.
+	connectPod       func(ctx context.Context, addr string) (*net.TCPConn, error)
+	probeConfinement func(ctx context.Context) error
+	dialDrain        time.Duration
 }
 
 type runLock struct {
@@ -206,6 +213,10 @@ func newServer(cfg ServerConfig, api criAPI, slices jobSlices) *server {
 		usageWarned:   map[string]bool{},
 
 		driverVersionFile: DriverVersionFile,
+
+		connectPod:       connectTCP,
+		probeConfinement: connectToProxy,
+		dialDrain:        dialDrain,
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -306,15 +317,29 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(s.readTimeout))
 	var req request
-	if err := json.NewDecoder(io.LimitReader(conn, maxRequestBytes)).Decode(&req); err != nil {
+	in := bufio.NewReader(conn)
+	line, err := readRequestLine(in)
+	if err == nil {
+		err = json.Unmarshal(line, &req)
+	}
+	if err != nil {
 		s.log.Warn("unreadable request", "err", err)
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
 
-	// The request's context ends when the runner hangs up. Bytes may still
-	// arrive (the decoder can leave the encoder's trailing newline unread),
-	// so only a failed read, EOF included, means the connection is gone.
+	if req.count() != 1 {
+		s.log.Warn("request names no single operation")
+		return
+	}
+	// Before the goroutine below, which would read the stream away.
+	if req.Dial != nil {
+		s.dial(ctx, conn, in, *req.Dial)
+		return
+	}
+
+	// The request's context ends when the runner hangs up: only a failed
+	// read, EOF included, means the connection is gone.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
@@ -327,10 +352,6 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		}
 	}()
 
-	if req.count() != 1 {
-		s.log.Warn("request names no single operation")
-		return
-	}
 	var resp any
 	switch {
 	case req.Create != nil:
@@ -349,6 +370,8 @@ func (s *server) handle(ctx context.Context, conn *net.UnixConn) {
 		resp = s.artifacts(ctx, *req.Artifacts)
 	case req.RemoveLogs != nil:
 		resp = s.removeLogs(ctx, req.RemoveLogs.RunID)
+	case req.DialCheck != nil:
+		resp = s.dialCheck(ctx)
 	}
 	_ = conn.SetWriteDeadline(time.Now().Add(s.writeTimeout))
 	if err := json.NewEncoder(conn).Encode(resp); err != nil {
@@ -382,8 +405,8 @@ func (s *server) startCreating(runID string, cancel context.CancelFunc) (done fu
 	return s.register(s.creating, runID, cancel)
 }
 
-// startOperating records a Start or Healthcheck in progress for runID,
-// cancellable by Stop.
+// startOperating records a Start, Healthcheck or Dial in progress for
+// runID, cancellable by Stop.
 func (s *server) startOperating(runID string, cancel context.CancelFunc) (done func()) {
 	return s.register(s.operating, runID, cancel)
 }
@@ -413,8 +436,8 @@ func (s *server) isCreating(runID string) bool {
 	return len(s.creating[runID]) > 0
 }
 
-// cancelInFlight cancels every Create, Start and Healthcheck of runID in
-// progress.
+// cancelInFlight cancels every Create, Start, Healthcheck and Dial of runID
+// in progress.
 func (s *server) cancelInFlight(runID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

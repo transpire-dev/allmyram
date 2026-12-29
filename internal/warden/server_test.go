@@ -950,8 +950,8 @@ func paddedCreate(t *testing.T, runID string, size int) CreateRequest {
 	return r
 }
 
-// The decoder reads in 512-byte steps, so a 512-byte request leaves the
-// encoder's newline unread; the hang-up watcher must not take it for a hang-up.
+// Whatever the request's size, the hang-up watcher must not take what is left
+// of it, if anything, for a hang-up.
 func TestRequestSizeDoesNotCancelCreate(t *testing.T) {
 	for _, size := range []int{511, 512, 513, 1024, 1025} {
 		t.Run(strconv.Itoa(size), func(t *testing.T) {

@@ -59,6 +59,9 @@ func TestRequestCount(t *testing.T) {
 		{request{Stop: &StopRequest{}, Artifacts: &ArtifactsRequest{}}, 2},
 		{request{RemoveLogs: &RemoveLogsRequest{}}, 1},
 		{request{Stop: &StopRequest{}, RemoveLogs: &RemoveLogsRequest{}}, 2},
+		{request{Dial: &DialRequest{}}, 1},
+		{request{DialCheck: &DialCheckRequest{}}, 1},
+		{request{Dial: &DialRequest{}, DialCheck: &DialCheckRequest{}}, 2},
 	} {
 		if got := tc.req.count(); got != tc.want {
 			t.Errorf("%+v: count %d, want %d", tc.req, got, tc.want)
