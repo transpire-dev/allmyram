@@ -71,7 +71,7 @@ This gates Task 2's unit change. It needs root on the hosts; ask Gavin to run th
 - Modify: `internal/warden/protocol.go`, `internal/warden/server.go`
 - Create: `internal/warden/dial.go`, `internal/warden/dial_test.go`
 - Modify: `internal/warden/warden_integration_linux_test.go`
-- Modify: `deploy/linux/allmyram-warden.service`, then regenerate `internal/hostrender/testdata/` and the VM image pin (`internal/vmimage`; follow `docs/reference/mac-vm-image.md` for the rebuild)
+- Modify: `deploy/linux/allmyram-warden.service`, then regenerate `internal/hostrender/testdata/` and the VM image pin (`internal/vmimage`; follow `docs/development/how-to/build-the-mac-vm-image.md` for the rebuild)
 
 **Interfaces:**
 - Produces:
@@ -88,18 +88,20 @@ This gates Task 2's unit change. It needs root on the hosts; ask Gavin to run th
   - `TestDialRunWithoutPod`: `*Error` with `Detail == SandboxGoneDetail`.
   - `TestDialNothingListening`: `Detail` is `NothingListeningDetail` with the port.
   - `TestDialUsesCRIAddressOnly`: the dialled address is `net.JoinHostPort(<fake PodIP>, port)`.
-  - `TestDialKeepsBytesSentWithTheRequest`: a client that writes the request line and stream bytes in one write loses none (the JSON decoder's buffered remainder is forwarded).
-  - `TestDialCheckUnconfined`: when the injected probe can connect to `10.78.0.1:3128`, `DialCheck` and every `Dial` fail with `DialUnconfinedDetail`.
+  - `TestDialPayloadExact`: the pod receives exactly the client's bytes, with no leading newline, both when the request line and the payload arrive in one write and when they arrive separately.
+  - `TestDialEndsAtShutdown`: with an idle stream open in both directions, cancelling the server's context closes both connections and the handler returns.
+  - `TestDialCheck`: table over the injected probe's result. Connect succeeded: `DialUnconfinedDetail`. `EPERM` or `EACCES`: confined, nil. `EAFNOSUPPORT`: detail `this runner's warden cannot open connections; upgrade the runner's install`. Anything else (refused, timed out): detail `this runner could not show that the warden's connections are confined, so it serves no previews`. Every `Dial` runs the same check first and fails the same way.
+  - `TestOtherOperationsStillDecode`: `Status` and `Create` requests still work through the new line reader, including a request of `maxRequestBytes`.
 
 - [ ] **Step 2: Run them; expect compile failures.**
 
-- [ ] **Step 3: Implement.** In `handle`, branch to `s.dial(ctx, conn, *req.Dial, dec.Buffered())` before the hang-up reader goroutine starts, since that goroutine would eat the stream. `dial` validates, finds the pod with `s.runPod` and `s.cri.PodIP`, connects with a 5 s timeout, writes one `DialResponse` line, then copies both ways with half-close and returns when both directions end. The confinement probe runs once at warden start (connect to `10.78.0.1:3128`, 1 s timeout; success means unconfined; `EPERM`, `EACCES` or `EAFNOSUPPORT` means confined or unable, which `DialCheck` tells apart by trying nothing else: `EAFNOSUPPORT` gives the detail `this runner's warden cannot open connections; upgrade the runner's install`). `Client.Dial` sends the request, reads the response line byte by byte up to the newline (no buffered reader, so no stream bytes are swallowed) and returns the connection.
+- [ ] **Step 3: Implement.** `handle` reads one request line, bounded by `maxRequestBytes`, from a `bufio.Reader` and decodes that line; a `Dial` then relays from the same reader, so nothing before or after the delimiter is lost or added. Branch to `s.dial` before the hang-up reader goroutine starts, since that goroutine would eat the stream. `dial` validates, runs the confinement check, finds the pod with `s.runPod` and `s.cri.PodIP`, connects with a 5 s timeout, writes one `DialResponse` line, then copies both ways with half-close; it returns when both directions end, and closes both connections when the server's context is cancelled. The confinement check runs on every `DialCheck` and `Dial`, not at warden start (the proxy it probes starts after the warden): connect to `10.78.0.1:3128` with a 1 s timeout and judge the result as `TestDialCheck` lists. Only a denial is evidence of confinement; an inconclusive result means no previews, and batch jobs are unaffected. The check is a field of `server` that tests replace; `ServerConfig` gets no switch for it. `Client.Dial` sends the request, reads the response line byte by byte up to the newline (no buffered reader, so no stream bytes are swallowed) and returns the connection.
 
 - [ ] **Step 4: Run the unit tests on a Linux host; expect PASS.**
 
 - [ ] **Step 5: Change `deploy/linux/allmyram-warden.service`:** `RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET`, `IPAddressDeny=any`, and `IPAddressAllow=` with the CIDRs Task 1 proved, with a comment saying why and naming experiment 41. Regenerate the hostrender test data and the VM image pin, and rebuild the VM image as its reference page describes.
 
-- [ ] **Step 6: Add `TestIntegrationDial` to `warden_integration_linux_test.go`:** create a run whose job is `python3 -m http.server 8000 --bind 0.0.0.0`, `Dial` it, send `GET / HTTP/1.0`, expect a `200`; `Dial` port 8001 and expect `NothingListeningDetail`. Run with `just test-linux onyx ./internal/warden allmyram-warden` after installing the branch build there (`~/allmyram-install` on smaug is shared with other sessions: say in the kata issue before reinstalling).
+- [ ] **Step 6: Add `TestIntegrationDial` to `warden_integration_linux_test.go`:** create a run whose job is `python3 -m http.server 8000 --bind 0.0.0.0`, `Dial` it, send `GET / HTTP/1.0`, expect a `200`; `Dial` port 8001 and expect `NothingListeningDetail`. The integration helper starts its own warden in the test process, outside the service's address filter, so this test replaces the confinement check and covers the protocol only; the installed unit's filter is checked in Task 9. Run with `just test-linux onyx ./internal/warden allmyram-warden` after installing the branch build there (`~/allmyram-install` on smaug is shared with other sessions: say in the kata issue before reinstalling).
 
 - [ ] **Step 7: Commit** (`warden: dial a run's pod for the runner`), and a second commit for the unit and image (`install: let the warden connect to pod addresses only`).
 
@@ -142,17 +144,21 @@ This gates Task 2's unit change. It needs root on the hosts; ask Gavin to run th
 **Files:**
 - Create: `internal/runner/forward.go`, `internal/runner/forward_test.go`
 - Modify: `internal/runner/commands.go` (register `"forward"`, extend the command list comment)
+- Modify: `internal/sshsrv/server.go`, `internal/sshsrv/server_test.go` (a handler may choose its exit status)
 
 **Interfaces:**
 - Consumes: `Backend.Dial`, `Record.Serve`, `ownsRun`.
 - Produces:
-  - SSH command `forward RUN PORT`: stdin and stdout are the stream.
+  - `type StatusError struct { Status uint32; Msg string }` in `internal/sshsrv`, implementing `error`. `runCommand` sends its `Status` when a handler's error is one (by `errors.As`), and 1 for any other error as today.
+  - SSH command `forward RUN PORT`: stdin and stdout are the stream. Once the pod has accepted the connection the runner writes the line `ok\n` to stdout, and everything after that line is the pod's bytes. Nothing is written to stdout before a refusal or a not-ready answer.
   - Exit statuses of the command: `0` the stream ended; `75` not ready yet (stderr one line: `waiting for services` or the warden's `NothingListeningDetail`); `1` refused or failed, reason on stderr. Refusal texts, exact: `run RUN is not yours`, `run RUN does not serve port PORT`, `run RUN has ended`, `too many forwards to run RUN`.
   - `const maxForwardsPerRun = 64`.
   - `func (r *Runner) used(runID string, at time.Time)` and `func (r *Runner) lastUsed(runID string) time.Time` (zero when never), kept in memory beside `runCtl`; Task 5 reads them.
 
 - [ ] **Step 1: Failing tests** with a fake backend whose `Dial` returns one end of a `net.Pipe`:
-  - `TestForwardRelays`: bytes both ways; exit 0 when the pod side closes.
+  - In `internal/sshsrv`: `TestHandlerStatusError` (a real SSH session gets exit status 75 and the message on stderr) and `TestHandlerPlainErrorStillOne`.
+  - `TestForwardRelays`: the client reads `ok\n` first, then bytes both ways; exit 0 when the pod side closes.
+  - `TestForwardReadyBeforeAnyPodByte`: with a pod side that accepts and then waits for the client to speak, the client still gets `ok\n`.
   - `TestForwardRefusesOtherClient`, `TestForwardRefusesUndeclaredPort`, `TestForwardRefusesEndedRun`, `TestForwardRefusesRunWithoutOwner`: exit 1 with the exact text, and `Dial` was not called.
   - `TestForwardNotReady`: a run in `WaitingForServices` exits 75 without calling `Dial`; a `Dial` refused with `NothingListeningDetail` exits 75 with that text.
   - `TestForwardCountsAsUse`: an owner's request stamps `lastUsed` even when it exits 75; bytes moving stamp it again later (fake clock); a refused request from another client does not.
@@ -183,6 +189,7 @@ This gates Task 2's unit change. It needs root on the hosts; ask Gavin to run th
 - [ ] **Step 1: Failing tests** (the tests' fake clock and short poll, as the time-limit tests use):
   - `TestIdleStopsServingRun`: idle `2m`, no use: the run ends `Idle` with the detail, at about two minutes from the submit.
   - `TestIdleClockStartsAtSubmit`: a run still `WaitingForServices` past its idle length ends `Idle`.
+  - `TestIdleDuringCreate`: a backend whose `Create` blocks past the idle length: the Create is cancelled, `Stop` is called, the run ends `Idle` and its job's container never starts.
   - `TestUseDefersIdle`: `used` at 90 s moves the stop to 3m30s.
   - `TestBatchRunHasNoIdleClock`: a run without `Serve` outlives any idle length.
   - `TestTimeLimitStillCeiling`: idle `1h`, time limit `5m`, constant use: ends `TimedOut`.
@@ -191,7 +198,7 @@ This gates Task 2's unit change. It needs root on the hosts; ask Gavin to run th
 
 - [ ] **Step 2: Run; expect FAIL.**
 
-- [ ] **Step 3: Implement** as one more case in the `select` loops that already handle the deadline: a timer for the idle stop, re-armed from `lastUsed` when it fires early.
+- [ ] **Step 3: Implement.** The idle stop is armed when the run is recorded in Submit and covers workspace preparation and the sandbox's creation as well as the wait for services and the watch. During set-up an expiry does what a cancel does there (abandons the Create, stops any partial sandbox) and records `Idle`. In the `select` loops that already handle the deadline it is one more case: a timer re-armed from `lastUsed` when it fires early.
 
 - [ ] **Step 4: Run `go test ./internal/runner/`; expect PASS.**
 
@@ -207,7 +214,7 @@ This gates Task 2's unit change. It needs root on the hosts; ask Gavin to run th
 
 **Interfaces:**
 - Consumes: `runner.Serve`, `SubmitRequest.Serve`.
-- Produces: `RunRequest.Serve *runner.Serve`; `const ExitIdle = 122`; stderr line `allmyram: run RUN was stopped because nothing used a forward for 30m`; ledger submit field `serve` (ports and idle); `allmyram status` text line `serves port 8000; stops at <local time> unless a forward is used`.
+- Produces: `RunRequest.Serve *runner.Serve`; `const ExitIdle = 122`; stderr line `allmyram: run RUN was stopped because nothing used a forward for 30m`; ledger submit field `serve` (ports and idle). `allmyram status` still prints the runner's one JSON object and nothing else; the new fields are in it.
 
 - [ ] **Step 1: Failing tests:**
   - flag parsing: `--serve 8000 --serve 9000`, `--idle 10m`; `--idle` without `--serve` is a usage error; `--serve` with `--target macos`, `--serve abc`, nine ports are usage errors, each naming the flag.
@@ -235,14 +242,14 @@ Behaviour the tests pin:
 
 - Listens on `127.0.0.1:<local>`; `--local 0` or absent picks a free port; a taken `--local` port is exit 1 naming it.
 - Holds one SSH connection to the runner and opens one session per accepted connection; when the connection is lost it reconnects with the client's existing retry rules, and connections accepted meanwhile wait up to 10 s, then close.
-- Before printing, probes with a forward of its own every 2 s until one is accepted (exit status not 75 and not 1), then closes the probe. While waiting it prints the runner's reason on stderr when the reason changes, prefixed `allmyram forward: `. Each probe is a use, which keeps the run alive through set-up.
+- Before printing, probes with a forward of its own every 2 s until one answers `ok\n`, then closes the probe. While waiting it prints the runner's reason on stderr when the reason changes, prefixed `allmyram forward: `. Each probe is a use, which keeps the run alive through set-up.
 - Prints `http://localhost:PORT` alone on stdout, once.
 - A session that ends 75 after the URL was printed just closes that local connection.
-- A refusal (status 1) before the URL: prints the runner's text and exits 1.
+- A status-1 answer before the URL: ask `status` first. If the run has ended, report how and exit with its code, as below. Otherwise it is a refusal (not the owner, port not declared): print the runner's text and exit 1.
 - Every 5 s, and whenever a session fails, asks `status`; when the run has ended, prints how (`allmyram forward: run RUN ended: Idle (nothing used a forward for 30m)`), closes the listener and exits with the code `attach` would give (122, 124, 130, the job's own, and so on).
 - Ctrl-C or SIGTERM: closes the listener and exits 0 without cancelling the run.
 
-- [ ] **Step 1: Failing tests** in `internal/client/forward_test.go`, against the in-process runner the client tests already use, with a fake backend that serves a fixed HTTP response: `TestForwardFetchesPage`, `TestForwardWaitsForPort` (backend refuses with not-ready three times, then accepts; stderr shows the reason once; URL printed after), `TestForwardRefusedPort`, `TestForwardExitsWhenRunEndsIdle` (exit 122 and the line), `TestForwardLocalPortTaken`, `TestForwardInterruptLeavesRun`, `TestForwardReconnects` (drop the SSH connection; the next local connection still gets the page), `TestForwardLoopbackOnly` (the listener's address is `127.0.0.1`).
+- [ ] **Step 1: Failing tests** in `internal/client/forward_test.go`, against the in-process runner the client tests already use, with a fake backend that serves a fixed HTTP response: `TestForwardFetchesPage`, `TestForwardWaitsForPort` (backend refuses with not-ready three times, then accepts; stderr shows the reason once; URL printed after), `TestForwardRefusedPort` (exit 1), `TestForwardToRunAlreadyEndedIdle` (the run ended before the first probe: exit 122 and the line, no URL), `TestForwardExitsWhenRunEndsIdle` (exit 122 and the line), `TestForwardReadyWithSilentServer` (a server that accepts and waits for the client to speak: the URL is still printed), `TestForwardLocalPortTaken`, `TestForwardInterruptLeavesRun`, `TestForwardReconnects` (drop the SSH connection; the next local connection still gets the page), `TestForwardLoopbackOnly` (the listener's address is `127.0.0.1`).
 
 - [ ] **Step 2: Run; expect FAIL. Step 3: Implement. Step 4: `go test -race ./internal/client/ -run Forward` and `go test ./cmd/allmyram/`; expect PASS.**
 
@@ -268,7 +275,7 @@ Invoke the `writing-docs` skill first.
 - Create: `docs/acceptance/preview-forward.md` (with the archive front matter), list it in `docs/superpowers/index.md`
 
 - [ ] **Step 1:** `just check` locally; fix anything it finds.
-- [ ] **Step 2:** Install the branch build on onyx and on the Mac runner (Ansible playbooks under `development-ansible/`; no hand-run ssh plumbing). Confirm the warden's unit on each has the new settings.
+- [ ] **Step 2:** Install the branch build on onyx and on the Mac runner (Ansible playbooks under `development-ansible/`; no hand-run ssh plumbing). Confirm the warden's unit on each has the new settings (`systemctl show allmyram-warden -p IPAddressAllow -p IPAddressDeny -p RestrictAddressFamilies`), and with the unit's settings temporarily removed in a drop-in on onyx, that a `--serve` submit is refused with the unconfined detail while a batch job still runs; then restore the unit.
 - [ ] **Step 3:** Run the spec's acceptance list on each and record commands and output: a detached `--serve 8000` run serving a page; `forward` prints a URL; `curl` gets the page; a second client key is refused; an undeclared port is refused; `--idle 2m` with no traffic ends `Idle` and `forward` exits 122 saying so; a batch job left alone longer is untouched; a server bound to `127.0.0.1` gets the "nothing is listening" line.
 - [ ] **Step 4:** Measure, three times, the time from submit to a served page for the Frappe Books bench on warm pads (needs a serve script in `transpire-dev/frappe-books`; that is a change in that repo, to agree with Gavin first). Record it in the acceptance page and as a comment on kata issue axxm.
 - [ ] **Step 5:** `just docs-build`, commit (`docs: record the preview forward acceptance run`), push, update kata 74yb, and run `just drop-merged-plans` only after the branch merges.
