@@ -206,6 +206,7 @@ func TestDialCheckGivesUpOnASilentWarden(t *testing.T) {
 	}()
 	done := make(chan error, 1)
 	go func() { done <- Client{Socket: l.Addr().String()}.DialCheck(context.Background()) }()
+	deadline := time.After(5 * time.Second)
 	select {
 	case err := <-done:
 		// The socket's deadline and the context's are the same moment;
@@ -213,10 +214,15 @@ func TestDialCheckGivesUpOnASilentWarden(t *testing.T) {
 		if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
 			t.Errorf("DialCheck = %v, want a timeout", err)
 		}
-		if !<-asked {
+	case <-deadline:
+		t.Fatal("DialCheck still waits")
+	}
+	select {
+	case ok := <-asked:
+		if !ok {
 			t.Error("the warden was not asked for a DialCheck")
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("DialCheck still waits")
+	case <-deadline:
+		t.Fatal("DialCheck returned without connecting to the warden")
 	}
 }
