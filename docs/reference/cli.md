@@ -456,10 +456,10 @@ allmyram forward: nothing is listening on port 8000; a server must listen on 0.0
 
 It keeps one connection to the runner, with a session over it for each local
 connection. If that connection is lost it reconnects, and local connections
-accepted meanwhile wait up to 10 seconds, then close. A local connection that
-finds the port not ready is closed. The runner carries at most 64 connections
+accepted meanwhile wait up to 10 seconds, then are reset. A local connection
+that finds the port not ready is reset. The runner carries at most 64 connections
 to a run at once. After the URL is printed, a connection the runner refuses
-for another reason, such as one past the 64, is closed with
+for another reason, such as one past the 64, is reset, with
 `allmyram forward: closed a connection: REASON` on stderr. So is an open one
 whose connection to the run breaks, with the reason
 `the connection to port PORT of run RUN broke`.
