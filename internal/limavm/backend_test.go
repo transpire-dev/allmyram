@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -125,7 +124,7 @@ func (m *machine) Rebuild(context.Context) error {
 // errTestDial is what the machine answers to every DialPod.
 var errTestDial = errors.New("dialled")
 
-func (m *machine) DialPod(_ context.Context, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+func (m *machine) DialPod(_ context.Context, pod netip.AddrPort) (podConn, error) {
 	m.ev.add("DialPod " + pod.String())
 	return nil, errTestDial
 }

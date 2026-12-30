@@ -56,14 +56,19 @@ func (s *sshRig) put(rec Record) {
 // the pods' ends in the order dialled.
 func (s *sshRig) pipePods() <-chan net.Conn {
 	pods := make(chan net.Conn, maxForwardsPerRun+1)
-	s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+	s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) {
 		runnerEnd, podEnd := net.Pipe()
 		s.t.Cleanup(func() { podEnd.Close() })
 		pods <- podEnd
-		return runnerEnd, nil
+		return pipePod{runnerEnd}, nil
 	})
 	return pods
 }
+
+// pipePod is the runner's end of a net.Pipe, which can only close whole.
+type pipePod struct{ net.Conn }
+
+func (p pipePod) CloseWrite() error { return p.Close() }
 
 // tcpPods is pipePods with real sockets, which can close one side or break.
 func (s *sshRig) tcpPods() <-chan net.Conn {
@@ -74,7 +79,7 @@ func (s *sshRig) tcpPods() <-chan net.Conn {
 	}
 	s.t.Cleanup(func() { ln.Close() })
 	pods := make(chan net.Conn, 1)
-	s.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (io.ReadWriteCloser, error) {
+	s.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (PodConn, error) {
 		conn, err := LinuxBackend{}.Dial(ctx, "", netip.MustParseAddrPort(ln.Addr().String()))
 		if err != nil {
 			return nil, err
@@ -226,7 +231,7 @@ func TestForwardPassesHalfClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	s.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (io.ReadWriteCloser, error) {
+	s.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (PodConn, error) {
 		return LinuxBackend{}.Dial(ctx, "", netip.MustParseAddrPort(ln.Addr().String()))
 	})
 	reply := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
@@ -377,7 +382,7 @@ func TestForwardNotReady(t *testing.T) {
 		{syscall.EHOSTUNREACH, warden.SandboxGoneDetail},
 		{&warden.Error{Message: "the VM is down", Detail: warden.SandboxGoneDetail}, warden.SandboxGoneDetail},
 	} {
-		s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+		s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) {
 			return nil, fmt.Errorf("dial: %w", tc.err)
 		})
 		notReady(id, tc.want)
@@ -390,7 +395,7 @@ func TestForwardDialFailures(t *testing.T) {
 	id := s.servingRun(Running)
 	fail := func(err error) (stderr string) {
 		t.Helper()
-		s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) { return nil, err })
+		s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) { return nil, err })
 		out, stderr, status := s.run(forwardCommand(id, servedPort), "")
 		if status != 1 || out != "" {
 			t.Errorf("Dial failing with %v: exit %d, stdout %q; want 1 and nothing", err, status, out)
@@ -407,7 +412,7 @@ func TestForwardDialFailures(t *testing.T) {
 
 	// A run that ends while its pod is dialled has ended, whatever the
 	// dial then met.
-	s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+	s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) {
 		rec := s.record(id)
 		rec.State = Exited
 		s.put(rec)
@@ -425,7 +430,7 @@ func TestForwardDialsTheRecordedAddress(t *testing.T) {
 	s := newSSHRig(t)
 	id := s.servingRun(Running)
 	dialled := make(chan string, 1)
-	s.backend.setDial(func(_ context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+	s.backend.setDial(func(_ context.Context, runID string, pod netip.AddrPort) (PodConn, error) {
 		dialled <- runID + " " + pod.String()
 		return nil, syscall.ECONNREFUSED
 	})
@@ -461,7 +466,7 @@ func TestLinuxBackendDial(t *testing.T) {
 	}
 	defer pod.Close()
 	send(t, conn, pod, "question")
-	if err := conn.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+	if err := conn.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	if rest, err := io.ReadAll(pod); err != nil || len(rest) != 0 {
@@ -768,13 +773,13 @@ func TestForwardToRunThatEndsDuringTheDial(t *testing.T) {
 	s := newSSHRig(t)
 	id := s.servingRun(Running)
 	pods := make(chan net.Conn, 1)
-	s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+	s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) {
 		rec := s.record(id)
 		rec.State = Exited
 		s.put(rec)
 		runnerEnd, podEnd := net.Pipe()
 		pods <- podEnd
-		return runnerEnd, nil
+		return pipePod{runnerEnd}, nil
 	})
 	out, stderr, status := s.run(forwardCommand(id, servedPort), "")
 	if want := "run " + id + " has ended\n"; status != 1 || out != "" || stderr != want {
@@ -826,7 +831,7 @@ func TestForwardClaimsNoEndItCannotRead(t *testing.T) {
 		t.Parallel()
 		s := newSSHRig(t)
 		id := s.servingRun(Running)
-		s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+		s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) {
 			if err := os.WriteFile(s.r.store.path(id), []byte("{"), 0o644); err != nil {
 				t.Error(err)
 			}
@@ -863,7 +868,7 @@ func TestForwardClaimsNoEndItCannotRead(t *testing.T) {
 		t.Parallel()
 		s := newSSHRig(t)
 		id := s.servingRun(Running)
-		s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+		s.backend.setDial(func(context.Context, string, netip.AddrPort) (PodConn, error) {
 			s.r.releaseCtl(s.r.ctl(id), id)
 			return nil, syscall.EHOSTUNREACH
 		})

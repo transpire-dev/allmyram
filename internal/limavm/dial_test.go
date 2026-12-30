@@ -63,7 +63,7 @@ func TestDialPodCarriesAnExchange(t *testing.T) {
 	if _, err := io.WriteString(pod, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if err := pod.(interface{ CloseWrite() error }).CloseWrite(); err != nil {
+	if err := pod.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := io.ReadAll(pod); err != nil || string(got) != "you said hello" {
@@ -113,9 +113,9 @@ func TestDialPodStreamFailureIsNotAnEnd(t *testing.T) {
 }
 
 func TestDialPodEndsItsProcess(t *testing.T) {
-	for name, end := range map[string]func(cancel context.CancelFunc, pod io.ReadWriteCloser){
-		"close": func(_ context.CancelFunc, pod io.ReadWriteCloser) { pod.Close() },
-		"cancel": func(cancel context.CancelFunc, pod io.ReadWriteCloser) {
+	for name, end := range map[string]func(cancel context.CancelFunc, pod podConn){
+		"close": func(_ context.CancelFunc, pod podConn) { pod.Close() },
+		"cancel": func(cancel context.CancelFunc, pod podConn) {
 			cancel()
 			if _, err := io.ReadAll(pod); err == nil {
 				t.Error("a cancelled stream ended cleanly")

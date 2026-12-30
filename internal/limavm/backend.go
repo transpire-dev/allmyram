@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/netip"
 	"os"
@@ -28,7 +27,7 @@ type Machine interface {
 	Rebuild(ctx context.Context) error
 	// DialPod connects to a port of a pod in the running VM, as
 	// runner.Backend's Dial does.
-	DialPod(ctx context.Context, pod netip.AddrPort) (io.ReadWriteCloser, error)
+	DialPod(ctx context.Context, pod netip.AddrPort) (podConn, error)
 }
 
 // Checker runs the egress self-check against the VM. A nil return means the
@@ -266,7 +265,7 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 
 // Dial connects to a TCP port of the run's pod. A VM that isn't running has
 // no sandboxes, so there is nothing to connect to.
-func (b *Backend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+func (b *Backend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (podConn, error) {
 	if err := b.needRunning(ctx, runID); err != nil {
 		return nil, err
 	}
@@ -338,9 +337,9 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start, Healthcheck, Probe, Artifacts and RemoveLogs go straight to the warden, and
-// Status's LogPath is rewritten from the VM's share path to the Mac's. It
-// does nothing to the VM and counts no runs.
+// Start, Healthcheck, Probe, Artifacts and RemoveLogs go straight to the
+// warden, and Status's LogPath is rewritten from the VM's share path to the
+// Mac's. It does nothing to the VM and counts no runs.
 //
 // It is for callers that already hold the VM up. The egress self-check is
 // one: Backend's Create runs the check while holding its transition lock, so

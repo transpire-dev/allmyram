@@ -96,7 +96,7 @@ type fakeBackend struct {
 	creates   []string
 	createErr error
 	// dial, if set, answers Dial.
-	dial func(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)
+	dial func(ctx context.Context, runID string, pod netip.AddrPort) (runner.PodConn, error)
 	// createDetail is the client-safe reason the warden gives with createErr.
 	createDetail string
 	stopErr      error
@@ -156,20 +156,20 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
 }
 
-func (f *fakeBackend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+func (f *fakeBackend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (runner.PodConn, error) {
 	if dial := f.dialFunc(); dial != nil {
 		return dial(ctx, runID, pod)
 	}
-	return nil, errors.New("fake warden: no Dial")
+	return nil, errors.New("fake backend: no pod to dial")
 }
 
-func (f *fakeBackend) dialFunc() func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+func (f *fakeBackend) dialFunc() func(context.Context, string, netip.AddrPort) (runner.PodConn, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dial
 }
 
-func (f *fakeBackend) setDial(dial func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error)) {
+func (f *fakeBackend) setDial(dial func(context.Context, string, netip.AddrPort) (runner.PodConn, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dial = dial

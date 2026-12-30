@@ -164,7 +164,7 @@ func (r *Runner) checkGoing(runID string) error {
 
 // dialRun connects to a port of the run's pod. Its errors are fit for the
 // client, and say when trying again later may work.
-func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, rec Record, port int) (io.ReadWriteCloser, error) {
+func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, rec Record, port int) (PodConn, error) {
 	runID := rec.RunID
 	addr, err := netip.ParseAddr(rec.PodIP)
 	if err != nil {
@@ -214,16 +214,12 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, rec Record, port
 // session's channel closes. That is once the command has returned and, if it
 // failed, the server has written the reason to stderr: for a client that
 // doesn't read, not before it reads again or its connection closes.
-func relayForward(ctx context.Context, s sshsrv.Session, pod io.ReadWriteCloser, moved func()) (eof bool, podErr error) {
+func relayForward(ctx context.Context, s sshsrv.Session, pod PodConn, moved func()) (eof bool, podErr error) {
 	go func() {
 		if _, err := io.Copy(movingWriter{pod, moved}, s.Stdin()); err != nil {
 			return // the pod takes no more, but may still be replying
 		}
-		if half, ok := pod.(interface{ CloseWrite() error }); ok {
-			_ = half.CloseWrite()
-		} else {
-			_ = pod.Close() // the only way left to tell the pod
-		}
+		_ = pod.CloseWrite()
 	}()
 	from := &endNotingReader{r: pod}
 	replied := make(chan struct{})

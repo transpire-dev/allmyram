@@ -38,7 +38,7 @@ func (v *VM) ssh(ctx context.Context, args ...string) *exec.Cmd {
 // DialPod connects to a port of a pod in the VM. The stream lasts until it is
 // closed or ctx ends. The error is ECONNREFUSED if nothing accepts connections
 // there.
-func (v *VM) DialPod(ctx context.Context, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+func (v *VM) DialPod(ctx context.Context, pod netip.AddrPort) (podConn, error) {
 	// ssh -W does not say when it has connected, so ask first. The VM image
 	// has nc: its check, deploy/vmimage/check.sh, runs it too.
 	probe, cancel := context.WithTimeout(ctx, podProbeTimeout)
@@ -69,6 +69,13 @@ func (v *VM) DialPod(ctx context.Context, pod netip.AddrPort) (io.ReadWriteClose
 	}
 	s.wait = sync.OnceValue(cmd.Wait)
 	return s, nil
+}
+
+// podConn is runner.PodConn, which this package cannot import: a test of the
+// runner's imports this package.
+type podConn = interface {
+	io.ReadWriteCloser
+	CloseWrite() error
 }
 
 // podStream is an ssh -W process as the connection it carries.

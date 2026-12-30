@@ -215,24 +215,24 @@ type fakeBackend struct {
 	// hangRemoveLogs makes RemoveLogs wait until its context ends, as a
 	// stuck warden would.
 	hangRemoveLogs bool
-	// dial, if set, answers each Dial call; unset, the fake warden has no
-	// Dial and every call is refused. dials counts the calls.
-	dial  func(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)
+	// dial, if set, answers each Dial call; unset, there is no pod
+	// and every call fails. dials counts the calls.
+	dial  func(ctx context.Context, runID string, pod netip.AddrPort) (PodConn, error)
 	dials int
 }
 
-func (f *fakeBackend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+func (f *fakeBackend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (PodConn, error) {
 	f.mu.Lock()
 	f.dials++
 	dial := f.dial
 	f.mu.Unlock()
 	if dial == nil {
-		return nil, &warden.Error{Message: "fake warden: no Dial"}
+		return nil, &warden.Error{Message: "fake backend: no pod to dial"}
 	}
 	return dial(ctx, runID, pod)
 }
 
-func (f *fakeBackend) setDial(dial func(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)) {
+func (f *fakeBackend) setDial(dial func(ctx context.Context, runID string, pod netip.AddrPort) (PodConn, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dial = dial

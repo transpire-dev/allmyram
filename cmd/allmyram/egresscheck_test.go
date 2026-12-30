@@ -8,7 +8,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/netip"
 	"path/filepath"
@@ -44,7 +43,7 @@ func (noBackend) Probe(context.Context, warden.ProbeRequest) (warden.ProbeRespon
 	return warden.ProbeResponse{}, errors.New("unused")
 }
 
-func (noBackend) Dial(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+func (noBackend) Dial(context.Context, string, netip.AddrPort) (runner.PodConn, error) {
 	return nil, errors.New("this backend dials no runs")
 }
 

@@ -59,12 +59,19 @@ type Backend interface {
 	// r.Recipient, into the staging root, or with r.Discard drops it
 	// unread. A refusal is a *warden.Error beside the response.
 	Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
-	// Dial connects to a TCP port of a run's pod, which is at pod, and returns
-	// the stream to it, whose write side can be closed on its own
-	// (CloseWrite). ctx must last as long as the stream. The error is
-	// ECONNREFUSED if nothing listens on the port, and EHOSTUNREACH or a
-	// *warden.Error with SandboxGoneDetail if the pod is gone.
-	Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)
+	// Dial connects to a TCP port of a run's pod, which is at pod. ctx must
+	// last as long as the stream. The error is ECONNREFUSED if nothing listens
+	// on the port. If the pod is gone it is EHOSTUNREACH on Linux; on a Mac it
+	// is a *warden.Error with SandboxGoneDetail if the VM is down, and
+	// ECONNREFUSED otherwise.
+	Dial(ctx context.Context, runID string, pod netip.AddrPort) (PodConn, error)
+}
+
+// PodConn is a stream to a run's pod.
+type PodConn = interface {
+	io.ReadWriteCloser
+	// CloseWrite ends the stream to the pod; the pod's reply still flows.
+	CloseWrite() error
 }
 
 var _ Backend = LinuxBackend{}
@@ -78,9 +85,13 @@ const podDialTimeout = 5 * time.Second
 type LinuxBackend struct{ warden.Client }
 
 // Dial connects to a TCP port of a run's pod.
-func (LinuxBackend) Dial(ctx context.Context, _ string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+func (LinuxBackend) Dial(ctx context.Context, _ string, pod netip.AddrPort) (PodConn, error) {
 	d := net.Dialer{Timeout: podDialTimeout}
-	return d.DialContext(ctx, "tcp", pod.String())
+	conn, err := d.DialContext(ctx, "tcp", pod.String())
+	if err != nil {
+		return nil, err
+	}
+	return conn.(*net.TCPConn), nil
 }
 
 // Config is the runner's configuration, read by LoadConfig from a JSON file

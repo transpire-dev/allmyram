@@ -78,9 +78,8 @@ func (g *rig) endIdle(id string) {
 
 // podAt makes every Dial connect to the server at addr.
 func (g *rig) podAt(addr string) {
-	g.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (io.ReadWriteCloser, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", addr)
+	g.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (runner.PodConn, error) {
+		return runner.LinuxBackend{}.Dial(ctx, "", netip.MustParseAddrPort(addr))
 	})
 }
 
@@ -274,7 +273,7 @@ func TestForwardWaitsForPort(t *testing.T) {
 	reason := fmt.Sprintf(runner.NothingListeningDetail, servedPort)
 	dial := g.backend.dialFunc()
 	var dials atomic.Int32
-	g.backend.setDial(func(ctx context.Context, id string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+	g.backend.setDial(func(ctx context.Context, id string, pod netip.AddrPort) (runner.PodConn, error) {
 		if dials.Add(1) <= 3 {
 			return nil, syscall.ECONNREFUSED
 		}
@@ -300,7 +299,7 @@ func TestForwardWaitsOutAnUnreadableRecord(t *testing.T) {
 	dial := g.backend.dialFunc()
 	record := filepath.Join(g.runStore().Dir, id+".json")
 	var dials atomic.Int32
-	g.backend.setDial(func(ctx context.Context, id string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+	g.backend.setDial(func(ctx context.Context, id string, pod netip.AddrPort) (runner.PodConn, error) {
 		if dials.Add(1) > 1 {
 			return dial(ctx, id, pod)
 		}
@@ -509,7 +508,7 @@ func TestForwardResetsConnectionNotCarried(t *testing.T) {
 			g.servePage()
 			f := startForward(t, g.forwardClient(), id, servedPort, 0)
 			addr := f.addr()
-			g.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+			g.backend.setDial(func(context.Context, string, netip.AddrPort) (runner.PodConn, error) {
 				return nil, tc.err
 			})
 			conn, err := net.Dial("tcp", addr)
@@ -732,7 +731,7 @@ func TestForwardInterruptWhileWaiting(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	id := g.servingRun()
-	g.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+	g.backend.setDial(func(context.Context, string, netip.AddrPort) (runner.PodConn, error) {
 		return nil, &warden.Error{Message: "gone", Detail: warden.SandboxGoneDetail}
 	})
 	f := startForward(t, g.forwardClient(), id, servedPort, 0)
