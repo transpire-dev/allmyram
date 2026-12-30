@@ -202,6 +202,56 @@ id=$(allmyram run --runner smaug --detach \
 exit status; [Detached runs](../reference/cli.md#detached-runs) lists what
 else moves to later commands.
 
+## Show a web app running on a runner
+
+If you want to open a web app in your laptop's browser while it runs on a
+runner, make its server the job's command, declare its port with `--serve`,
+and forward to it. The server must listen on `0.0.0.0`: one listening only
+on `127.0.0.1` cannot be reached.
+
+```sh
+id=$(allmyram run --runner smaug --detach --serve 8000 \
+  --image docker.io/library/python:3.14 -- python -m http.server 8000) &&
+  allmyram forward --runner smaug "$id" 8000
+```
+
+`forward` waits until the server accepts a connection, saying what it is
+waiting for, then prints the URL and stays running:
+
+```
+http://localhost:53124
+```
+
+Open it in a browser. Leave `forward` running while you use the app; Ctrl-C
+ends the forward and leaves the run going. When you are done, stop the run:
+
+```sh
+allmyram cancel --runner smaug "$id"
+```
+
+- If you want the same URL every time, add `--local PORT` to `forward`.
+- If the app takes a database or another service, describe it in Compose as
+  [above](#run-with-your-compose-services); `--serve` and `--detach` work the
+  same.
+- If you have changed the code, cancel the run and send a new one: a run
+  keeps the snapshot it started with.
+- If the set-up is slow, run it first as a job without `--serve`, with the
+  same [pads](#keep-caches-between-jobs). A preview starts from the pads that
+  job published. A preview that is cancelled or stopped as unused publishes
+  none of its own.
+- If the run stops while you are still looking, read how it ended before you
+  change anything. `Idle` means it sat unused for its idle length, 30 minutes
+  unless you pass `--idle`: raise that. A new connection, and bytes moving on
+  one, count as use; a `forward` with no browser talking to it does not.
+  `TimedOut` means the time limit, normally 2 hours: raise `--time-limit`.
+  `OOMKilled` means it went over its memory limit: raise `--memory`.
+  `Completed` or `Error` means the server itself exited: read its output with
+  `allmyram attach`.
+
+`forward` says how the run ended and exits; for one stopped as unused the
+status is 122, and Hoard shows the run as **stopped: unused**. The
+[reference](../reference/cli.md#allmyram-forward) has the details.
+
 ## Get files back from a job
 
 A job that has files to hand back, such as screenshots or test reports,
@@ -333,9 +383,11 @@ allmyram run --runner smaug --image docker.io/library/rust:1.91.0-slim \
   has ([details](../reference/compose.md#the-jobs-user-and-group)).
 
 `allmyram status` shows what became of each pad. A run that was cancelled,
-failed to start, ended before its job's own container started (while it
-waited for its services, say), lost its sandbox, or was cut off by a runner
-restart publishes nothing. [How allmyram runs](../explanation/how-allmyram-runs.md#scratch-pads)
+stopped as unused (see [Show a web
+app](#show-a-web-app-running-on-a-runner)), failed to start, ended before its
+job's own container started (while it waited for its services, say), lost its
+sandbox, or was cut off by a runner restart publishes nothing. [How allmyram
+runs](../explanation/how-allmyram-runs.md#scratch-pads)
 explains how pads are cloned and published.
 
 ## See what a job used and threw away

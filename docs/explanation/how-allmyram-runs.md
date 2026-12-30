@@ -277,6 +277,35 @@ the job's command as written, and costs a file and a brief process the job
 can see. The [Linux runner reference](../reference/linux-runner.md#the-probe)
 lists both.
 
+## Reaching a server in a job
+
+Some work has no verdict until a person has looked at it: an agent changes a
+web app and asks whether it now does what was meant. So a job's command may
+be a server, and `allmyram run --serve PORT` names the ports the laptop may
+reach. It is still a batch job, with a snapshot, limits and an ending. Each
+round of changes is a new run; pads keep its set-up warm.
+
+`allmyram forward` listens on the laptop's loopback only. Each connection made
+there is a session over one SSH connection to the runner that `forward` holds,
+carried by the same tunnel as other commands. The runner accepts it only from the client key that
+submitted the run, for a port the run declared, while the run is going. It
+does not dial the pod itself. It asks the warden to connect to the run's pod,
+and the warden takes no address from the runner: it reads the pod's address
+from containerd. The warden connects only on a host where it can show that
+its connections are confined. A runner whose warden cannot be shown to be
+confined serves no previews and says so, and still runs other jobs. On a Mac
+the warden and the pod are both inside the runner's VM, so the path is the
+same.
+
+A server never finishes on its own, and a forgotten one holds the owner's
+memory, which preemption can't yet take back. So a serving run has an idle
+clock beside its time limit, and only use moves it: bytes through a forward,
+or the run's owner asking for one. Leaving `forward` attached is not enough.
+Asking counts so that waiting out a long set-up keeps the run alive. A run
+the clock stops ends as `Idle`, which is neither a failure of the job nor a
+cancel. It publishes no pads: what a preview wrote, such as demo data, has
+no place in the cache the next test starts from.
+
 ## Scratch pads
 
 A scratch pad is a named cache directory that a runner keeps between jobs: a
@@ -291,7 +320,8 @@ empty) and `max=SIZE` (a soft maximum).
 Each job gets its own clone of the pad's latest version, so any number of jobs
 can use a pad at once and none sees another's changes. When the job ends, the
 runner publishes it as the pad's new latest version, except for a cancelled
-run, a run that failed to start, one whose job's own container never
+run, a [serving run](#reaching-a-server-in-a-job) stopped as unused, a run
+that failed to start, one whose job's own container never
 started (as when it ended while it waited for its services), one whose
 sandbox was lost, or one cut off by a runner restart. Whether the job's
 container started is what containerd reports to the warden as it stops
@@ -419,11 +449,11 @@ stateDiagram-v2
     Starting --> WaitingForServices: pod up, services awaited
     Starting --> Stopped: StartFailed · Cancelled
     WaitingForServices --> Running: job's container started
-    WaitingForServices --> Stopped: StartFailed · Cancelled · RunnerRestarted · Error
+    WaitingForServices --> Stopped: StartFailed · Cancelled · RunnerRestarted · Error · Idle
     WaitingForServices --> Exited: TimedOut
     Running --> Exited: Completed · Error · OOMKilled
     Running --> Exited: TimedOut (2 h default)
-    Running --> Stopped: Cancelled · RunnerRestarted · Preempted
+    Running --> Stopped: Cancelled · RunnerRestarted · Idle · Preempted
 ```
 
 Preempted is designed but not built yet. A runner that vanishes can't record
@@ -431,8 +461,10 @@ anything, so the client gives up on it after a while without contact, says
 when it last heard from the runner, and says the run may still be running
 there, with the command to reattach.
 
-Service jobs are designed but not built yet. A service job will hold a lease
-for as long as its requester's session is live:
+Service jobs are designed but not built yet; a [serving
+run](#reaching-a-server-in-a-job), a batch job with an idle clock, is the
+first piece of them. A service job will hold a lease for as long as its
+requester's session is live:
 
 ```mermaid
 stateDiagram-v2

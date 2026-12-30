@@ -1,6 +1,6 @@
 ---
 name: using-allmyram
-description: Use when allmyram is installed and a task has slow, heavy or parallel work (a test suite, a compile, a full check, a bisect, a fan-out) that could run on the owner's other machines, when deciding whether or how to split such work, when writing a compose.allmyram.yaml, pads or run limits, or when an allmyram run was slow, was refused, or exited 123, 124, 125, 126 or 130.
+description: Use when allmyram is installed and a task has slow, heavy or parallel work (a test suite, a compile, a full check, a bisect, a fan-out) that could run on the owner's other machines, when deciding whether or how to split such work, when writing a compose.allmyram.yaml, pads or run limits, when the user should try a web app running on a runner, or when an allmyram run was slow, was refused, or exited 122, 123, 124, 125, 126 or 130.
 ---
 
 # Using allmyram
@@ -30,7 +30,8 @@ A job gets: tracked and untracked-but-not-ignored files, an image, a command, li
 | Interactive: a debugger, a shell, stdin | No | No stdin and no attach-to-shell. |
 | Needs git history, tags or another branch | No | The job has one commit and no remotes. |
 | GPU | Ask the owner | `--gpu` is beta and most runners refuse it. |
-| A dev server or database you reach from the laptop | No | Not built. |
+| A web app for the user to try in a browser ("does this do what you mean?") | Yes, as a preview | `--serve` and `allmyram forward`: see "Previews" in section 3. |
+| A database or other non-web service you or other jobs use from outside the run | No | Previews are for the user's browser; runs cannot reach each other. |
 | macOS-only work (`xcodebuild`, a macOS test) | Yes, on a Mac with native jobs | `--target macos`: see "macOS jobs" in section 3. |
 
 Side effects outside the sandbox (deploys, pushes, writes to a real database) are a question for the user, wherever they would run.
@@ -103,6 +104,24 @@ Separate jobs are right when the pieces are **independent and each is worth a jo
 allmyram run --config PATH --runner NAME --target macos --time-limit 5m -- uname -m
 ```
 
+### Previews
+
+A preview is a run whose command is a web server, opened on the laptop. Use it when the question is for the user's eyes and clicks. A question a test or a screenshot can answer is a normal job. It needs a client whose `allmyram run -h` lists `--serve`, a runner as new, and a Linux container job (not `--target macos`).
+
+Two commands:
+
+```sh
+id=$(allmyram run --config PATH --runner NAME --detach --serve 8000 [the run's other flags] -- COMMAND)
+[ -n "$id" ] && allmyram forward --config PATH --runner NAME "$id" 8000   # prints http://localhost:PORT, then stays running
+```
+
+- The server must listen on `0.0.0.0`. Many dev servers default to `127.0.0.1`; `forward` then says nothing is listening and keeps waiting.
+- `forward` prints the URL alone on stdout once the port answers, and what it is waiting for on stderr. It must keep running for the URL to work: run it in the background and read its output. Stopping it does not stop the run. `--local PORT` keeps the URL the same between rounds.
+- The run stops once nothing has used a forward for `--idle` (default 30m), and at its time limit (normally 2h) however busy it is. `forward` counts as use while it waits for the port; after that, a new connection, and bytes moving on one, count as use; a `forward` with no browser talking to it does not. If the user may be away longer, raise `--idle`.
+- A preview starts from pads a batch job published. If the set-up is slow, send it once as a job without `--serve`. A preview that is cancelled or stops idle publishes no pads; one that reaches its time limit, or whose command exits, publishes as any run does.
+- A run keeps the snapshot it started with. After changing code, cancel it and send a new one.
+- When the user is done, `allmyram cancel --config PATH --runner NAME "$id"`. It holds the runner's memory until then.
+
 ### Limits
 
 Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Memory covers the job, its services and `/tmp` together, so 4G is too small for most suites with a database.
@@ -124,6 +143,7 @@ Defaults are 4 CPUs, 4G of memory and the runner's time limit (normally 2h). Mem
 | Exit | Meaning | Do |
 |---|---|---|
 | the job's own | The command ran and returned this | Read the output |
+| 122 | A preview stopped because nothing used a forward (`status` says `Idle`) | Not a failure. Send it again if the user still wants to look |
 | 123 | allmyram: the runner stopped the job because its disk was nearly full | Tell the user; do not retry blindly |
 | 124 | The job hit its time limit | Find the hang; bound steps inside the job |
 | 125 | allmyram failed, the job was refused, or it never started | Read stderr. If it names a run, `status` (below) gives `reason` and `detail` |
@@ -159,7 +179,7 @@ Check in this order, and change one thing at a time:
 
 ## Not built: do not plan around these
 
-Automatic runner choice, labels or job kinds, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
+Automatic runner choice, labels or job kinds, secrets, building an image from a Dockerfile, stdin or a shell in a job, long-lived services (a preview ends at its time limit or when unused), previews of macOS jobs, pads on a Mac runner. If a plan needs one of these, say so and choose another way.
 
 ## Common mistakes
 
@@ -175,6 +195,8 @@ Automatic runner choice, labels or job kinds, secrets, building an image from a 
 | Virtualenv or build output in `/workspace` | Rebuilt every run | Put it in a pad |
 | `env -u NO_PROXY` or setting proxy variables | Localhost and service traffic refused by the proxy | Leave them alone |
 | No timeout inside the job | One hang burns the whole time limit | `timeout` per step and per test |
+| Serving on `127.0.0.1` in a preview | `forward` never prints a URL | Listen on `0.0.0.0` |
+| Leaving a preview running when the user is done | It holds the runner's memory until it idles out or hits its time limit | `allmyram cancel` |
 | Treating 123 to 126 as test failures | Wrong diagnosis | Use the table above and `status` |
 | Assuming a runner is up | About 20 s of dial timeouts, then exit 125, nothing submitted | `allmyram hoard` first |
 | A driver script that always exits 0 | The run is recorded as passed with failed steps inside | Exit non-zero when any step fails |

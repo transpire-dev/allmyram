@@ -20,7 +20,8 @@ amount of throughput makes up for it.
   its sandbox overhead and a reserve for the owner. Under memory pressure it
   stops admitting, then preempts the newest jobs.
 - Everything a job starts is bounded: batch jobs have a time limit, services
-  have a lease, and a restarted runner stops any sandbox it has no record of.
+  have a lease (so far, a run that serves has an idle clock beside its time
+  limit), and a restarted runner stops any sandbox it has no record of.
 - No job can reach the owner's LAN, tailnet or files.
 
 ## Spend the memory on jobs
