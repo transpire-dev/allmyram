@@ -5,10 +5,11 @@ import Foundation
 
 /// Something the owner is told of with a notification.
 public enum Notice: Hashable, Sendable {
-    /// A run of this laptop's ended other than by passing or being
-    /// cancelled.
+    /// A run of this laptop's ended other than by passing, being cancelled
+    /// or being stopped as unused.
     case runFailed(Run)
-    /// A run of this laptop's ended after more than five minutes.
+    /// A run of this laptop's ended after more than five minutes, other
+    /// than by being stopped as unused.
     case longRunEnded(Run)
     /// `serve`'s verdict changed to `attention` or `wrong`.
     case verdictChanged(Verdict, problems: [Problem])
@@ -39,7 +40,8 @@ public struct NotifierState: Hashable, Sendable {
 }
 
 /// When to tell the owner, as pure functions of an event and what came
-/// before. Nothing for a short run that passed; each run at most once.
+/// before. Nothing for a short run that passed, or for a run stopped as
+/// unused; each run at most once.
 public enum Notifier {
     /// A run that took longer than this many seconds is told of when it ends.
     public static let longRunSeconds: Double = 300
@@ -55,6 +57,8 @@ public enum Notifier {
         guard let key = run.key, run.state == .ended, let end = run.end else { return nil }
         guard state.settledKeys.insert(key).inserted else { return nil }
         if let cutoff = state.notBefore, let ended = run.ended, isBefore(ended, cutoff) { return nil }
+        // The runner stopped it as the run asked, once nothing used it.
+        if end.reason == "Idle" { return nil }
         if isFailure(end) { return .runFailed(run) }
         if let d = duration(of: run), d > longRunSeconds { return .longRunEnded(run) }
         return nil
@@ -138,10 +142,11 @@ public enum Notifier {
         return (time.seconds, Int64(time.nanoseconds)) < (Int64(seconds), nanoseconds)
     }
 
-    /// Every ending but `Completed` with exit code 0, and `Cancelled`, which
-    /// the owner asked for.
+    /// Every ending but `Completed` with exit code 0; `Cancelled`, which the
+    /// owner asked for; and `Idle`, a serving run stopped because nothing
+    /// used a forward for its idle length.
     public static func isFailure(_ end: End) -> Bool {
-        if end.reason == "Cancelled" { return false }
+        if end.reason == "Cancelled" || end.reason == "Idle" { return false }
         return !(end.reason == "Completed" && end.exitCode == 0)
     }
 

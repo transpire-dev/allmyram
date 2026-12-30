@@ -89,6 +89,22 @@ import Testing
         #expect(words("SomethingNew", -1) == "SomethingNew")
     }
 
+    @Test func aRunStoppedAsUnusedIsNeitherFailedNorCancelled() {
+        var r = run(Fixtures.runFailed)
+        r.end?.reason = "Idle"
+        r.end?.exitCode = -1
+        r.end?.detail = "nothing used a forward for 30m"
+        #expect(RunPresentation.stateWords(r, clock) == "stopped: unused")
+        let row = RunRow(r, clock)
+        #expect(row.state == "stopped: unused")
+        #expect(row.mark == Mark(Symbols.ended, .neutral))
+        #expect(![RunOutcome.failed, .cancelled, .passed].contains(RunOutcome(r)))
+        let detail = RunDetail(r, clock)
+        #expect(detail.mark == row.mark)
+        #expect(detail.summary.hasPrefix("stopped: unused on "))
+        #expect(detail.endDetail == "nothing used a forward for 30m")
+    }
+
     @Test func theRepoNameComesFromTheOriginElseThePath() {
         var r = run(Fixtures.runPassed)
         r.submit?.origin = "https://example.org/team/shop-front.git"

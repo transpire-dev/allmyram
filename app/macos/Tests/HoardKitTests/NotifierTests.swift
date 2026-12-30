@@ -73,6 +73,17 @@ import Testing
         #expect(Notifier.notice(forRun: r, state: &s) == .longRunEnded(r))
     }
 
+    /// An idle stop is neither a failure nor news, however long the run
+    /// served: the runner did what the run asked for.
+    @Test(arguments: [5.0, 1800.0])
+    func saysNothingOfARunStoppedAsUnused(duration: Double) throws {
+        var s = NotifierState()
+        let r = try run(Fixture.ownRun(key: "k1", state: "ended", reason: "Idle", exitCode: -1, duration: duration))
+        #expect(Notifier.notice(forRun: r, state: &s) == nil)
+        #expect(s.settledKeys == ["k1"])
+        #expect(!Notifier.isFailure(try #require(r.end)))
+    }
+
     @Test func tellsOfEachRunAtMostOnce() throws {
         var s = NotifierState()
         let first = try run(Fixture.ownRun(key: "k1", state: "ended", reason: "Error", exitCode: 1, duration: 10))
