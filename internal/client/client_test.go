@@ -96,6 +96,8 @@ type fakeBackend struct {
 	createErr error
 	// previews makes DialCheck pass, so the runner takes serving runs.
 	previews bool
+	// dial, if set, answers Dial.
+	dial func(ctx context.Context, runID string, port int) (net.Conn, error)
 	// createDetail is the client-safe reason the warden gives with createErr.
 	createDetail string
 	stopErr      error
@@ -155,8 +157,23 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
 }
 
-func (f *fakeBackend) Dial(context.Context, string, int) (net.Conn, error) {
+func (f *fakeBackend) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
+	if dial := f.dialFunc(); dial != nil {
+		return dial(ctx, runID, port)
+	}
 	return nil, errors.New("fake warden: no Dial")
+}
+
+func (f *fakeBackend) dialFunc() func(context.Context, string, int) (net.Conn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dial
+}
+
+func (f *fakeBackend) setDial(dial func(context.Context, string, int) (net.Conn, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dial = dial
 }
 
 func (f *fakeBackend) DialCheck(context.Context) error {
