@@ -463,7 +463,9 @@ func (f *followed) result(t *testing.T, within time.Duration) error {
 // newline, until ctx ends; it then returns promptly, saying so, and leaves
 // no connection or goroutine behind.
 func TestFollowDeliversEachLine(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the goroutine count below is the whole process's, and tests
+	// beside this one would start goroutines of their own. The testing package
+	// holds the parallel tests until the others are done.
 	g := newRig(t)
 	handlerDone := make(chan struct{})
 	c := g.followSink(func(ctx context.Context, s sshsrv.Session) error {
