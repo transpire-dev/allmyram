@@ -78,7 +78,7 @@ type statusLine struct {
 	State    State  `json:"state"`
 	ExitCode int    `json:"exit_code"`
 	Reason   string `json:"reason"`
-	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start, or an Idle one was stopped
 	// WaitingFor lists the services whose health a WaitingForServices run
 	// still waits on.
 	WaitingFor []string  `json:"waiting_for,omitempty"`
@@ -120,6 +120,11 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
 		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: usage,
 		Serve: rec.Serve,
+	}
+	if active(rec.State) {
+		if at := r.idleStopAt(rec.RunID); !at.IsZero() {
+			line.IdleStopAt = &at
+		}
 	}
 	if ownsRun(rec, s) {
 		line.Artifacts = rec.Artifacts
@@ -301,7 +306,7 @@ type finalLine struct {
 	State    State  `json:"state"`
 	ExitCode int    `json:"exit_code"`
 	Reason   string `json:"reason"`
-	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start, or an Idle one was stopped
 	// OutputTruncated reports that the output ended mid-line, as when the job
 	// was stopped mid-write; the unterminated piece was not delivered.
 	OutputTruncated bool `json:"output_truncated"`

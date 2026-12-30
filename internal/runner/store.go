@@ -58,7 +58,7 @@ type Record struct {
 	// or "OOMKilled", and -1 when the job did not exit on its own.
 	ExitCode int
 	// Reason is one of "Completed", "Error", "OOMKilled", "TimedOut", "DiskFull",
-	// "Cancelled", "RunnerRestarted" or "StartFailed".
+	// "Idle", "Cancelled", "RunnerRestarted" or "StartFailed".
 	Reason string
 	PodIP  string
 	// WaitingFor lists, while the run is WaitingForServices, the services
@@ -68,6 +68,7 @@ type Record struct {
 	LogPath string
 	// FailureDetail says why a StartFailed run did not start, in the words
 	// the client was given at submit: no host paths, no tailcat addresses.
+	// For an Idle run it says how long nothing used a forward to it.
 	FailureDetail string
 	// JobStarted says whether the warden's Stop saw the job's own container
 	// started in containerd; it is false when no Stop could tell (the run's

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"allmyram.org/internal/telemetry"
@@ -2706,5 +2707,279 @@ func TestDialCheckIsInterrupted(t *testing.T) {
 				t.Errorf("Create called %d times", n)
 			}
 		})
+	}
+}
+
+// idleRig is a rig for a test in a synctest bubble, whose clock moves
+// minutes at once: it polls no more often than a real runner.
+func idleRig(t *testing.T) *testRig {
+	t.Helper()
+	g := newTestRig(t)
+	g.r.SetPollInterval(time.Second)
+	return g
+}
+
+// submitServing submits j as a run that serves, and returns its ID and when
+// Submit answered.
+func (g *testRig) submitServing(j job.Job, idle time.Duration) (id string, answered time.Time) {
+	g.t.Helper()
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(g.t.Context(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Serve: &Serve{Ports: []int{servedPort}, Idle: idle}})
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	return id, time.Now()
+}
+
+// endsIdle fails the test unless the run is still going just before after
+// has passed since from, and has then ended Idle with detail and been
+// stopped.
+func (g *testRig) endsIdle(id string, from time.Time, after time.Duration, detail string) {
+	g.t.Helper()
+	time.Sleep(time.Until(from.Add(after - time.Millisecond)))
+	synctest.Wait()
+	if rec := g.record(id); !active(rec.State) {
+		g.t.Fatalf("the run ended %v after the clock started, want %v; record %+v", rec.Finished.Sub(from), after, rec)
+	}
+	time.Sleep(time.Minute)
+	synctest.Wait()
+	rec := g.record(id)
+	if rec.State != Stopped || rec.Reason != "Idle" || rec.ExitCode != -1 || rec.FailureDetail != detail || rec.TeardownPending {
+		g.t.Errorf("record %+v, want Stopped/Idle/-1 with detail %q", rec, detail)
+	}
+	if got := rec.Finished.Sub(from); got != after {
+		g.t.Errorf("the run ended %v after the clock started, want %v", got, after)
+	}
+	if got := g.backend.stopped(); !slices.Contains(got, id) {
+		g.t.Errorf("Stop calls %v, want one for %s", got, id)
+	}
+}
+
+// waitForever makes the rig's services stay unhealthy without failing.
+func (g *testRig) waitForever() job.Job {
+	hc := fastCheck()
+	hc.Interval, hc.StartInterval, hc.StartPeriod = time.Second, time.Second, 24*time.Hour
+	g.backend.healthcheck = alwaysUnhealthy("no response")
+	return waitingJob(hc)
+}
+
+func TestIdleStopsServingRun(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := idleRig(t)
+		id, answered := g.submitServing(testJob(), 2*time.Minute)
+		g.endsIdle(id, answered, 2*time.Minute, "nothing used a forward for 2m")
+	})
+}
+
+func TestIdleClockStartsAtSubmit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := idleRig(t)
+		id, answered := g.submitServing(g.waitForever(), 2*time.Minute)
+		if rec := g.record(id); rec.State != WaitingForServices {
+			t.Fatalf("record %+v, want WaitingForServices", rec)
+		}
+		g.endsIdle(id, answered, 2*time.Minute, "nothing used a forward for 2m")
+		if slices.Contains(g.backend.opLog(), "start main") {
+			t.Error("the job's container was started")
+		}
+	})
+}
+
+// The clock started while the run waited goes on once its job runs.
+func TestIdleClockSpansWaitingAndRunning(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := idleRig(t)
+		j := g.waitForever()
+		g.backend.healthcheck = func(_ context.Context, _ string, n int) (warden.HealthcheckResponse, error) {
+			return warden.HealthcheckResponse{Healthy: n >= 60}, nil
+		}
+		id, answered := g.submitServing(j, 2*time.Minute)
+		time.Sleep(90 * time.Second)
+		synctest.Wait()
+		if rec := g.record(id); rec.State != Running {
+			t.Fatalf("record %+v, want Running", rec)
+		}
+		g.endsIdle(id, answered, 2*time.Minute, "nothing used a forward for 2m")
+	})
+}
+
+func TestIdleClockNotRunningDuringCreate(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := idleRig(t)
+		g.backend.onCreate = func(warden.CreateRequest) { time.Sleep(5 * time.Minute) }
+		submitted := time.Now()
+		id, answered := g.submitServing(testJob(), 2*time.Minute)
+		if took := answered.Sub(submitted); took < 5*time.Minute {
+			t.Fatalf("Submit answered after %v, want Create to have taken 5m", took)
+		}
+		g.endsIdle(id, answered, 2*time.Minute, "nothing used a forward for 2m")
+	})
+}
+
+func TestUseDefersIdle(t *testing.T) {
+	t.Parallel()
+	for name, jobFor := range map[string]func(*testRig) job.Job{
+		"running":              func(*testRig) job.Job { return testJob() },
+		"waiting for services": (*testRig).waitForever,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := idleRig(t)
+				id, answered := g.submitServing(jobFor(g), 2*time.Minute)
+				time.Sleep(90 * time.Second)
+				g.r.used(id, time.Now())
+				g.endsIdle(id, answered, 3*time.Minute+30*time.Second, "nothing used a forward for 2m")
+			})
+		})
+	}
+}
+
+// A use can land after the timer has fired but before the runner has acted
+// on it: the run goes on, and the timer is set for the new stop.
+func TestUseAsIdleTimerFires(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := idleRig(t)
+		const id = "r-0123456789abcdef"
+		ctl := g.r.newCtl(id, false, 0)
+		defer g.r.releaseCtl(ctl, id)
+		g.r.startIdleClock(id, 2*time.Minute)
+		timer := g.r.newIdleTimer(ctl, id)
+		defer timer.stop()
+
+		<-timer.fired()
+		g.r.used(id, time.Now())
+		if timer.ranOut() != nil {
+			t.Fatal("the clock ran out though the run had just been used")
+		}
+		reset := time.Now()
+		<-timer.fired()
+		if got := time.Since(reset); got != 2*time.Minute {
+			t.Errorf("the timer fired again after %v, want 2m", got)
+		}
+		if timer.ranOut() == nil {
+			t.Error("the clock did not run out though nothing used the run")
+		}
+	})
+}
+
+func TestBatchRunHasNoIdleClock(t *testing.T) {
+	t.Parallel()
+	for name, jobFor := range map[string]func(*testRig) job.Job{
+		"running":              func(*testRig) job.Job { return testJob() },
+		"waiting for services": (*testRig).waitForever,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := idleRig(t)
+				id := g.mustSubmit(jobFor(g))
+				time.Sleep(time.Hour)
+				synctest.Wait()
+				if rec := g.record(id); !active(rec.State) {
+					t.Errorf("record %+v, want the run still going after an hour", rec)
+				}
+			})
+		})
+	}
+}
+
+func TestTimeLimitStillCeiling(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		g := idleRig(t)
+		j := testJob()
+		j.TimeLimit = 5 * time.Minute
+		id, answered := g.submitServing(j, time.Hour)
+		for time.Since(answered) < 6*time.Minute {
+			g.r.used(id, time.Now())
+			time.Sleep(10 * time.Second)
+		}
+		synctest.Wait()
+		rec := g.record(id)
+		if rec.State != Exited || rec.Reason != "TimedOut" || rec.FailureDetail != "" {
+			t.Errorf("record %+v, want Exited/TimedOut with no detail", rec)
+		}
+		if got := rec.Finished.Sub(answered); got != 5*time.Minute {
+			t.Errorf("ended after %v, want the 5m time limit", got)
+		}
+	})
+}
+
+func TestIdleDoesNotPublishPads(t *testing.T) {
+	t.Parallel()
+	if publishes(Stopped, "Idle", true) {
+		t.Error("a run stopped for want of use would publish its pads")
+	}
+}
+
+func TestStatusShowsIdleStop(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	start := time.Date(2026, 12, 29, 12, 0, 0, 123456789, time.FixedZone("elsewhere", 3600))
+	s.r.now = func() time.Time { return start }
+	idleStop := func(id string) (at string, shown bool) {
+		t.Helper()
+		out, stderr, status := s.run("status "+id, "")
+		if status != 0 {
+			t.Fatalf("status: %d %q", status, stderr)
+		}
+		var st struct {
+			IdleStopAt *string `json:"idle_stop_at"`
+		}
+		if err := json.Unmarshal([]byte(out), &st); err != nil {
+			t.Fatalf("status output %q: %v", out, err)
+		}
+		if st.IdleStopAt == nil {
+			return "", false
+		}
+		return *st.IdleStopAt, true
+	}
+
+	id, _ := s.submitServing(testJob(), 30*time.Minute)
+	if at, _ := idleStop(id); at != "2026-12-29T11:30:00.123456789Z" {
+		t.Errorf("idle_stop_at %q before any use, want the submit time plus 30m in UTC", at)
+	}
+	s.r.used(id, start.Add(10*time.Minute))
+	if at, _ := idleStop(id); at != "2026-12-29T11:40:00.123456789Z" {
+		t.Errorf("idle_stop_at %q, want the last use plus 30m in UTC", at)
+	}
+	if err := s.r.Cancel(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if at, shown := idleStop(id); shown {
+		t.Errorf("idle_stop_at %q for a run that has ended, want none", at)
+	}
+	repo, snap := s.seed(map[string]string{"b.txt": "b\n"})
+	batch, err := s.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at, shown := idleStop(batch); shown {
+		t.Errorf("idle_stop_at %q for a batch run, want none", at)
+	}
+}
+
+func TestShortDuration(t *testing.T) {
+	t.Parallel()
+	for d, want := range map[time.Duration]string{
+		time.Minute:                         "1m",
+		2 * time.Minute:                     "2m",
+		30 * time.Minute:                    "30m",
+		90 * time.Second:                    "1m30s",
+		100 * time.Second:                   "1m40s",
+		time.Hour:                           "1h",
+		10 * time.Hour:                      "10h",
+		90 * time.Minute:                    "1h30m",
+		70 * time.Minute:                    "1h10m",
+		time.Hour + 10*time.Second:          "1h0m10s",
+		time.Minute + 1500*time.Millisecond: "1m1.5s",
+	} {
+		if got := shortDuration(d); got != want {
+			t.Errorf("shortDuration(%v) = %q, want %q", d, got, want)
+		}
 	}
 }
