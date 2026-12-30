@@ -332,13 +332,15 @@ func TestForwardNotReady(t *testing.T) {
 			t.Errorf("exit %d, stdout %q, stderr %q; want 75 and %q", status, out, stderr, want)
 		}
 	}
-	notReady(s.servingRun(WaitingForServices), "waiting for services")
-	if n := s.backend.dialCount(); n != 0 {
-		t.Errorf("a run waiting for its services was dialled %d times", n)
+	for _, state := range []State{Starting, WaitingForServices} {
+		notReady(s.servingRun(state), "waiting for services")
+		if n := s.backend.dialCount(); n != 0 {
+			t.Errorf("a run that is %s was dialled %d times", state, n)
+		}
 	}
 
 	id := s.servingRun(Running)
-	// The sandbox is gone from the warden's view until Create has made it.
+	// The sandbox can be gone before the run is recorded as ended.
 	for _, detail := range []string{fmt.Sprintf(warden.NothingListeningDetail, servedPort), warden.SandboxGoneDetail} {
 		s.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
 			return nil, &warden.Error{Message: "warden: refused", Detail: detail}

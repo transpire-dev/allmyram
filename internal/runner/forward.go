@@ -69,7 +69,9 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 	}
 	asked := r.now()
 	r.used(id, asked)
-	if rec.State == WaitingForServices {
+	// A run still starting may have a service listening already, but not yet the
+	// job that is to answer.
+	if rec.State == Starting || rec.State == WaitingForServices {
 		return &sshsrv.StatusError{Status: forwardNotReady, Msg: "waiting for services"}
 	}
 	defer ctl.forwards.Add(-1)
@@ -128,7 +130,7 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, po
 		log.Error("forward: connect to the run's pod", "err", err)
 		return nil, fmt.Errorf("could not connect to port %d of run %s (details in the runner's log)", port, runID)
 	case werr.Detail == fmt.Sprintf(warden.NothingListeningDetail, port), werr.Detail == warden.SandboxGoneDetail:
-		// An active run whose sandbox is gone does not have it yet.
+		// A run whose sandbox is gone is about to be recorded as ended.
 		log.Debug("forward not ready", "err", err)
 		return nil, &sshsrv.StatusError{Status: forwardNotReady, Msg: werr.Detail}
 	default:
