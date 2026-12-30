@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -453,25 +452,94 @@ func TestForwardReadyWithSilentServer(t *testing.T) {
 	}
 }
 
-func TestForwardLocalPortTaken(t *testing.T) {
-	t.Parallel()
-	g := newRig(t)
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+// needIPv6 skips the test on a machine with no IPv6 loopback.
+func needIPv6(t *testing.T) {
+	t.Helper()
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("no IPv6 loopback: %v", err)
+	}
+	ln.Close()
+}
+
+// holdPort listens on a free port of host, as another program would, and
+// returns the port.
+func holdPort(t *testing.T, host string) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	port := ln.Addr().(*net.TCPAddr).Port
-	f := startForward(t, g.forwardClient(), "r-0123456789abcdef", servedPort, port)
-	if code := waitCode(t, f.code, 10*time.Second); code != 1 {
-		t.Errorf("exit %d, want 1", code)
+	t.Cleanup(func() { ln.Close() })
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// localhost may name either loopback address, so a program on any address
+// that takes in one of them has the port.
+func TestForwardLocalPortTaken(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"127.0.0.1", "::1", "::"} {
+		t.Run(host, func(t *testing.T) {
+			t.Parallel()
+			if host != "127.0.0.1" {
+				needIPv6(t)
+			}
+			g := newRig(t)
+			port := holdPort(t, host)
+			f := startForward(t, g.forwardClient(), "r-0123456789abcdef", servedPort, port)
+			eventually(t, "the forward to end", func() bool { return len(f.code) > 0 || g.dials.Load() > 0 })
+			if n := g.dials.Load(); n != 0 {
+				t.Fatalf("dialled the runner with port %d taken on %s", port, host)
+			}
+			f.exits(1, "", fmt.Sprintf("allmyram forward: can't listen on local port %d: another program is using it\n", port))
+		})
 	}
-	if errs := f.stderr.String(); !strings.HasPrefix(errs, "allmyram forward: ") || !strings.Contains(errs, strconv.Itoa(port)) || f.stdout.String() != "" {
-		t.Errorf("stdout %q, stderr %q; want only a line naming port %d", f.stdout.String(), errs, port)
+}
+
+func TestForwardPicksAnotherPort(t *testing.T) {
+	t.Parallel()
+	needIPv6(t)
+	taken := holdPort(t, "::1")
+	picks := 0
+	lns, err := listenLoopback(0, func() (int, error) {
+		if picks++; picks == 1 {
+			return taken, nil
+		}
+		return freePort()
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if n := g.dials.Load(); n != 0 {
-		t.Errorf("dialled the runner %d times, want none", n)
+	for _, ln := range lns {
+		defer ln.Close()
+		if got := ln.Addr().(*net.TCPAddr).Port; got == taken {
+			t.Errorf("listens on %s, whose port another program has", ln.Addr())
+		}
 	}
+}
+
+func TestForwardNoFreePort(t *testing.T) {
+	t.Parallel()
+	taken := holdPort(t, "127.0.0.1")
+	lns, err := listenLoopback(0, func() (int, error) { return taken, nil })
+	if err == nil || err.Error() != "no free port was found" {
+		t.Errorf("listeners %v, error %v; want no free port found", lns, err)
+	}
+}
+
+func TestForwardServesIPv6Loopback(t *testing.T) {
+	t.Parallel()
+	needIPv6(t)
+	g := newRig(t)
+	id := g.servingRun()
+	g.servePage()
+	f := startForward(t, g.forwardClient(), id, servedPort, 0)
+	_, port, err := net.SplitHostPort(f.addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPage(t, "http://"+net.JoinHostPort("::1", port))
+	wantPage(t, "http://"+net.JoinHostPort("127.0.0.1", port))
 }
 
 // Not parallel: see wantClosed.
@@ -586,12 +654,17 @@ func TestForwardGivesUpOnUnreachableRunner(t *testing.T) {
 
 func TestForwardLoopbackOnly(t *testing.T) {
 	t.Parallel()
-	ln, err := listenLoopback(0)
+	lns, err := listenLoopback(0, freePort)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
-	if ip := ln.Addr().(*net.TCPAddr).IP; !ip.Equal(net.IPv4(127, 0, 0, 1)) {
-		t.Errorf("listens on %s, want 127.0.0.1", ip)
+	if len(lns) == 0 {
+		t.Fatal("no listeners")
+	}
+	for _, ln := range lns {
+		defer ln.Close()
+		if addr := ln.Addr().(*net.TCPAddr); !addr.IP.IsLoopback() || addr.Port != lns[0].Addr().(*net.TCPAddr).Port {
+			t.Errorf("listens on %s, want loopback only and the port of %s", addr, lns[0].Addr())
+		}
 	}
 }

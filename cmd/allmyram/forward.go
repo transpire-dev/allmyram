@@ -14,12 +14,12 @@ import (
 )
 
 func runForward(args []string, stdout, stderr io.Writer) int {
-	fs := newFlagSetWithArgs("forward", "RUN PORT", `to open, on this laptop, a TCP port that a run declared with allmyram run --serve. It waits until the run's server answers on PORT, saying on stderr what it waits for, then prints a URL such as http://localhost:53124 alone on stdout and goes on until the run ends. It listens on 127.0.0.1 only. Only the laptop that submitted the run can forward to it, and the job's server must listen on 0.0.0.0. While it waits, and whenever a connection is made or carries data, the run counts as used and is not stopped for idling.
+	fs := newFlagSetWithArgs("forward", "RUN PORT", `to open, on this laptop, a TCP port that a run declared with allmyram run --serve. It waits until the run's server answers on PORT, saying on stderr what it waits for, then prints a URL such as http://localhost:53124 alone on stdout and goes on until the run ends. It listens on the loopback addresses only, 127.0.0.1 and ::1. Only the laptop that submitted the run can forward to it, and the job's server must listen on 0.0.0.0. While it waits, and whenever a connection is made or carries data, the run counts as used and is not stopped for idling.
 
 Ctrl-C or SIGTERM ends the forward, exits 0 and leaves the run going. Exits 1 when the runner refuses or the --local port is taken, 2 for bad usage, 126 when the runner stayed unreachable for 10 minutes, and once the run has ended with the status allmyram attach would: the job's own, or 122 (nothing used a forward for the run's idle length), 123, 124, 125, 126 or 130.`, stderr)
 	configPath := configFlag(fs)
 	runnerName := runnerFlag(fs)
-	localPort := fs.Int("local", 0, "the `PORT` of 127.0.0.1 to listen on (default: a free one)")
+	localPort := fs.Int("local", 0, "the local `PORT` to listen on (default: a free one)")
 	verbose := verboseFlag(fs)
 	operands, code, ok := parseFlagsWithArgs(fs, args, 2)
 	if !ok {

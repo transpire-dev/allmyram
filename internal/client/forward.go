@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -39,8 +40,8 @@ const (
 )
 
 // Forward makes a port the run serves reachable on this laptop: it listens on
-// localPort of 127.0.0.1 (0 picks a free one) and carries each connection to
-// the run. Once the run's port answers it prints the URL alone on stdout, and
+// localPort of the loopback addresses, 127.0.0.1 and ::1 (0 picks a free
+// port), and carries each connection to the run. Once the run's port answers it prints the URL alone on stdout, and
 // it goes on until the run ends or ctx does.
 //
 // It returns 0 when ctx is done, which leaves the run alone; as Attach does
@@ -52,9 +53,13 @@ func (c *Client) Forward(ctx context.Context, runID string, port, localPort int,
 		stderr: &lockedWriter{mu: new(sync.Mutex), w: stderr},
 		held:   newHeldConn(), check: make(chan struct{}, 1),
 	}
-	ln, err := listenLoopback(localPort)
+	lns, err := listenLoopback(localPort, freePort)
 	if err != nil {
-		w.say("can't listen on local port %d: %v", localPort, err)
+		if localPort == 0 {
+			w.say("can't listen on this laptop: %v", err)
+		} else {
+			w.say("can't listen on local port %d: %v", localPort, err)
+		}
 		return 1
 	}
 
@@ -62,7 +67,9 @@ func (c *Client) Forward(ctx context.Context, runID string, port, localPort int,
 	running, stop := context.WithCancel(ctx)
 	defer w.tasks.Wait()
 	defer stop()
-	defer ln.Close()
+	for _, ln := range lns {
+		defer ln.Close()
+	}
 
 	lost := make(chan error, 1)
 	w.tasks.Go(func() {
@@ -72,7 +79,7 @@ func (c *Client) Forward(ctx context.Context, runID string, port, localPort int,
 	})
 	ended := make(chan int, 1)
 	w.tasks.Go(func() {
-		if code := w.serve(running, ln, stdout); running.Err() == nil {
+		if code := w.serve(running, lns, stdout); running.Err() == nil {
 			ended <- code
 		}
 	})
@@ -91,8 +98,76 @@ func (c *Client) Forward(ctx context.Context, runID string, port, localPort int,
 	}
 }
 
-func listenLoopback(port int) (net.Listener, error) {
-	return net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+// errPortTaken is a port that another program has on a loopback address.
+var errPortTaken = errors.New("another program is using it")
+
+// listenLoopback listens on port of both loopback addresses, since localhost
+// may name either: with one of them another program's, the URL could open that
+// program. When port is 0 it tries ports from pick until one is free.
+func listenLoopback(port int, pick func() (int, error)) ([]net.Listener, error) {
+	if port != 0 {
+		return holdLoopback(port)
+	}
+	for range 10 {
+		port, err := pick()
+		if err != nil {
+			return nil, err
+		}
+		lns, err := holdLoopback(port)
+		if !errors.Is(err, errPortTaken) {
+			return lns, err
+		}
+	}
+	return nil, errors.New("no free port was found")
+}
+
+// holdLoopback listens on port of 127.0.0.1 and, on a machine that has it,
+// of ::1. The error is errPortTaken when another program has either.
+func holdLoopback(port int) ([]net.Listener, error) {
+	v4 := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	v6 := net.JoinHostPort("::1", strconv.Itoa(port))
+	// Binding a loopback address can succeed while another program listens
+	// on the wildcard address, so ask whether anything answers first.
+	if answers(v4) || answers(v6) {
+		return nil, errPortTaken
+	}
+	ln4, err := net.Listen("tcp4", v4)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return nil, errPortTaken
+	}
+	if err != nil {
+		return nil, err
+	}
+	ln6, err := net.Listen("tcp6", v6)
+	if errors.Is(err, syscall.EADDRINUSE) {
+		ln4.Close()
+		return nil, errPortTaken
+	}
+	if err != nil {
+		return []net.Listener{ln4}, nil // no IPv6 loopback here
+	}
+	return []net.Listener{ln4, ln6}, nil
+}
+
+// answers reports whether a program accepts connections on addr.
+func answers(addr string) bool {
+	conn, err := net.DialTimeout("tcp", addr, time.Second)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	// A dial that was given the very port it dials connects to itself.
+	return conn.LocalAddr().String() != conn.RemoteAddr().String()
+}
+
+// freePort is a port of 127.0.0.1 that was free a moment ago.
+func freePort() (int, error) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return 0, err
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port, nil
 }
 
 // forwarder is one Forward under way.
@@ -180,15 +255,17 @@ func (w *forwarder) connection(ctx context.Context) (*heldConn, error) {
 // serve waits for the run's port, prints the URL and carries connections
 // until the run ends, and returns the exit status. When ctx is done it
 // returns early, and the status means nothing.
-func (w *forwarder) serve(ctx context.Context, ln net.Listener, stdout io.Writer) int {
+func (w *forwarder) serve(ctx context.Context, lns []net.Listener, stdout io.Writer) int {
 	if code, ready := w.awaitPort(ctx); !ready {
 		return code
 	}
-	if _, err := fmt.Fprintf(stdout, "http://localhost:%d\n", ln.Addr().(*net.TCPAddr).Port); err != nil {
+	if _, err := fmt.Fprintf(stdout, "http://localhost:%d\n", lns[0].Addr().(*net.TCPAddr).Port); err != nil {
 		w.say("could not print the URL: %v", err)
 		return 1
 	}
-	w.tasks.Go(func() { w.accept(ctx, ln) })
+	for _, ln := range lns {
+		w.tasks.Go(func() { w.accept(ctx, ln) })
+	}
 	return w.watch(ctx)
 }
 

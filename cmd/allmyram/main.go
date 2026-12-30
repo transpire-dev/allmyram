@@ -62,8 +62,8 @@ func main() {
 // run dispatches one allmyram invocation and returns its exit status:
 // 0 success, 1 operation failed, 2 usage error. run and attach instead exit
 // with the job's status, or one of client's Exit statuses (122, 123, 124,
-// 125, 126, 130), as forward does once the run has ended; git-ssh exits with the remote command's status, or
-// 255, as ssh does.
+// 125, 126, 130), as forward does once the run has ended; git-ssh exits with
+// the remote command's status, or 255, as ssh does.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
