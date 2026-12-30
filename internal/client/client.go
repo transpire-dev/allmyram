@@ -308,7 +308,7 @@ func (c *Client) submitRecord(ctx context.Context, req RunRequest, repo, branch,
 	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
 	s.Service, s.ComposeFiles = req.Service, req.ComposeFiles
 	if req.Serve != nil {
-		s.Serve = &ledger.Serve{Ports: req.Serve.Ports, IdleSeconds: int64(req.Serve.Idle / time.Second)}
+		s.Serve = &ledger.Serve{Ports: req.Serve.Ports, Idle: req.Serve.Idle.String()}
 	}
 	if c.appendLedger == nil || c.ledgerWriteFailed.Load() {
 		return s

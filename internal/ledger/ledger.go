@@ -88,8 +88,8 @@ type Submit struct {
 // Serve is the TCP ports a run declared it serves, and how long it may go
 // with nothing using a forward.
 type Serve struct {
-	Ports       []int `json:"ports"`
-	IdleSeconds int64 `json:"idle_seconds"`
+	Ports []int  `json:"ports"`
+	Idle  string `json:"idle"` // a Go duration string, exactly as declared
 }
 
 // Service is a sidecar of a submitted job.

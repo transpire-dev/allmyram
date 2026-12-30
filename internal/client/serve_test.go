@@ -32,7 +32,7 @@ func TestRunSendsAndRecordsServe(t *testing.T) {
 	g.writeLog()
 	g.exited(0)
 	c := g.client(runnerName)
-	serve := &runner.Serve{Ports: []int{8000, 9000}, Idle: 10 * time.Minute}
+	serve := &runner.Serve{Ports: []int{8000, 9000}, Idle: 10*time.Minute + 500*time.Millisecond}
 	var stderr bytes.Buffer
 	if code := c.Run(context.Background(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0], Serve: serve}, io.Discard, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
@@ -41,15 +41,15 @@ func TestRunSendsAndRecordsServe(t *testing.T) {
 	if err := c.Status(context.Background(), g.backend.runIDs()[0], &status); err != nil {
 		t.Fatal(err)
 	}
-	if want := `"serve":{"ports":[8000,9000],"idle":"10m0s"}`; !strings.Contains(status.String(), want) {
+	if want := `"serve":{"ports":[8000,9000],"idle":"10m0.5s"}`; !strings.Contains(status.String(), want) {
 		t.Errorf("status %s, want it to hold %s", status.String(), want)
 	}
 	lines, all := g.readLedger()
-	want := &ledger.Serve{Ports: []int{8000, 9000}, IdleSeconds: 600}
+	want := &ledger.Serve{Ports: []int{8000, 9000}, Idle: "10m0.5s"}
 	if len(lines) == 0 || lines[0].Submit == nil || !reflect.DeepEqual(lines[0].Submit.Serve, want) {
 		t.Fatalf("ledger %s, want a submit line with serve %+v", all, want)
 	}
-	if !strings.Contains(string(all), `"serve":{"ports":[8000,9000],"idle_seconds":600}`) {
+	if !strings.Contains(string(all), `"serve":{"ports":[8000,9000],"idle":"10m0.5s"}`) {
 		t.Errorf("ledger %s: wrong serve field", all)
 	}
 
