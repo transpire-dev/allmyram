@@ -1851,10 +1851,16 @@ func (r *Runner) getRun(runID string) (Record, error) {
 	}
 	if err != nil {
 		r.log.Error("read run record", "run_id", runID, "err", err)
-		return Record{}, fmt.Errorf("could not read run %s", runID)
+		return Record{}, unreadableRunError(runID)
 	}
 	return rec, nil
 }
+
+// unreadableRunError is a run, by its ID, whose record is there but could not
+// be read; the log says why.
+type unreadableRunError string
+
+func (e unreadableRunError) Error() string { return fmt.Sprintf("could not read run %s", string(e)) }
 
 // Reconcile runs at start-up, before any request. Runs recorded as starting,
 // waiting for their services or running have nobody watching them any more,

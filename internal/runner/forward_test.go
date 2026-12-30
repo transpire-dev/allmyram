@@ -676,12 +676,22 @@ func TestForwardClaimsNoEndItCannotRead(t *testing.T) {
 			return nil, &warden.Error{Message: "warden: refused", Detail: fmt.Sprintf(warden.NothingListeningDetail, servedPort)}
 		})
 		out, stderr, status := s.run(forwardCommand(id, servedPort), "")
-		if want := "could not read run " + id + "\n"; status != 1 || out != "" || stderr != want {
-			t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", status, out, stderr, want)
+		if want := "could not read run " + id + "\n"; status != 75 || out != "" || stderr != want {
+			t.Errorf("exit %d, stdout %q, stderr %q; want 75 and %q", status, out, stderr, want)
 		}
 		if logs := s.logs.String(); !strings.Contains(logs, errRecordDamaged.Error()) || !strings.Contains(logs, "warden: refused") {
 			t.Errorf("the log lacks why the record can't be read or the dial's failure:\n%s", logs)
 		}
+	})
+
+	t.Run("record unreadable at the start", func(t *testing.T) {
+		t.Parallel()
+		s := newSSHRig(t)
+		id := s.servingRun(Running)
+		if err := os.WriteFile(s.r.store.path(id), []byte("{"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s.refused(s.client, id, servedPort, "could not read run "+id)
 	})
 
 	t.Run("let go before the dial", func(t *testing.T) {

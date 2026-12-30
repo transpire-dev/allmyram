@@ -171,6 +171,10 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, po
 	// A run that ended meanwhile is why, whatever the warden saw of it.
 	if gone := r.checkGoing(runID); gone != nil {
 		log.Info("forward refused after its dial failed", "err", gone, "dial_err", err)
+		if errors.As(gone, new(unreadableRunError)) {
+			// The run was active when the command began, and may still be.
+			return nil, &sshsrv.StatusError{Status: forwardNotReady, Msg: gone.Error()}
+		}
 		return nil, gone
 	}
 	if ctx.Err() != nil {

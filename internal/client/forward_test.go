@@ -290,6 +290,44 @@ func TestForwardWaitsForPort(t *testing.T) {
 	f.exits(0, url+"\n", "allmyram forward: "+reason+"\n")
 }
 
+// A run record the runner can't read for a moment says nothing against the
+// run, so the wait for its port goes on.
+func TestForwardWaitsOutAnUnreadableRecord(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	id := g.servingRun()
+	g.servePage()
+	dial := g.backend.dialFunc()
+	record := filepath.Join(g.runStore().Dir, id+".json")
+	var dials atomic.Int32
+	g.backend.setDial(func(ctx context.Context, id string, port int) (net.Conn, error) {
+		if dials.Add(1) > 1 {
+			return dial(ctx, id, port)
+		}
+		whole, err := os.ReadFile(record)
+		if err != nil {
+			t.Error(err)
+		}
+		if err := os.WriteFile(record, []byte("{"), 0o644); err != nil {
+			t.Error(err)
+		}
+		// Readable again once the runner has answered, but before the next try.
+		time.AfterFunc(200*time.Millisecond, func() {
+			if err := os.WriteFile(record, whole, 0o644); err != nil {
+				t.Error(err)
+			}
+		})
+		return nil, &warden.Error{Message: "refused", Detail: fmt.Sprintf(warden.NothingListeningDetail, port)}
+	})
+	c := g.forwardClient()
+	c.forwardProbeEvery = time.Second
+	f := startForward(t, c, id, servedPort, 0)
+	wantPage(t, f.url())
+	if got, want := f.stderr.String(), "allmyram forward: could not read run "+id+"\n"; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+}
+
 func TestForwardRefusedPort(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
