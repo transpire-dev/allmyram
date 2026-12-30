@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -558,4 +559,51 @@ func TestForwardLogsNoAddress(t *testing.T) {
 	if m := tailcatAddr.FindString(logs); m != "" {
 		t.Errorf("the log holds what looks like a tailcat address, %q", m)
 	}
+}
+
+// A run has ended only if its record says so: one that can't be read, or that
+// says the run is going, leaves what became of the run unknown.
+func TestForwardClaimsNoEndItCannotRead(t *testing.T) {
+	t.Parallel()
+
+	t.Run("record unreadable after the dial", func(t *testing.T) {
+		t.Parallel()
+		s := newSSHRig(t)
+		id := s.servingRun(Running)
+		s.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+			if err := os.WriteFile(s.r.store.path(id), []byte("{"), 0o644); err != nil {
+				t.Error(err)
+			}
+			return nil, &warden.Error{Message: "warden: refused", Detail: fmt.Sprintf(warden.NothingListeningDetail, servedPort)}
+		})
+		out, stderr, status := s.run(forwardCommand(id, servedPort), "")
+		if want := "could not read run " + id + "\n"; status != 1 || out != "" || stderr != want {
+			t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", status, out, stderr, want)
+		}
+		if logs := s.logs.String(); !strings.Contains(logs, errRecordDamaged.Error()) || !strings.Contains(logs, "warden: refused") {
+			t.Errorf("the log lacks why the record can't be read or the dial's failure:\n%s", logs)
+		}
+	})
+
+	t.Run("let go before the dial", func(t *testing.T) {
+		t.Parallel()
+		s := newSSHRig(t)
+		id := s.servingRun(Running)
+		s.r.releaseCtl(s.r.ctl(id), id)
+		s.refused(s.client, id, servedPort, "this runner is not looking after run "+id+", and has no record of its end")
+	})
+
+	t.Run("let go during the dial", func(t *testing.T) {
+		t.Parallel()
+		s := newSSHRig(t)
+		id := s.servingRun(Running)
+		s.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+			s.r.releaseCtl(s.r.ctl(id), id)
+			return nil, &warden.Error{Message: "warden: gone", Detail: warden.SandboxGoneDetail}
+		})
+		_, stderr, status := s.run(forwardCommand(id, servedPort), "")
+		if want := "this runner is not looking after run " + id + ", and has no record of its end\n"; status != 1 || stderr != want {
+			t.Errorf("exit %d, stderr %q; want 1 and %q", status, stderr, want)
+		}
+	})
 }

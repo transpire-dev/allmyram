@@ -65,7 +65,7 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 	case rec.Serve == nil || !slices.Contains(rec.Serve.Ports, port):
 		return refuse(fmt.Errorf("run %s does not serve port %d", id, port))
 	case !active(rec.State) || ctl == nil:
-		return refuse(runEndedError(id))
+		return refuse(r.checkGoing(id))
 	}
 	asked := r.now()
 	r.used(id, asked)
@@ -105,7 +105,23 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 	return nil
 }
 
-func runEndedError(runID string) error { return fmt.Errorf("run %s has ended", runID) }
+// checkGoing returns nil while this process owns the run and its record says
+// it is active, or else why not, in words fit for the client. Only a record
+// that says so makes a run ended.
+func (r *Runner) checkGoing(runID string) error {
+	// Looked up first: a run's end is recorded before its owner lets go.
+	owned := r.ctl(runID) != nil
+	rec, err := r.getRun(runID)
+	switch {
+	case err != nil:
+		return err
+	case !active(rec.State):
+		return fmt.Errorf("run %s has ended", runID)
+	case !owned:
+		return fmt.Errorf("this runner is not looking after run %s, and has no record of its end", runID)
+	}
+	return nil
+}
 
 // dialRun connects to a port of the run's pod. Its errors are fit for the
 // client, and say when trying again later may work.
@@ -117,9 +133,9 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, po
 		return pod, nil
 	}
 	// A run that ended meanwhile is why, whatever the warden saw of it.
-	if r.ctl(runID) == nil || !r.Active(runID) {
-		log.Info("forward refused: the run ended while its pod was dialled", "err", err)
-		return nil, runEndedError(runID)
+	if gone := r.checkGoing(runID); gone != nil {
+		log.Info("forward refused after its dial failed", "err", gone, "dial_err", err)
+		return nil, gone
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err() // the client has gone
