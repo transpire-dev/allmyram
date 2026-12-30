@@ -625,6 +625,9 @@ func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
 // returns its ID along with the error.
 func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) {
 	native := req.Job.Target == job.TargetMacOS
+	if native && req.Serve != nil {
+		return "", errNativeServe
+	}
 	if !native && r.cfg.Backend == BackendMacOS {
 		return "", errors.New("this runner accepts only native macOS jobs")
 	}
@@ -644,6 +647,11 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	defer r.starts.Done()
 	if err := req.Job.Validate(); err != nil {
 		return "", err
+	}
+	if req.Serve != nil {
+		if err := req.Serve.Validate(); err != nil {
+			return "", err
+		}
 	}
 	if len(req.Job.Pads) > 0 && r.pads == nil {
 		if r.cfg.PadsRoot == "" {
@@ -668,13 +676,18 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	if j.TimeLimit == 0 {
 		j.TimeLimit = r.cfg.DefaultTimeLimit
 	}
+	hash, err := req.contentHash()
+	if err != nil {
+		return "", err
+	}
 	rec := Record{
 		RunID:          job.NewRunID(),
-		ContentHash:    req.Job.ContentHash(req.Snapshot),
+		ContentHash:    hash,
 		IdempotencyKey: req.IdempotencyKey,
 		Repo:           req.Repo,
 		Snapshot:       req.Snapshot,
 		Job:            j,
+		Serve:          req.Serve,
 		Branch:         req.Branch,
 		State:          Starting,
 		Created:        time.Now().UTC(),
@@ -714,7 +727,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	}
 	if found {
 		if prev.ContentHash != rec.ContentHash {
-			return "", fmt.Errorf("idempotency key %q was already used for a different job or snapshot (run %s)", req.IdempotencyKey, prev.RunID)
+			return "", fmt.Errorf("idempotency key %q was already used for a different job, snapshot, or ports or idle length to serve (run %s)", req.IdempotencyKey, prev.RunID)
 		}
 		return prev.RunID, nil
 	}
@@ -868,6 +881,30 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		o := outcomeStartFailed
 		o.detail = detail
 		return o, fmt.Errorf("failed to start: %s (run %s)", detail, id)
+	}
+	// Asked before the workspace is staged, and here rather than in Submit's
+	// checks: on a Mac it may start the VM, which a cancel must be able to
+	// interrupt, and a repeated submit finds its run without asking.
+	if rec.Serve != nil {
+		if err := r.backend.DialCheck(ctl.createCtx); err != nil {
+			switch {
+			case ctl.cancelRequested():
+				r.endUnstarted(ctl, id, outcomeCancelled)
+				return nil
+			case r.ctx.Err() != nil:
+				r.endUnstarted(ctl, id, outcomeRunnerRestarted)
+				return fmt.Errorf("failed to start: the runner is shutting down (run %s)", id)
+			}
+			r.log.Error("check that the run's ports can be reached", "run_id", id, "err", err)
+			detail := "the warden could not check that the run's ports can be reached (details in the runner's log)"
+			var werr *warden.Error
+			if errors.As(err, &werr) && werr.Detail != "" {
+				detail = werr.Detail
+			}
+			o, err := startFailed(detail)
+			r.endUnstarted(ctl, id, o)
+			return err
+		}
 	}
 	if r.testHookStaging != nil {
 		r.testHookStaging(id)

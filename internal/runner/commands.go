@@ -93,6 +93,11 @@ type statusLine struct {
 	// Artifacts is what became of the run's artifacts, for the session of
 	// the laptop that submitted it alone.
 	Artifacts *ArtifactsResult `json:"artifacts,omitempty"`
+	// Serve is the ports a serving run serves and its idle length.
+	Serve *Serve `json:"serve,omitempty"`
+	// IdleStopAt is when a serving run stops if nothing uses a forward
+	// before then.
+	IdleStopAt *time.Time `json:"idle_stop_at,omitempty"`
 }
 
 func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
@@ -112,6 +117,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
 		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: usage,
+		Serve: rec.Serve,
 	}
 	if ownsRun(rec, s) {
 		line.Artifacts = rec.Artifacts

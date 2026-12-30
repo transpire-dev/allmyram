@@ -49,7 +49,10 @@ type Record struct {
 	// environments, which the store never writes: they may hold secrets,
 	// and only the sandbox's containers need them, which are made from the
 	// job the runner holds in memory.
-	Job   job.Job
+	Job job.Job
+	// Serve is the ports the run serves and its idle length; nil for a run
+	// that serves none.
+	Serve *Serve `json:",omitempty"`
 	State State
 	// ExitCode is the job's exit status when Reason is "Completed", "Error"
 	// or "OOMKilled", and -1 when the job did not exit on its own.
