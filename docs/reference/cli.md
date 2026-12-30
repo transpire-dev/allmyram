@@ -23,6 +23,7 @@ message printed on a runner, such as the one that says to run
 | `attach RUN` | follows a run's output from its start until it ends |
 | `status RUN` | prints a run's state as JSON |
 | `cancel RUN` | stops a run |
+| `forward RUN PORT` | carries connections from a port on this laptop to a port a run serves (see [`allmyram forward`](#allmyram-forward)) |
 | `artifacts RUN` | fetches a run's artifacts when `run` or `attach` did not (see [`allmyram artifacts`](#allmyram-artifacts)) |
 | `runs` | lists the runs this laptop submitted, with what the sink knows of them (see [`allmyram runs`](#allmyram-runs)) |
 | `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
@@ -42,8 +43,8 @@ message printed on a runner, such as the one that says to run
 | `client-key` | prints this laptop's tailcat node key, creating it (mode 0600) the first time |
 | `tunnel` | the process every command above reaches a runner through; started by them, never by hand (see [the tunnel](#the-tunnel)) |
 
-`run`, `attach`, `status` and `cancel` take `--runner NAME`, the runner's
-name in `client.json`. `artifacts` takes it too, and without it finds the
+`run`, `attach`, `status`, `cancel` and `forward` take `--runner NAME`, the
+runner's name in `client.json`. `artifacts` takes it too, and without it finds the
 runner in this laptop's [ledger](#allmyram-runs). `attach` takes
 `--artifacts-dir DIR`, as `run` does. They, `invite` and `join` take
 `--verbose`, which shows tailcat's connection log: `invite` and `join`
@@ -163,7 +164,9 @@ files are found and what each field does.
 | `--compose-file FILE` | found by searching | a Compose file to read instead of searching; relative to the current directory; repeatable, merged in order |
 | `--no-compose` | | ignore the repo's Compose files; not with `--compose-file` or `--service` |
 | `--service NAME` | `job` | the Compose service to run COMMAND in |
-| `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner |
+| `--serve PORT` | | a TCP port the job serves, which [`forward`](#allmyram-forward) may then reach; repeatable, at most 8, from 1 to 65535, none twice; not with `--target macos` (see [Serving runs](#serving-runs)) |
+| `--idle DURATION` | `30m` | with `--serve` only: stop the run once nothing has used a forward for this long; at least `1m` |
+| `--dry-run` | | print the job as JSON on stdout and exit, without contacting a runner; with `--serve`, an object holding `job` and `serve` |
 | `--detach` | | exit 0 once the runner has accepted the run, with the run ID alone on stdout, and leave the run going (see [Detached runs](#detached-runs)); not with `--dry-run` or `--artifacts-dir` |
 | `--artifacts-dir DIR` | `./allmyram-artifacts` | where the job's artifacts are fetched to when it ends, as `DIR/RUN`; a relative DIR is from the current directory. The snapshot leaves DIR out, so it may not be the repo's top level or hold it |
 
@@ -183,6 +186,31 @@ A job takes at most 8 pads. Pad options:
 | `ro` | mount the pad read-only and never publish it |
 | `fresh` | start the pad empty; not with `ro` |
 | `max=SIZE` | soft size limit, such as `2G`; a pad over it is reported and cleaned up first |
+
+### Serving runs
+
+A run with `--serve` is a job whose command, or one of whose services, is a
+server. It differs from any other run in two ways: the laptop that
+submitted it may [forward](#allmyram-forward) to the ports it declared, and
+it has an idle clock. The server must listen on `0.0.0.0`, not only on
+`127.0.0.1`.
+
+The idle clock starts once the runner has created the run's sandbox, which
+is normally when it answers the submit, so it covers any wait for services.
+A run is stopped, with reason `Idle` and detail `nothing used a forward for
+30m` (naming its idle length), when this long has passed with neither:
+
+- bytes moving, either way, on a forwarded connection; nor
+- the laptop that submitted the run asking for a forward to a declared
+  port, whether or not it connected. Each connection `forward` accepts asks
+  for one, as does each try while it waits for the port.
+
+A `forward` that carries nothing does not keep its run alive. The time limit
+applies as to any run. A run stopped as `Idle` publishes none of its pads.
+
+A runner that cannot forward to the run refuses it: the run ends
+`StartFailed`, and `run` exits 125, saying why. A runner too old to know
+`--serve` refuses the submit, and `run` says to upgrade it.
 
 ### Detached runs
 
@@ -332,6 +360,7 @@ exits 0 once the runner has accepted the run):
 
 | Code | Meaning |
 |---|---|
+| 122 | the runner stopped a [serving run](#serving-runs) because nothing used a forward for its idle length |
 | 123 | the runner stopped the job because its disk was nearly full |
 | 124 | the job hit its time limit |
 | 125 | allmyram itself failed (a usage error or refused Compose file included), or the job never started (a service that never became healthy included) or lost its sandbox |
@@ -340,7 +369,8 @@ exits 0 once the runner has accepted the run):
 
 A runner whose disk is nearly full refuses a new run: `allmyram: runner "smaug": the runner's disk is nearly full (...); try again when space has been freed`, with exit 125 after the client's retries. See [the free-space floor](linux-runner.md#the-free-space-floor). A finished run whose output the runner deleted to get back above that floor exits as above, by how the run ended; `attach` prints none of its output and warns `allmyram: warning: runner "smaug" deleted run RUN's output to free disk space`.
 
-`git-ssh` exits with the remote command's status, or 255, as ssh does. The
+`git-ssh` exits with the remote command's status, or 255, as ssh does.
+[`forward`](#allmyram-forward) has its own. The
 other commands exit 0 on success, 1 when the operation failed, and 2 on a
 usage error. `cancel` exits 1 when the run has ended but its sandbox isn't
 stopped yet; a run whose job is stopped and whose artifacts are being
@@ -355,14 +385,16 @@ A JSON object:
 | `run_id` | the run |
 | `state` | `Starting`, `WaitingForServices`, `Running`, `Exited` or `Stopped`; `WaitingForServices` means the job's container waits for services to pass their healthchecks |
 | `exit_code` | the job's exit code |
-| `reason` | why the run ended: `Completed`, `Error`, `OOMKilled`, `TimedOut`, `DiskFull`, `StartFailed`, `Cancelled` or `RunnerRestarted`; `DiskFull` means the runner stopped the run because its disk was nearly full |
-| `detail` | why a run failed to start; for a service, its name, the last check's output and the end of its log |
+| `reason` | why the run ended: `Completed`, `Error`, `OOMKilled`, `TimedOut`, `DiskFull`, `Idle`, `StartFailed`, `Cancelled` or `RunnerRestarted`; `DiskFull` means the runner stopped the run because its disk was nearly full, and `Idle` that it stopped a [serving run](#serving-runs) nothing had used |
+| `detail` | why a run failed to start; for a service, its name, the last check's output and the end of its log. For an `Idle` run, `nothing used a forward for 30m` (naming its idle length) |
 | `waiting_for` | while `WaitingForServices`, the services whose health a container not yet started still waits on |
 | `created`, `finished` | times |
 | `teardown_pending` | the run ended but its sandbox isn't stopped yet |
 | `pads` | what became of each scratch pad |
 | `usage` | what the run used; see below. Absent for a run nothing was measured for, as one an older runner finished |
 | `artifacts` | what became of the run's artifacts; see below. Shown only to the laptop that submitted the run. Absent while the runner has recorded nothing of them, as for a run whose job wrote none; when it recorded that none were kept, `not_kept` says why |
+| `serve` | for a [serving run](#serving-runs), `ports` and `idle`, the idle length as a Go duration string such as `30m0s`. Absent for other runs |
+| `idle_stop_at` | when a serving run will be stopped if nothing uses a forward before then, in UTC. Absent once the run has ended, before its idle clock starts, and for other runs |
 
 `usage`, in all once the run has ended, and for a run that is still going the figures so far (the memory peak and CPU time the runner last read, and the peaks of its probes; absent until the runner has read the first):
 
@@ -391,6 +423,55 @@ A JSON object:
 Both peaks are the largest of samples taken while the job ran, not of every
 moment. The [Linux runner reference](linux-runner.md#the-probe) says how
 they are measured.
+
+## `allmyram forward`
+
+```
+allmyram forward [--config PATH] --runner NAME [--local PORT] RUN PORT
+```
+
+Listens on `127.0.0.1` and carries each connection made there to port PORT of
+the [serving run](#serving-runs) RUN, until the run ends or it is
+interrupted. Only the laptop that submitted the run may forward to it, and
+only to a port the run declared with `--serve`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--runner NAME` | required | the runner, by its name in `client.json` |
+| `--local PORT` | `0`, a free port | the port to listen on |
+| `--config` | `~/.config/allmyram/client.json` | the client config |
+
+It prints `http://localhost:PORT`, alone on stdout, once, when the run's port
+has accepted a connection. Until then it tries every 2 seconds, and prints
+what the runner is waiting for on stderr, each time that changes, prefixed
+`allmyram forward: `, such as:
+
+```
+allmyram forward: waiting for services
+allmyram forward: nothing is listening on port 8000; a server must listen on 0.0.0.0, not 127.0.0.1
+```
+
+It keeps one connection to the runner, with a session over it for each local
+connection. If that connection is lost it reconnects, and local connections
+accepted meanwhile wait up to 10 seconds, then close. A local connection that
+finds the port not ready is closed. The runner carries at most 64 connections
+to a run at once.
+
+After printing the URL, it asks for the run's status every 5 seconds and
+whenever a session fails. When the run has ended it prints how, closes the
+port and exits:
+
+```
+allmyram forward: run RUN ended: Idle (nothing used a forward for 30m)
+```
+
+Ctrl-C or SIGTERM closes the port and leaves the run going.
+
+| Exit | Meaning |
+|---|---|
+| 0 | interrupted by Ctrl-C or SIGTERM |
+| 1 | the `--local` port is taken, or the runner refused the forward: the run is not this laptop's, or does not serve PORT |
+| as `attach` | the run has ended, before or after the URL was printed: 122, 124, 130, the job's own exit status and so on (see [Exit codes](#exit-codes)) |
 
 ## `allmyram artifacts`
 
@@ -537,7 +618,7 @@ cleared its entrypoint and absent when it kept the image's.
 
 | Field | Meaning |
 |---|---|
-| `submit` | what was submitted: `target` (`macos` for a job in a macOS VM, which has an empty `image` and zero `limits`; absent for a Linux container and in lines written before targets were recorded), `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu` and `client_version` |
+| `submit` | what was submitted: `target` (`macos` for a job in a macOS VM, which has an empty `image` and zero `limits`; absent for a Linux container and in lines written before targets were recorded), `repo_path`, `repo_key`, `origin`, `branch`, `snapshot`, `service` and `compose_files` (the Compose service chosen for the job, and the Compose files that discovery, `--compose-file` or `COMPOSE_FILE` chose, in merge order and named from the repo's top level; files they `include` or `extends` are not listed. Both are absent for a job from the flags alone), `image`, `entrypoint`, `command`, `command_truncated`, `services` (each `name` and `image`), `limits`, `time_limit_seconds`, `gpu`, `serve` (for a [serving run](#serving-runs), `ports` and `idle`, as in [`status` output](#allmyram-status-output); absent otherwise) and `client_version` |
 | `end` | how it ended: `state`, `reason`, `exit_code`, `detail`, `detail_truncated`, `usage` (as in [`status` output](#allmyram-status-output)), `artifacts` (what the runner kept of the run's artifacts when it ended, as `run` or `attach` on this laptop saw it: `files`, `bytes`, `skipped`, `expires` and `not_kept`, as in `status`), `from` (`client`, or `sink` for an ending the sink gave) and, from the sink, `sink` (see [Runs and hoard JSON](hoard-json.md#run)). A failure detail over 1 KiB is cut to 1 KiB, and `detail_truncated` is then true |
 
 The ledger is the directory `ledger/` in the config directory, mode 0700,
