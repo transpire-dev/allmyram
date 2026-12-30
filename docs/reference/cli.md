@@ -460,7 +460,17 @@ accepted meanwhile wait up to 10 seconds, then close. A local connection that
 finds the port not ready is closed. The runner carries at most 64 connections
 to a run at once. After the URL is printed, a connection the runner refuses
 for another reason, such as one past the 64, is closed with
-`allmyram forward: closed a connection: REASON` on stderr.
+`allmyram forward: closed a connection: REASON` on stderr. So is an open one
+whose connection to the run breaks, with the reason
+`the connection to port PORT of run RUN broke`.
+
+An open local connection ends cleanly only when the runner reports that the
+run's server ended the stream. When the stream is cut short, because the
+runner was lost, the run ended, the runner's connection to the pod broke or
+`forward` stopped, the local connection is reset. The runner's warden does not
+pass on every break: a server's connection that is reset, or that is closed
+because one side had ended and the other sent nothing for 10 seconds, reaches
+the runner as a normal end of stream, and the local connection ends cleanly.
 
 While it cannot reach the runner it says why, once for each outage, in a line
 starting `allmyram forward: ` and ending `; reconnecting`. After 10 minutes
