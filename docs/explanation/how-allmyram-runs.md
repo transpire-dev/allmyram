@@ -289,13 +289,11 @@ round of changes is a new run; pads keep its set-up warm.
 there is a session over one SSH connection to the runner that `forward` holds,
 carried by the same tunnel as other commands. The runner accepts it only from the client key that
 submitted the run, for a port the run declared, while the run is going. It
-does not dial the pod itself. It asks the warden to connect to the run's pod,
-and the warden takes no address from the runner: it reads the pod's address
-from containerd. The warden connects only on a host where it can show that
-its connections are confined. A runner whose warden cannot be shown to be
-confined serves no previews and says so, and still runs other jobs. On a Mac
-the warden and the pod are both inside the runner's VM, so the path is the
-same.
+connects to the pod itself, at the address the warden gave when it started
+the run. On a Linux runner that is a plain TCP connection. On a Mac the pods
+are inside the runner's VM, so the runner reaches them through the SSH
+connection Lima keeps to the VM. It first asks there whether anything listens
+on the port, since `ssh` does not say when it has connected.
 
 A server never finishes on its own, and a forgotten one holds the owner's
 memory, which preemption can't yet take back. So a serving run has an idle

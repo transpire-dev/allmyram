@@ -467,10 +467,10 @@ whose connection to the run breaks, with the reason
 An open local connection ends cleanly only when the runner reports that the
 run's server ended the stream. When the stream is cut short, because the
 runner was lost, the run ended, the runner's connection to the pod broke or
-`forward` stopped, the local connection is reset. The runner's warden does not
-pass on every break: a server's connection that is reset, or that is closed
-because one side had ended and the other sent nothing for 10 seconds, reaches
-the runner as a normal end of stream, and the local connection ends cleanly.
+`forward` stopped, the local connection is reset. A Mac runner cannot see every
+break: a connection that the server resets, or that is lost with the runner's
+SSH connection to its VM, reaches it as a normal end of stream, and the local
+connection ends cleanly.
 
 While it cannot reach the runner it says why, once for each outage, in a line
 starting `allmyram forward: ` and ending `; reconnecting`. After 10 minutes
@@ -493,7 +493,7 @@ Ctrl-C or SIGTERM closes the port and leaves the run going.
 | Exit | Meaning |
 |---|---|
 | 0 | interrupted by Ctrl-C or SIGTERM |
-| 1 | the client config cannot be loaded; it cannot listen, as when the `--local` port is taken or no free port is found; before the URL, the runner refused the forward for a reason other than the port not being ready or the run having ended, such as an unknown run, a run that is not this laptop's or does not serve PORT, too many forwards, a warden not shown to be confined, or `could not connect to port N of run RUN (details in the runner's log)`; after the URL, the runner refused the status request twice running; or the connection to the runner failed in a way retrying cannot mend |
+| 1 | the client config cannot be loaded; it cannot listen, as when the `--local` port is taken or no free port is found; before the URL, the runner refused the forward for a reason other than the port not being ready or the run having ended, such as an unknown run, a run that is not this laptop's or does not serve PORT, too many forwards, or `could not connect to port N of run RUN (details in the runner's log)`; after the URL, the runner refused the status request twice running; or the connection to the runner failed in a way retrying cannot mend |
 | 2 | a usage error, a PORT outside 1 to 65535 or a `--local` outside 0 to 65535 included |
 | 126 | the runner stayed unreachable for 10 minutes |
 | as `attach` | the run has ended, before or after the URL was printed: 122, 124, 130, the job's own exit status and so on (see [Exit codes](#exit-codes)) |
