@@ -543,8 +543,8 @@ func TestForwardLogsNoAddress(t *testing.T) {
 
 	logs := s.logs.String()
 	lines := strings.Split(strings.TrimSpace(logs), "\n")
-	if len(lines) != 3 {
-		t.Errorf("%d log lines, want one per forward:\n%s", len(lines), logs)
+	if len(lines) != 4 {
+		t.Errorf("%d log lines, want the start and end of one forward and a line for each that failed:\n%s", len(lines), logs)
 	}
 	for _, line := range lines {
 		for _, want := range []string{"run_id=" + id, "port=8000", "client=SHA256:"} {

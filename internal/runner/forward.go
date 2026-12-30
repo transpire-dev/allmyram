@@ -93,7 +93,8 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 		return err
 	}
 	defer pod.Close()
-	log.Info("forwarding")
+	log.Info("forward started")
+	defer log.Info("forward ended")
 	if _, err := io.WriteString(s.Stdout(), "ok\n"); err != nil {
 		return err // the client has gone
 	}
