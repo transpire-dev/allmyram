@@ -41,8 +41,9 @@ const (
 
 // Forward makes a port the run serves reachable on this laptop: it listens on
 // localPort of the loopback addresses, 127.0.0.1 and ::1 (0 picks a free
-// port), and carries each connection to the run. Once the run's port answers it prints the URL alone on stdout, and
-// it goes on until the run ends or ctx does.
+// port), and carries each connection to the run. Once the run's port answers it
+// prints the URL alone on stdout, and it goes on until the run ends or ctx
+// does.
 //
 // It returns 0 when ctx is done, which leaves the run alone; as Attach does
 // when the run ends or the runner stays unreachable; and 1 when it is refused

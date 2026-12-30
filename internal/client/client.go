@@ -1277,7 +1277,7 @@ type finalLine struct {
 	State           runner.State `json:"state"`
 	ExitCode        int          `json:"exit_code"`
 	Reason          string       `json:"reason"`
-	Detail          string       `json:"detail"` // why a StartFailed run did not start
+	Detail          string       `json:"detail"` // why a StartFailed run did not start, or an Idle one was stopped
 	OutputTruncated bool         `json:"output_truncated"`
 	// OutputMayBeIncomplete: the runner could not stop the run's sandbox in
 	// time to be sure it had sent all of the output.

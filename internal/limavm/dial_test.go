@@ -82,6 +82,7 @@ func TestDialPodProbeFailures(t *testing.T) {
 		says    string
 	}{
 		"nothing listens":  {"exit 1", true, "10.78.0.2:8000"},
+		"nc is missing":    {"echo 'nc: not found' >&2; exit 127", false, "exit status 127"},
 		"ssh itself fails": {"echo 'no route to the VM' >&2; exit 255", false, "no route to the VM"},
 	} {
 		t.Run(name, func(t *testing.T) {

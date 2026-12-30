@@ -28,6 +28,10 @@ const sshHost = "lima-" + instanceName
 // podProbeTimeout bounds asking whether a pod's port accepts connections.
 const podProbeTimeout = 5 * time.Second
 
+// pipeWaitDelay bounds waiting for an ssh that has ended to have its pipes
+// closed.
+const pipeWaitDelay = time.Second
+
 // ssh builds a call of ssh with the VM's ssh.config, which shares the
 // connection Lima keeps open to the VM.
 func (v *VM) ssh(ctx context.Context, args ...string) *exec.Cmd {
@@ -44,18 +48,20 @@ func (v *VM) DialPod(ctx context.Context, pod netip.AddrPort) (podConn, error) {
 	probe, cancel := context.WithTimeout(ctx, podProbeTimeout)
 	defer cancel()
 	nc := v.ssh(probe, sshHost, "nc", "-z", "-w", "2", pod.Addr().String(), strconv.Itoa(int(pod.Port())))
-	nc.WaitDelay = time.Second // the shared connection holds nc's output pipes open
+	nc.WaitDelay = pipeWaitDelay // the shared connection holds nc's output pipes open
 	out, err := nc.CombinedOutput()
 	if err != nil {
 		var exit *exec.ExitError
-		// ssh exits 255 for a failure of its own, and -1 is a signal.
-		if errors.As(err, &exit) && exit.ExitCode() != 255 && exit.ExitCode() != -1 {
+		// nc -z exits 1 when nothing accepts. Any other status, ssh's own
+		// 255 and a missing nc's 127 among them, says nothing of the port.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
 			return nil, fmt.Errorf("limavm: nc to %s in the VM (%v): %w", pod, err, syscall.ECONNREFUSED)
 		}
-		return nil, fmt.Errorf("limavm: ssh to the VM: %w: %s", err, tail(string(out), 2000))
+		return nil, fmt.Errorf("limavm: asking the VM about %s: %w: %s", pod, err, tail(string(out), 2000))
 	}
 
 	cmd := v.ssh(ctx, "-W", pod.String(), sshHost)
+	cmd.WaitDelay = pipeWaitDelay // so that Close does not hang on a held pipe
 	s := &podStream{cmd: cmd}
 	cmd.Stderr = &s.stderr
 	if s.in, err = cmd.StdinPipe(); err != nil {
