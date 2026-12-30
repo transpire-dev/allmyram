@@ -5,6 +5,9 @@ search:
 
 ## 41. The warden's address allow-list
 
+**2026-12-29: the warden address allow-list this experiment was written for was not built:
+previews connect from the runner to the pod, so the experiment gates nothing.**
+
 **Result so far: the allow-list holds in the Mac VM image, and a denied TCP connect there times
 out; onyx and smaug are not run yet.** In the Mac mini's VM (2026-12-29) a unit with the
 allow-list reached the pod, and its TCP connects to the egress proxy and to the gateway timed

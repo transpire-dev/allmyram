@@ -208,8 +208,7 @@ A run is stopped, with reason `Idle` and detail `nothing used a forward for
 A `forward` that carries nothing does not keep its run alive. The time limit
 applies as to any run. A run stopped as `Idle` publishes none of its pads.
 
-A runner that cannot forward to the run refuses it: the run ends
-`StartFailed`, and `run` exits 125, saying why. A runner too old to know
+A runner too old to know
 `--serve` refuses the submit, and `run` says to upgrade it.
 
 ### Detached runs
