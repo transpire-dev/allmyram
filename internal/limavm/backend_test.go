@@ -1152,8 +1152,8 @@ func TestDialCheckRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ev.take()
-	if err := f.b.DialCheck(ctx); !errors.Is(err, errPaused) {
-		t.Errorf("DialCheck during a native job = %v, want errPaused", err)
+	if got := detail(f.b.DialCheck(ctx)); got != errPaused.Error() {
+		t.Errorf("DialCheck during a native job: detail %q, want %q", got, errPaused)
 	}
 	assertEvents(t, f.ev.take())
 }

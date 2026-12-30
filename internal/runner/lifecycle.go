@@ -727,7 +727,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	}
 	if found {
 		if prev.ContentHash != rec.ContentHash {
-			return "", fmt.Errorf("idempotency key %q was already used for a different job or snapshot (run %s)", req.IdempotencyKey, prev.RunID)
+			return "", fmt.Errorf("idempotency key %q was already used for a different job, snapshot, or ports or idle length to serve (run %s)", req.IdempotencyKey, prev.RunID)
 		}
 		return prev.RunID, nil
 	}

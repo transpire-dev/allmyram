@@ -2381,7 +2381,8 @@ func TestSubmitSameKeyDifferentServe(t *testing.T) {
 		"other idle":  {Ports: []int{8000}, Idle: time.Hour},
 		"no serve":    nil,
 	} {
-		if _, err := submit(serve); err == nil || !strings.Contains(err.Error(), "idempotency key") || !strings.Contains(err.Error(), id) {
+		if _, err := submit(serve); err == nil || !strings.Contains(err.Error(), "idempotency key") ||
+			!strings.Contains(err.Error(), "ports or idle length") || !strings.Contains(err.Error(), id) {
 			t.Errorf("%s under the same key: err %v, want a refusal naming run %s", name, err, id)
 		}
 	}

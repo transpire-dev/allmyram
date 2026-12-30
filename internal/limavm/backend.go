@@ -277,7 +277,7 @@ func (b *Backend) DialCheck(ctx context.Context) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.paused {
-		return errPaused
+		return &warden.Error{Message: errPaused.Error(), Detail: errPaused.Error()}
 	}
 	b.disarmIdle()
 	defer b.armIdleIfUnused()

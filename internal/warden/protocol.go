@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"time"
 
 	"allmyram.org/job"
 )
@@ -456,9 +457,15 @@ func readLine(r io.Reader) ([]byte, error) {
 	}
 }
 
+// dialCheckTimeout bounds a DialCheck, which the warden answers in about a
+// second. A variable so tests can shorten it.
+var dialCheckTimeout = 10 * time.Second
+
 // DialCheck reports whether the warden would connect to pods on this host;
 // if not, the reason is an *Error.
 func (c Client) DialCheck(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, dialCheckTimeout)
+	defer cancel()
 	var resp DialCheckResponse
 	if err := c.call(ctx, request{DialCheck: &DialCheckRequest{}}, &resp); err != nil {
 		return err
