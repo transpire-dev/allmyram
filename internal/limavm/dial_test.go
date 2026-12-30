@@ -152,3 +152,19 @@ func TestDialPodEndsItsProcess(t *testing.T) {
 		})
 	}
 }
+
+// The connection ssh shares keeps copies of a probe's output pipes, so they
+// stay open after the ssh that was asked is killed.
+func TestDialPodProbeEndsThoughItsPipesStayOpen(t *testing.T) {
+	v, _ := stubSSH(t, "sleep 10 & exec sleep 10", "exit 0")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	start := time.Now()
+	_, err := v.DialPod(ctx, testPod)
+	if err == nil || errors.Is(err, syscall.ECONNREFUSED) {
+		t.Errorf("DialPod = %v, want a failure that is not connection refused", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("DialPod took %v after its probe was killed", d)
+	}
+}

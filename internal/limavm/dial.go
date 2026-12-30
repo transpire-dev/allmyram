@@ -43,7 +43,9 @@ func (v *VM) DialPod(ctx context.Context, pod netip.AddrPort) (io.ReadWriteClose
 	// has nc: its check, deploy/vmimage/check.sh, runs it too.
 	probe, cancel := context.WithTimeout(ctx, podProbeTimeout)
 	defer cancel()
-	out, err := v.ssh(probe, sshHost, "nc", "-z", "-w", "2", pod.Addr().String(), strconv.Itoa(int(pod.Port()))).CombinedOutput()
+	nc := v.ssh(probe, sshHost, "nc", "-z", "-w", "2", pod.Addr().String(), strconv.Itoa(int(pod.Port())))
+	nc.WaitDelay = time.Second // the shared connection holds nc's output pipes open
+	out, err := nc.CombinedOutput()
 	if err != nil {
 		var exit *exec.ExitError
 		// ssh exits 255 for a failure of its own, and -1 is a signal.
