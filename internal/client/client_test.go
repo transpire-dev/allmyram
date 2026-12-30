@@ -153,6 +153,14 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
 }
 
+func (f *fakeBackend) Dial(context.Context, string, int) (net.Conn, error) {
+	return nil, errors.New("fake warden: no Dial")
+}
+
+func (f *fakeBackend) DialCheck(context.Context) error {
+	return errors.New("fake warden: no DialCheck")
+}
+
 func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	f.mu.Lock()
 	files, notKept, skipped, hook, root := maps.Clone(f.artifacts), f.artifactsNotKept, f.artifactsSkipped, f.onArtifacts, f.stagingRoot

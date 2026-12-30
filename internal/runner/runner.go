@@ -10,14 +10,18 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,6 +58,12 @@ type Backend interface {
 	// r.Recipient, into the staging root, or with r.Discard drops it
 	// unread. A refusal is a *warden.Error beside the response.
 	Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
+	// Dial connects to a TCP port of a run's pod and returns the stream to
+	// it. ctx bounds the dialling only. A refusal is a *warden.Error.
+	Dial(ctx context.Context, runID string, port int) (net.Conn, error)
+	// DialCheck reports whether Dial can work on this runner at all. A
+	// refusal is a *warden.Error.
+	DialCheck(ctx context.Context) error
 }
 
 var _ Backend = warden.Client{}
@@ -590,9 +600,91 @@ type SubmitRequest struct {
 	Snapshot       string  `json:"snapshot"` // the snapshot commit's SHA
 	IdempotencyKey string  `json:"idempotency_key,omitempty"`
 	Branch         string  `json:"branch,omitempty"` // the client's current branch; "" for a detached HEAD
+	// Serve, if set, says which of the job's ports may be forwarded to the
+	// client. It is not part of Job, whose decoder drops fields it does not
+	// know: a runner too old for it must refuse the submit.
+	Serve *Serve `json:"serve,omitempty"`
 	// ClientKey is the submitting session's client key, never on the
 	// wire. The run's artifacts are encrypted to it; nil keeps none.
 	ClientKey ssh.PublicKey `json:"-"`
+}
+
+const (
+	maxServePorts = 8
+	minServeIdle  = time.Minute
+)
+
+// Serve is what a run that serves declares at submit: the TCP ports that may
+// be forwarded, and how long the run may go with nothing using a forward.
+type Serve struct {
+	Ports []int
+	Idle  time.Duration
+}
+
+// Validate reports the first thing wrong with s, for the client.
+func (s Serve) Validate() error {
+	if len(s.Ports) == 0 {
+		return errors.New("serve: name at least one port")
+	}
+	if len(s.Ports) > maxServePorts {
+		return fmt.Errorf("serve: %d ports is too many; a run may serve at most %d", len(s.Ports), maxServePorts)
+	}
+	for i, p := range s.Ports {
+		if p < 1 || p > 65535 {
+			return fmt.Errorf("serve: port %d is not between 1 and 65535", p)
+		}
+		if slices.Contains(s.Ports[:i], p) {
+			return fmt.Errorf("serve: port %d is given twice", p)
+		}
+	}
+	if s.Idle < minServeIdle {
+		return fmt.Errorf("serve: the idle length %v must be at least 1m", s.Idle)
+	}
+	return nil
+}
+
+// serveWire is Serve's JSON form, with Idle as a Go duration string, like
+// the job's time_limit.
+type serveWire struct {
+	Ports []int  `json:"ports"`
+	Idle  string `json:"idle"`
+}
+
+// MarshalJSON writes Idle as a duration string.
+func (s Serve) MarshalJSON() ([]byte, error) {
+	return json.Marshal(serveWire{Ports: s.Ports, Idle: s.Idle.String()})
+}
+
+// UnmarshalJSON reads Idle from a duration string.
+func (s *Serve) UnmarshalJSON(b []byte) error {
+	var w serveWire
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	d, err := time.ParseDuration(w.Idle)
+	if err != nil {
+		return fmt.Errorf("serve: idle: %w", err)
+	}
+	*s = Serve{Ports: w.Ports, Idle: d}
+	return nil
+}
+
+// contentHash identifies what was asked for: the job against its snapshot
+// and, for a run that serves, its Serve too.
+func (r SubmitRequest) contentHash() (string, error) {
+	h := r.Job.ContentHash(r.Snapshot)
+	if r.Serve == nil {
+		return h, nil
+	}
+	b, err := json.Marshal(struct {
+		Job   string `json:"job"` // the job's own hash
+		Serve *Serve `json:"serve"`
+	}{h, r.Serve})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // runGit runs git and returns its stdout; the error carries its stderr.

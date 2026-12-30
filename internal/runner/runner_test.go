@@ -215,6 +215,34 @@ type fakeBackend struct {
 	// hangRemoveLogs makes RemoveLogs wait until its context ends, as a
 	// stuck warden would.
 	hangRemoveLogs bool
+	// dialCheckErr is what DialCheck returns; dialChecks counts its calls.
+	dialCheckErr error
+	dialChecks   int
+	// dialCheckEntered, if set, is signalled when DialCheck starts, which
+	// then waits until its context ends, as while a Mac's VM starts.
+	dialCheckEntered chan struct{}
+}
+
+func (f *fakeBackend) Dial(context.Context, string, int) (net.Conn, error) {
+	return nil, &warden.Error{Message: "fake warden: no Dial"}
+}
+
+func (f *fakeBackend) DialCheck(ctx context.Context) error {
+	if f.dialCheckEntered != nil {
+		f.dialCheckEntered <- struct{}{}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dialChecks++
+	return f.dialCheckErr
+}
+
+func (f *fakeBackend) dialCheckCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dialChecks
 }
 
 func (f *fakeBackend) RemoveLogs(ctx context.Context, runID string) error {
@@ -2211,5 +2239,150 @@ func TestSetPollIntervalAndLoggerEdgeCases(t *testing.T) {
 	r.SetLogger(custom)
 	if r.log != custom || r.localLog != custom || r.store.Log != custom {
 		t.Fatalf("SetLogger did not update all three loggers")
+	}
+}
+
+func TestServeValidate(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		serve Serve
+		want  string // in the refusal; "" when accepted
+	}{
+		"one port":           {Serve{Ports: []int{8000}, Idle: 30 * time.Minute}, ""},
+		"every bound":        {Serve{Ports: []int{1, 2, 3, 4, 5, 6, 7, 65535}, Idle: time.Minute}, ""},
+		"no ports":           {Serve{Ports: []int{}, Idle: 30 * time.Minute}, "at least one port"},
+		"port zero":          {Serve{Ports: []int{0}, Idle: 30 * time.Minute}, "port 0"},
+		"port over 65535":    {Serve{Ports: []int{65536}, Idle: 30 * time.Minute}, "port 65536"},
+		"repeated port":      {Serve{Ports: []int{80, 80}, Idle: 30 * time.Minute}, "port 80 is given twice"},
+		"nine ports":         {Serve{Ports: []int{1, 2, 3, 4, 5, 6, 7, 8, 9}, Idle: 30 * time.Minute}, "at most 8"},
+		"idle under minimum": {Serve{Ports: []int{8000}, Idle: 59 * time.Second}, "at least 1m"},
+	} {
+		err := tc.serve.Validate()
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: Validate = %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+// The wire names are what makes a runner too old to know them refuse the
+// submit, so they are pinned here.
+func TestSubmitServeWireForm(t *testing.T) {
+	t.Parallel()
+	const wire = `{"ports":[8000,5432],"idle":"30m0s"}`
+	want := Serve{Ports: []int{8000, 5432}, Idle: 30 * time.Minute}
+	dec := json.NewDecoder(strings.NewReader(`{"serve":` + wire + `}`))
+	dec.DisallowUnknownFields()
+	var req SubmitRequest
+	if err := dec.Decode(&req); err != nil {
+		t.Fatal(err)
+	}
+	if req.Serve == nil || !slices.Equal(req.Serve.Ports, want.Ports) || req.Serve.Idle != want.Idle {
+		t.Errorf("decoded %+v, want %+v", req.Serve, want)
+	}
+	if b, err := json.Marshal(want); err != nil || string(b) != wire {
+		t.Errorf("encoded %s, %v; want %s", b, err, wire)
+	}
+	if err := json.Unmarshal([]byte(`{"serve":{"ports":[8000],"idle":"soon"}}`), &req); err == nil || !strings.Contains(err.Error(), "serve: idle") {
+		t.Errorf("a malformed idle: %v, want an error naming it", err)
+	}
+	if b, err := json.Marshal(SubmitRequest{Job: testJob()}); err != nil || strings.Contains(string(b), "serve") {
+		t.Errorf("a submit that serves nothing encodes as %s, %v", b, err)
+	}
+}
+
+func TestSubmitServeRecorded(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
+	submit := func(serve *Serve) string {
+		t.Helper()
+		body, err := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, Serve: serve})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, status := s.run("submit", string(body))
+		var resp struct {
+			RunID string `json:"run_id"`
+		}
+		if err := json.Unmarshal([]byte(out), &resp); err != nil || status != 0 {
+			t.Fatalf("submit: %d %q %q: %v", status, out, stderr, err)
+		}
+		return resp.RunID
+	}
+
+	id := submit(&Serve{Ports: []int{8000, 5432}, Idle: 45 * time.Minute})
+	rec := s.record(id)
+	if rec.Serve == nil || !slices.Equal(rec.Serve.Ports, []int{8000, 5432}) || rec.Serve.Idle != 45*time.Minute {
+		t.Errorf("recorded serve %+v", rec.Serve)
+	}
+	if out, _, _ := s.run("status "+id, ""); !strings.Contains(out, `"serve":{"ports":[8000,5432],"idle":"45m0s"}`) {
+		t.Errorf("status %q, want the ports and idle length", out)
+	}
+	if n := s.backend.dialCheckCount(); n != 1 {
+		t.Errorf("DialCheck called %d times for a serving run, want 1", n)
+	}
+
+	// A run that serves nothing is as it was: no check, the job's own hash.
+	id = submit(nil)
+	if rec := s.record(id); rec.Serve != nil || rec.ContentHash != testJob().ContentHash(snap) {
+		t.Errorf("a run without serve: serve %+v, hash %s", rec.Serve, rec.ContentHash)
+	}
+	if out, _, _ := s.run("status "+id, ""); strings.Contains(out, "serve") || strings.Contains(out, "idle") {
+		t.Errorf("status of a run without serve %q", out)
+	}
+	if n := s.backend.dialCheckCount(); n != 1 {
+		t.Errorf("a run without serve called DialCheck")
+	}
+}
+
+func TestSubmitInvalidServeRefused(t *testing.T) {
+	t.Parallel()
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, Serve: &Serve{Ports: []int{0}, Idle: time.Hour}})
+	if id != "" || err == nil || !strings.Contains(err.Error(), "port 0") {
+		t.Errorf("Submit = %q, %v; want a refusal naming the port", id, err)
+	}
+}
+
+func TestSubmitServeRefusedForNativeTarget(t *testing.T) {
+	t.Parallel()
+	g := newTestRig(t)
+	req := SubmitRequest{
+		Job:   job.Job{Target: job.TargetMacOS, Command: []string{"pwd"}},
+		Serve: &Serve{Ports: []int{8000}, Idle: 30 * time.Minute},
+	}
+	const want = "--serve is for Linux container jobs, not --target macos"
+	if id, err := g.r.Submit(t.Context(), req); id != "" || err == nil || err.Error() != want {
+		t.Errorf("Submit = %q, %v; want %q", id, err, want)
+	}
+}
+
+func TestSubmitSameKeyDifferentServe(t *testing.T) {
+	t.Parallel()
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	submit := func(serve *Serve) (string, error) {
+		return g.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k", Serve: serve})
+	}
+	id, err := submit(&Serve{Ports: []int{8000}, Idle: 30 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A repeat is the same run, even if the warden could not dial now.
+	g.backend.mu.Lock()
+	g.backend.dialCheckErr = errors.New("warden: down")
+	g.backend.mu.Unlock()
+	if again, err := submit(&Serve{Ports: []int{8000}, Idle: 30 * time.Minute}); again != id || err != nil {
+		t.Errorf("the same submit again = %q, %v; want run %s", again, err, id)
+	}
+	for name, serve := range map[string]*Serve{
+		"other ports": {Ports: []int{9000}, Idle: 30 * time.Minute},
+		"other idle":  {Ports: []int{8000}, Idle: time.Hour},
+		"no serve":    nil,
+	} {
+		if _, err := submit(serve); err == nil || !strings.Contains(err.Error(), "idempotency key") || !strings.Contains(err.Error(), id) {
+			t.Errorf("%s under the same key: err %v, want a refusal naming run %s", name, err, id)
+		}
 	}
 }
