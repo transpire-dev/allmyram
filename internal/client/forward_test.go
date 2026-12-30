@@ -401,6 +401,33 @@ func TestForwardAsksStatusWhenASessionFails(t *testing.T) {
 	f.exits(122, url+"\n", idleLine(id))
 }
 
+// A status request the runner never answers does not stop the next one.
+func TestForwardAsksAgainWhenStatusHangs(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	id := g.servingRun()
+	g.servePage()
+	var statuses atomic.Int32
+	g.wrap(func(cmds map[string]sshsrv.Handler) {
+		status := cmds["status"]
+		cmds["status"] = func(ctx context.Context, s sshsrv.Session) error {
+			if statuses.Add(1) == 1 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			return status(ctx, s)
+		}
+	})
+	c := g.forwardClient()
+	c.forwardOpenTimeout = time.Second
+	f := startForward(t, c, id, servedPort, 0)
+	url := f.url()
+	eventually(t, "the first status request", func() bool { return statuses.Load() > 0 })
+	wantPage(t, url)
+	g.endIdle(id)
+	f.exits(122, url+"\n", idleLine(id))
+}
+
 func TestForwardReadyWithSilentServer(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -511,6 +538,7 @@ func TestForwardAfterSleep(t *testing.T) {
 			g.servePage()
 			c := g.forwardClient()
 			c.keepaliveEvery, c.keepaliveTimeout = 20*time.Millisecond, 200*time.Millisecond
+			c.giveUp = 100 * time.Millisecond // the sleep outlasts the client's patience
 			f := startForward(t, c, id, servedPort, 0)
 			url := f.url()
 			g.freeze()

@@ -178,7 +178,7 @@ type Client struct {
 	// forwardProbeEvery is how long a forward waits between tries while the
 	// run's port does not answer yet, and forwardStatusEvery how often it
 	// then asks how the run stands. forwardOpenTimeout bounds a local
-	// connection's wait for the runner and the port.
+	// connection's wait for the runner and the port, and each such question.
 	forwardProbeEvery, forwardStatusEvery, forwardOpenTimeout time.Duration
 
 	// artifactsDir is where fetched artifacts go (see SetArtifactsDir).
@@ -821,16 +821,18 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
-	return c.callOn(client, command, stdin)
+	return c.callOn(ctx, client, command, stdin)
 }
 
-// callOn is call over a connection the caller holds.
-func (c *Client) callOn(client *ssh.Client, command string, stdin io.Reader) ([]byte, error) {
+// callOn is call over a connection the caller holds, which stays open when ctx
+// ends the command.
+func (c *Client) callOn(ctx context.Context, client *ssh.Client, command string, stdin io.Reader) ([]byte, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 	}
 	defer sess.Close()
+	defer context.AfterFunc(ctx, func() { sess.Close() })()
 	var stdout, stderr bytes.Buffer
 	sess.Stdin, sess.Stdout, sess.Stderr = stdin, &stdout, &limitedBuffer{buf: &stderr, max: 64 << 10}
 	if err := sess.Run(command); err != nil {

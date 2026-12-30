@@ -32,6 +32,10 @@ const (
 	// forwardReady is what the runner's forward command writes once the run
 	// has accepted the connection; only the run's bytes follow it.
 	forwardReady = "ok\n"
+	// forwardProbeTimeout bounds one try of the run's port before the URL is
+	// printed. The runner gives up on its warden after 10s, and what it then
+	// says must arrive.
+	forwardProbeTimeout = 20 * time.Second
 )
 
 // Forward makes a port the run serves reachable on this laptop: it listens on
@@ -200,7 +204,7 @@ func (w *forwarder) awaitPort(ctx context.Context) (code int, ready bool) {
 		}
 	}
 	for {
-		s, err := w.open(ctx)
+		s, err := w.open(ctx, forwardProbeTimeout)
 		if err == nil {
 			s.sess.Close()
 			return 0, true
@@ -279,7 +283,10 @@ func (w *forwarder) runStatus(ctx context.Context) (final finalLine, over bool, 
 	if err != nil {
 		return finalLine{}, false, err
 	}
-	out, err := w.c.callOn(h.client, "status "+w.runID, nil)
+	// A question left unanswered must not keep the next from being asked.
+	ctx, cancel := context.WithTimeout(ctx, w.c.forwardOpenTimeout)
+	defer cancel()
+	out, err := w.c.callOn(ctx, h.client, "status "+w.runID, nil)
 	if err != nil {
 		return finalLine{}, false, err
 	}
@@ -325,7 +332,7 @@ func (w *forwarder) accept(ctx context.Context, ln net.Listener) {
 // is passed on, and the reply still flows.
 func (w *forwarder) carry(ctx context.Context, local *net.TCPConn) {
 	defer local.Close()
-	s, err := w.open(ctx)
+	s, err := w.open(ctx, w.c.forwardOpenTimeout)
 	if err != nil {
 		var no forwardRefusal
 		if errors.As(err, &no) && no.status != forwardNotReady && no.reason != w.endedReason() {
@@ -370,10 +377,10 @@ type forwardStream struct {
 }
 
 // open connects to the run's port over the held connection. It waits up to
-// forwardOpenTimeout in all, trying again when the connection is lost
-// meanwhile. The runner's refusal is a forwardRefusal.
-func (w *forwarder) open(ctx context.Context) (*forwardStream, error) {
-	ctx, cancel := context.WithTimeout(ctx, w.c.forwardOpenTimeout)
+// timeout in all, trying again when the connection is lost meanwhile. The
+// runner's refusal is a forwardRefusal.
+func (w *forwarder) open(ctx context.Context, timeout time.Duration) (*forwardStream, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
 		h, err := w.connection(ctx)
