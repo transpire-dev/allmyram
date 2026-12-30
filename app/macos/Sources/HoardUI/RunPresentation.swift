@@ -8,6 +8,8 @@ import HoardKit
 /// states, with `ended` split by its ending.
 public enum RunOutcome: String, Sendable, Hashable, CaseIterable, Identifiable {
     case running, unknown, started, noReply, passed, failed, cancelled
+    /// A serving run stopped because nothing used a forward.
+    case unused
     /// Ended with no ending known.
     case ended
 
@@ -23,6 +25,8 @@ public enum RunOutcome: String, Sendable, Hashable, CaseIterable, Identifiable {
             guard let end = run.end else { self = .ended; return }
             if end.reason == "Cancelled" {
                 self = .cancelled
+            } else if end.reason == "Idle" {
+                self = .unused
             } else {
                 self = Notifier.isFailure(end) ? .failed : .passed
             }
@@ -47,7 +51,7 @@ public enum RunOutcome: String, Sendable, Hashable, CaseIterable, Identifiable {
         case .passed: Mark(Symbols.passed, .ok)
         case .failed: Mark(Symbols.failed, .wrong)
         case .cancelled: Mark(Symbols.cancelled, .neutral)
-        case .ended: Mark(Symbols.ended, .neutral)
+        case .unused, .ended: Mark(Symbols.ended, .neutral)
         }
     }
 }
@@ -90,6 +94,7 @@ public enum RunPresentation {
             return "unknown since \(Format.clock(seen.date, clock))"
         case .passed: return "passed"
         case .cancelled: return "cancelled"
+        case .unused: return "stopped: unused"
         case .failed: return endingWords(run.end!)
         case .ended: return "ended"
         case let o: return o.title
