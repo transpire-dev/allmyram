@@ -27,6 +27,7 @@ import (
 	"allmyram.org/internal/client"
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
+	"allmyram.org/internal/runner"
 	"allmyram.org/internal/snapshot"
 	"allmyram.org/internal/trust"
 	"allmyram.org/job"
@@ -265,6 +266,8 @@ type runOptions struct {
 	// artifactsDir is where the run's artifacts are fetched to, absolute;
 	// "" for client.DefaultArtifactsDir in the current directory.
 	artifactsDir string
+	// serve is what a serving run declares; nil without --serve.
+	serve *runner.Serve
 }
 
 // parseRunFlags parses `allmyram run`'s arguments and builds the job from
@@ -280,7 +283,8 @@ func parseRunFlags(args []string, stderr io.Writer) (opts runOptions, code int, 
 Use to run COMMAND on a runner against a snapshot of this git working tree
 (tracked changes, plus untracked files .gitignore does not exclude). The job's
 output appears on the matching local streams and survives disconnects, and
-allmyram exits with the job's exit status, except: 124 the job hit its time
+allmyram exits with the job's exit status, except: 122 the run was stopped
+because nothing used a forward for its idle length; 124 the job hit its time
 limit; 125 allmyram itself failed or the job never started or lost its
 sandbox; 126 the runner restarted under the job or stayed unreachable for 10
 minutes, or could not confirm a cancel; 130 the run was cancelled.
@@ -296,6 +300,11 @@ already failed to start exits 125 instead. Until the run ID is printed,
 Ctrl-C or SIGTERM cancels the run as above. Follow the run with
 allmyram attach (its output, exit status and artifacts), allmyram status and
 allmyram runs; fetch its artifacts with allmyram artifacts.
+
+--serve PORT declares a TCP port the job serves, so that it may be forwarded
+to this laptop; the job's server must listen on 0.0.0.0. Such a run is
+stopped once nothing has used a forward for --idle, and still at its time
+limit. Use it with --detach to leave the server running.
 
 Use --target macos for an offline macOS VM on a configured Mac runner.
 It runs COMMAND directly in the repository root and skips Compose. Only
@@ -316,7 +325,8 @@ path and the options the flag gives, and keeps the rest. --memory, --cpus,
 no service named job, --image runs COMMAND alone. Without Compose, --image
 is required and COMMAND runs through the image's entrypoint. --entrypoint
 EXE runs COMMAND as EXE's arguments; --entrypoint "" runs COMMAND directly.
---dry-run prints the job as JSON instead of running it.
+--dry-run prints the job as JSON instead of running it; with --serve it prints
+an object holding the job and the serve block.
 
 Files the job writes to the directory $ALLMYRAM_ARTIFACTS names are fetched
 when it ends, decrypted, into --artifacts-dir/RUN (default
@@ -327,7 +337,7 @@ flags:
 		fs.PrintDefaults()
 	}
 	config := configFlag(fs)
-	runner := fs.String("runner", "", "the runner, by its name in the client config (required unless --dry-run)")
+	runnerName := fs.String("runner", "", "the runner, by its name in the client config (required unless --dry-run)")
 	verbose := verboseFlag(fs)
 	target := fs.String("target", "", "execution target: macos for a native VM (default: Linux container)")
 	image := fs.String("image", "", "container image to run COMMAND in (required for container jobs without a Compose image)")
@@ -347,6 +357,9 @@ flags:
 	dryRun := fs.Bool("dry-run", false, "print the job as JSON on stdout instead of running it")
 	detach := fs.Bool("detach", false, "submit the job, print its run ID alone on stdout, and exit 0 while it runs on; follow it with attach, status and runs, and fetch its artifacts with artifacts")
 	artifactsDir := artifactsDirFlag(fs)
+	var ports stringsFlag
+	fs.Var(&ports, "serve", "a TCP `PORT` the job serves, which may then be forwarded to this laptop; repeatable, at most 8")
+	idle := fs.Duration("idle", 30*time.Minute, "with --serve, stop the run after nothing has used a forward for this long, at least 1m")
 
 	var pads []padFlag
 	var padErr error // the first bad pad value, reported after parsing like the other run errors
@@ -385,7 +398,7 @@ flags:
 	if padErr != nil {
 		return usage("%v", padErr)
 	}
-	if *runner == "" && !*dryRun {
+	if *runnerName == "" && !*dryRun {
 		return usage("--runner is required")
 	}
 	if *detach {
@@ -395,6 +408,9 @@ flags:
 		case given["artifacts-dir"]:
 			return usage("--detach fetches no artifacts, so --artifacts-dir does not apply; once the run ends, fetch them with: allmyram artifacts --dir DIR RUN (or follow it with allmyram attach --artifacts-dir DIR)")
 		}
+	}
+	if given["idle"] && !given["serve"] {
+		return usage("--idle applies only with --serve")
 	}
 	if *noCompose {
 		for _, name := range []string{"compose-file", "service"} {
@@ -422,11 +438,17 @@ flags:
 			return usage("--artifacts-dir %s: %v, and the snapshot leaves it out; name a directory inside the tree or outside it", *artifactsDir, err)
 		}
 	}
+	var serve *runner.Serve
+	if given["serve"] && !given["target"] {
+		if serve, err = parseServe(ports, *idle); err != nil {
+			return usage("%v", err)
+		}
+	}
 	if given["target"] {
 		if *target != job.TargetMacOS {
 			return usage("unknown --target %q (expected macos)", *target)
 		}
-		for _, name := range []string{"image", "memory", "cpus", "pids", "gpu", "entrypoint", "workdir", "env", "service", "compose-file", "pad", "global-pad"} {
+		for _, name := range []string{"serve", "image", "memory", "cpus", "pids", "gpu", "entrypoint", "workdir", "env", "service", "compose-file", "pad", "global-pad"} {
 			if given[name] {
 				return usage("--target macos does not support --%s", name)
 			}
@@ -435,7 +457,7 @@ flags:
 		if err := j.Validate(); err != nil {
 			return usage("%v", err)
 		}
-		return runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}, 0, true
+		return runOptions{config: *config, runner: *runnerName, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}, 0, true
 	}
 	mem, err := job.ParseBytes(*memory)
 	if err != nil {
@@ -503,11 +525,34 @@ flags:
 	if err := j.Validate(); err != nil {
 		return usage("%v", err)
 	}
-	opts = runOptions{config: *config, runner: *runner, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts}
+	opts = runOptions{config: *config, runner: *runnerName, verbose: *verbose, dryRun: *dryRun, detach: *detach, dir: dir, job: j, artifactsDir: arts, serve: serve}
 	if fromCompose {
 		opts.service, opts.composeFiles = res.Service, res.Files
 	}
 	return opts, 0, true
+}
+
+// parseServe builds the serve block from the --serve values and --idle,
+// refusing what the runner would, in words that name the flag at fault.
+func parseServe(ports []string, idle time.Duration) (*runner.Serve, error) {
+	s := &runner.Serve{Idle: idle}
+	for _, p := range ports {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			return nil, fmt.Errorf("--serve %q is not a port number", p)
+		}
+		s.Ports = append(s.Ports, n)
+	}
+	// The ports alone first, with an idle length that always passes.
+	for _, check := range []struct {
+		flag string
+		s    runner.Serve
+	}{{"--serve", runner.Serve{Ports: s.Ports, Idle: time.Hour}}, {"--idle", *s}} {
+		if err := check.s.Validate(); err != nil {
+			return nil, fmt.Errorf("%s: %s", check.flag, strings.TrimPrefix(err.Error(), "serve: "))
+		}
+	}
+	return s, nil
 }
 
 // composeJob builds the job from the Compose files opts finds or names, in
@@ -582,7 +627,15 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if opts.dryRun {
-		b, err := json.MarshalIndent(opts.job, "", "  ")
+		var out any = opts.job
+		if opts.serve != nil {
+			// Beside the job, as the submit request carries it.
+			out = struct {
+				Job   job.Job       `json:"job"`
+				Serve *runner.Serve `json:"serve"`
+			}{opts.job, opts.serve}
+		}
+		b, err := json.MarshalIndent(out, "", "  ")
 		if err != nil {
 			fmt.Fprintf(stderr, "allmyram run: %v\n", err)
 			return client.ExitFailed
@@ -616,7 +669,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		defer signal.Stop(pipe)
 	}
 	return c.Run(intr.Cancel, client.RunRequest{
-		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles, Detach: opts.detach,
+		Dir: opts.dir, Job: opts.job, Self: self, Service: opts.service, ComposeFiles: opts.composeFiles, Detach: opts.detach, Serve: opts.serve,
 	}, stdout, stderr)
 }
 
@@ -671,7 +724,7 @@ func artifactsDirFlag(fs *flag.FlagSet) *string {
 func runAttach(args []string, stdout, stderr io.Writer) int {
 	var artifactsDir *string
 	config, runner, runID, verbose, code, ok := runCommandFlags("attach",
-		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (124, 125, 126 and 130 as for run). Ctrl-C or SIGTERM cancels the run, as for run. When the run ends, its artifacts are fetched as run fetches them.",
+		"to follow a run's output from its start, as `allmyram run` does, and exit with its exit status (122, 124, 125, 126 and 130 as for run). Ctrl-C or SIGTERM cancels the run, as for run. When the run ends, its artifacts are fetched as run fetches them.",
 		args, stderr, client.ExitFailed, func(fs *flag.FlagSet) { artifactsDir = artifactsDirFlag(fs) })
 	if !ok {
 		return code

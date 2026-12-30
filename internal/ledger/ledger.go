@@ -81,7 +81,15 @@ type Submit struct {
 	Limits           job.Limits `json:"limits"`
 	TimeLimitSeconds int64      `json:"time_limit_seconds,omitempty"`
 	GPU              bool       `json:"gpu,omitempty"`
+	Serve            *Serve     `json:"serve,omitempty"` // nil unless the run serves
 	ClientVersion    string     `json:"client_version"`
+}
+
+// Serve is the TCP ports a run declared it serves, and how long it may go
+// with nothing using a forward.
+type Serve struct {
+	Ports       []int `json:"ports"`
+	IdleSeconds int64 `json:"idle_seconds"`
 }
 
 // Service is a sidecar of a submitted job.

@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/owner"
+	"allmyram.org/internal/runner"
 	"allmyram.org/internal/skew"
 	"allmyram.org/internal/trust"
 	"allmyram.org/internal/trust/trusttest"
@@ -1310,4 +1312,84 @@ func TestArtifactsCommandSaysTheLedgerWasNotReadWhole(t *testing.T) {
 // No test launches Hoard: a command that would is told Hoard cannot start.
 func init() {
 	startHoard = func(context.Context) error { return errors.New("tests never launch Hoard") }
+}
+
+func TestParseRunFlagsServe(t *testing.T) {
+	repoWith(t, nil)
+	base := []string{"--runner", "alpha", "--image", "alpine"}
+	for name, tc := range map[string]struct {
+		args []string
+		want *runner.Serve
+	}{
+		"no serve":      {nil, nil},
+		"default idle":  {[]string{"--serve", "8000", "--serve", "9000"}, &runner.Serve{Ports: []int{8000, 9000}, Idle: 30 * time.Minute}},
+		"given idle":    {[]string{"--serve", "8000", "--idle", "10m"}, &runner.Serve{Ports: []int{8000}, Idle: 10 * time.Minute}},
+		"with detach":   {[]string{"--detach", "--serve", "8000"}, &runner.Serve{Ports: []int{8000}, Idle: 30 * time.Minute}},
+		"highest ports": {[]string{"--serve", "1", "--serve", "65535", "--idle", "1m"}, &runner.Serve{Ports: []int{1, 65535}, Idle: time.Minute}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			opts, _, ok := parseRunFlags(append(append(slices.Clone(base), tc.args...), "true"), &stderr)
+			if !ok || !reflect.DeepEqual(opts.serve, tc.want) {
+				t.Errorf("ok=%v serve=%+v, stderr %q; want %+v", ok, opts.serve, stderr.String(), tc.want)
+			}
+		})
+	}
+
+	var nine []string
+	for port := 8000; port < 8009; port++ {
+		nine = append(nine, "--serve", strconv.Itoa(port))
+	}
+	for name, tc := range map[string]struct {
+		args []string
+		want []string // what stderr must say
+	}{
+		"idle alone":       {[]string{"--idle", "10m"}, []string{"--idle", "--serve"}},
+		"not a number":     {[]string{"--serve", "abc"}, []string{"--serve", `"abc"`}},
+		"port zero":        {[]string{"--serve", "0"}, []string{"--serve", "between 1 and 65535"}},
+		"port twice":       {[]string{"--serve", "80", "--serve", "80"}, []string{"--serve", "twice"}},
+		"nine ports":       {nine, []string{"--serve", "at most 8"}},
+		"idle too short":   {[]string{"--serve", "80", "--idle", "59s"}, []string{"--idle", "at least 1m"}},
+		"idle zero":        {[]string{"--serve", "80", "--idle", "0"}, []string{"--idle", "at least 1m"}},
+		"idle no duration": {[]string{"--serve", "80", "--idle", "abc"}, []string{"-idle"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			errs := refuseRun(t, append(append(slices.Clone(base), tc.args...), "true")...)
+			for _, want := range tc.want {
+				if !strings.Contains(errs, want) {
+					t.Errorf("stderr %q, want it to say %q", errs, want)
+				}
+			}
+		})
+	}
+	t.Run("macos", func(t *testing.T) {
+		errs := refuseRun(t, "--runner", "mini", "--target", "macos", "--serve", "8000", "true")
+		if !strings.Contains(errs, "--serve") || !strings.Contains(errs, "macos") {
+			t.Errorf("stderr %q, want it to name --serve and macos", errs)
+		}
+	})
+}
+
+// A dry run of a serving run prints the job and the serve block beside it.
+func TestDryRunServe(t *testing.T) {
+	repoWith(t, nil)
+	missing := filepath.Join(t.TempDir(), "no-such-config.json")
+	code, stdout, stderr := runCmd(t, "run", "--config", missing, "--dry-run", "--image", "alpine", "--serve", "8000", "--", "true")
+	if code != 0 || stderr != "" {
+		t.Fatalf("run --dry-run: code=%d stderr=%q, want 0 and nothing on stderr", code, stderr)
+	}
+	var got struct {
+		Job   job.Job       `json:"job"`
+		Serve *runner.Serve `json:"serve"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatalf("stdout: %v\n%s", err, stdout)
+	}
+	want, _ := parseRun(t, "--dry-run", "--image", "alpine", "--", "true")
+	if !reflect.DeepEqual(got.Job, want) {
+		t.Errorf("printed job %+v, want %+v", got.Job, want)
+	}
+	if s := (&runner.Serve{Ports: []int{8000}, Idle: 30 * time.Minute}); !reflect.DeepEqual(got.Serve, s) {
+		t.Errorf("printed serve %+v, want %+v", got.Serve, s)
+	}
 }
