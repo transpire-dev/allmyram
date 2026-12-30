@@ -206,7 +206,7 @@ func (r *Runner) used(runID string, at time.Time) {
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	if c := r.ctls[runID]; c != nil && at.After(c.lastUsed) {
-		c.lastUsed = at.UTC()
+		c.lastUsed = at
 	}
 }
 
@@ -216,7 +216,7 @@ func (r *Runner) lastUsed(runID string) time.Time {
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	if c := r.ctls[runID]; c != nil {
-		return c.lastUsed
+		return c.lastUsed.UTC()
 	}
 	return time.Time{}
 }

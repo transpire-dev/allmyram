@@ -195,8 +195,14 @@ type runCtl struct {
 	// forwards counts the forwards open to the run.
 	forwards atomic.Int64
 	// lastUsed is when a forward of the run was last used, guarded by the
-	// Runner's ctlMu (see used).
+	// Runner's ctlMu (see used). It keeps its monotonic reading.
 	lastUsed time.Time
+	// idle is a serving run's idle length, and idleFrom when its idle clock
+	// started; both zero until then, and for a batch run. They are set once,
+	// before the run's monitor starts, under the Runner's ctlMu (see
+	// startIdleClock).
+	idle     time.Duration
+	idleFrom time.Time
 }
 
 // requestCancel asks the run's owner to stop it, abandoning a Create in
@@ -526,13 +532,16 @@ type outcome struct {
 	reason   string
 	exitCode int
 	logPath  string
-	detail   string // FailureDetail, for StartFailed
+	detail   string // FailureDetail, for StartFailed and Idle
 }
 
 var (
 	outcomeCancelled   = outcome{state: Stopped, reason: "Cancelled", exitCode: -1}
 	outcomeStartFailed = outcome{state: Stopped, reason: "StartFailed", exitCode: -1}
 	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
+	// outcomeIdle ends a serving run that nothing has used a forward to for
+	// its idle length (see idleTimer.ranOut, which adds the detail).
+	outcomeIdle = outcome{state: Stopped, reason: "Idle", exitCode: -1}
 	// outcomeDiskFull ends a run because the data filesystem fell under its
 	// free-space floor.
 	outcomeDiskFull = outcome{state: Stopped, reason: "DiskFull", exitCode: -1}
@@ -1048,6 +1057,9 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	var waiting *Record
 	if waits {
 		waiting = &rec
+	}
+	if rec.Serve != nil {
+		r.startIdleClock(id, rec.Serve.Idle)
 	}
 	r.launch(ctl, id, resp.PodIP, rec.Job.TimeLimit, nil, waiting)
 	return nil
@@ -1604,29 +1616,32 @@ func makeRemovable(dir string) error {
 }
 
 // monitor waits for a waiting run's services and starts its job, then
-// watches the run until it exits, is lost, runs out of time or is cancelled
-// (or, with end already set, just ends it), then ends it. The time limit
-// covers the wait: it runs from here, as Submit answers.
+// watches the run until it exits, is lost, runs out of time, goes unused for
+// its idle length or is cancelled (or, with end already set, just ends it),
+// then ends it. The time limit and the idle clock cover the wait: they run
+// from here, as Submit answers.
 func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome, waiting *Record) {
 	defer r.monitors.Done()
 	defer r.releaseCtl(ctl, runID)
 	if end == nil {
 		deadline := time.NewTimer(limit)
 		defer deadline.Stop()
+		idle := r.newIdleTimer(ctl, runID)
+		defer idle.stop()
 		if waiting != nil {
-			end = r.awaitServices(ctl, *waiting, deadline.C)
+			end = r.awaitServices(ctl, *waiting, deadline.C, idle)
 		}
 		if end == nil {
-			end = r.watch(ctl, runID, deadline.C)
+			end = r.watch(ctl, runID, deadline.C, idle)
 		}
 	}
 	r.retryEnd(&ending{native: ctl.native, runID: runID, podIP: podIP, o: *end, unstarted: !ctl.created})
 }
 
 // watch polls a running run's status until it ends, runs out of time (when
-// deadline fires), is cancelled or the runner shuts down, and returns how it
-// ended.
-func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *outcome {
+// deadline fires), goes unused for its idle length, is cancelled or the
+// runner shuts down, and returns how it ended.
+func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time, idle *idleTimer) *outcome {
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
 	// Probes of the job run beside the polls and end with the watch: they
@@ -1642,6 +1657,11 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 			return &outcomeRunnerRestarted
 		case <-deadline:
 			return &outcomeTimedOut
+		case <-idle.fired():
+			if o := idle.ranOut(); o != nil {
+				return o
+			}
+			continue
 		case <-ctl.cancelReq:
 			return &outcomeCancelled
 		case <-ctl.diskFull:
