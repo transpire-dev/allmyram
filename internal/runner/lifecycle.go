@@ -195,7 +195,7 @@ type runCtl struct {
 	// forwards counts the forwards open to the run.
 	forwards atomic.Int64
 	// lastUsed is when a forward of the run was last used, guarded by the
-	// Runner's ctlMu (see used).
+	// Runner's ctlMu (see used). It keeps its monotonic reading.
 	lastUsed time.Time
 	// idle is a serving run's idle length, and idleFrom when its idle clock
 	// started; both zero until then, and for a batch run. They are set once,

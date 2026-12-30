@@ -123,6 +123,7 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 	}
 	if active(rec.State) {
 		if at := r.idleStopAt(rec.RunID); !at.IsZero() {
+			at = at.UTC()
 			line.IdleStopAt = &at
 		}
 	}

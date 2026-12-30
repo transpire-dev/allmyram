@@ -11,7 +11,7 @@ import (
 // startIdleClock starts the idle clock of a serving run this process owns:
 // the run is stopped once nothing has used a forward to it for idle.
 func (r *Runner) startIdleClock(runID string, idle time.Duration) {
-	now := r.now().UTC()
+	now := r.now()
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()
 	if c := r.ctls[runID]; c != nil {
@@ -19,8 +19,9 @@ func (r *Runner) startIdleClock(runID string, idle time.Duration) {
 	}
 }
 
-// idleStopAt is when the run stops if nothing uses a forward before then, in
-// UTC; zero for a run with no idle clock going.
+// idleStopAt is when the run stops if nothing uses a forward before then;
+// zero for a run with no idle clock going. It keeps its monotonic reading,
+// which UTC would strip, so a step of the wall clock doesn't move the stop.
 func (r *Runner) idleStopAt(runID string) time.Time {
 	r.ctlMu.Lock()
 	defer r.ctlMu.Unlock()

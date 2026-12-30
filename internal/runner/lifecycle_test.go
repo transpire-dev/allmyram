@@ -2867,6 +2867,25 @@ func TestUseAsIdleTimerFires(t *testing.T) {
 	})
 }
 
+// The runner's wall clock may be stepped. Times that keep their monotonic
+// reading, which String shows as m=, are compared by it, so a step neither
+// stops a run in use nor keeps an unused one.
+func TestIdleClockIgnoresWallClockSteps(t *testing.T) {
+	t.Parallel()
+	g := newTestRig(t)
+	const id = "r-0123456789abcdef"
+	ctl := g.r.newCtl(id, false, 0)
+	defer g.r.releaseCtl(ctl, id)
+	g.r.startIdleClock(id, 2*time.Minute)
+	if at := g.r.idleStopAt(id); !strings.Contains(at.String(), " m=") {
+		t.Errorf("the stop of a run never used, %v, has no monotonic reading", at)
+	}
+	g.r.used(id, time.Now())
+	if at := g.r.idleStopAt(id); !strings.Contains(at.String(), " m=") {
+		t.Errorf("the stop of a used run, %v, has no monotonic reading", at)
+	}
+}
+
 func TestBatchRunHasNoIdleClock(t *testing.T) {
 	t.Parallel()
 	for name, jobFor := range map[string]func(*testRig) job.Job{
