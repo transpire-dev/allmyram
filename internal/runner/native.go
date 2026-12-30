@@ -24,6 +24,10 @@ type NativeBackend interface {
 	Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
 }
 
+// errNativeServe refuses a native run that would serve: its guest is not a
+// pod the runner can dial.
+var errNativeServe = errors.New("--serve is for Linux container jobs, not --target macos")
+
 // Pause atomically refuses busy or paused machines and stops idle Lima.
 // A successful pause blocks new Linux work until Resume.
 type linuxMachine interface {

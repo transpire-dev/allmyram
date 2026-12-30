@@ -35,6 +35,7 @@ const maxSubmitBytes = 1 << 20
 //	cancel RUN                             stops the run
 //	artifacts RUN                          an ArtifactsHeader line, then, when available, exactly Bytes bytes of the encrypted archive
 //	artifacts-done RUN                     confirms a fetch: the archive is deleted
+//	forward RUN PORT                       a byte stream to a port the run serves, after a line "ok"; exits 75 while it is not ready
 //	git-receive-pack REPO                  receives a snapshot into the repo keyed REPO
 func (r *Runner) Commands() map[string]sshsrv.Handler {
 	return map[string]sshsrv.Handler{
@@ -44,6 +45,7 @@ func (r *Runner) Commands() map[string]sshsrv.Handler {
 		"cancel":           r.cmdCancel,
 		"artifacts":        r.cmdArtifacts,
 		"artifacts-done":   r.cmdArtifactsDone,
+		"forward":          r.cmdForward,
 		"git-receive-pack": r.cmdReceivePack,
 	}
 }
@@ -76,7 +78,7 @@ type statusLine struct {
 	State    State  `json:"state"`
 	ExitCode int    `json:"exit_code"`
 	Reason   string `json:"reason"`
-	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start, or an Idle one was stopped
 	// WaitingFor lists the services whose health a WaitingForServices run
 	// still waits on.
 	WaitingFor []string  `json:"waiting_for,omitempty"`
@@ -93,6 +95,11 @@ type statusLine struct {
 	// Artifacts is what became of the run's artifacts, for the session of
 	// the laptop that submitted it alone.
 	Artifacts *ArtifactsResult `json:"artifacts,omitempty"`
+	// Serve is the ports a serving run serves and its idle length.
+	Serve *Serve `json:"serve,omitempty"`
+	// IdleStopAt is when a serving run stops if nothing uses a forward
+	// before then.
+	IdleStopAt *time.Time `json:"idle_stop_at,omitempty"`
 }
 
 func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
@@ -112,6 +119,16 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 		RunID: rec.RunID, State: rec.State, ExitCode: rec.ExitCode, Reason: rec.Reason,
 		Detail: rec.FailureDetail, WaitingFor: rec.WaitingFor, Created: rec.Created, Finished: rec.Finished,
 		TeardownPending: rec.TeardownPending, Pads: rec.PadResults, Usage: usage,
+		Serve: rec.Serve,
+	}
+	if active(rec.State) {
+		if stopAt := r.idleStopAt(rec.RunID); !stopAt.IsZero() {
+			// Told by the clock as it reads now: it may have been set since
+			// the idle clock started, which what is left does not depend on.
+			now := r.now()
+			at := now.Add(stopAt.Sub(now)).UTC()
+			line.IdleStopAt = &at
+		}
 	}
 	if ownsRun(rec, s) {
 		line.Artifacts = rec.Artifacts
@@ -293,7 +310,7 @@ type finalLine struct {
 	State    State  `json:"state"`
 	ExitCode int    `json:"exit_code"`
 	Reason   string `json:"reason"`
-	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start
+	Detail   string `json:"detail,omitempty"` // why a StartFailed run did not start, or an Idle one was stopped
 	// OutputTruncated reports that the output ended mid-line, as when the job
 	// was stopped mid-write; the unterminated piece was not delivered.
 	OutputTruncated bool `json:"output_truncated"`

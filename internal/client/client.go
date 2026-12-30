@@ -9,6 +9,7 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -51,6 +52,9 @@ const (
 	// ExitRunnerLost means the runner restarted under the run, or could not
 	// be reached for so long that the client gave up.
 	ExitRunnerLost = 126
+	// ExitIdle means the runner stopped a serving run because nothing used
+	// a forward for its idle length.
+	ExitIdle = 122
 	// ExitDiskFull means the runner stopped the job because its disk was
 	// nearly full.
 	ExitDiskFull = 123
@@ -171,6 +175,12 @@ type Client struct {
 	// that fails.
 	finalOutputTimeout time.Duration
 
+	// forwardProbeEvery is how long a forward waits between tries while the
+	// run's port does not answer yet, and forwardStatusEvery how often it
+	// then asks how the run stands. forwardOpenTimeout bounds a local
+	// connection's wait for the runner and the port, and each such question.
+	forwardProbeEvery, forwardStatusEvery, forwardOpenTimeout time.Duration
+
 	// artifactsDir is where fetched artifacts go (see SetArtifactsDir).
 	artifactsDir string
 
@@ -263,6 +273,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
 		abort: context.Background(), cancelTimeout: defaultCancelTimeout, finalOutputTimeout: defaultFinalOutputTimeout,
+		forwardProbeEvery: 2 * time.Second, forwardStatusEvery: 5 * time.Second, forwardOpenTimeout: 10 * time.Second,
 		appendLedger: ledger.Open(dir).Append,
 	}, nil
 }
@@ -304,6 +315,9 @@ func (c *Client) submitRecord(ctx context.Context, req RunRequest, repo, branch,
 	s := ledger.SubmitOf(req.Job)
 	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
 	s.Service, s.ComposeFiles = req.Service, req.ComposeFiles
+	if req.Serve != nil {
+		s.Serve = &ledger.Serve{Ports: req.Serve.Ports, Idle: req.Serve.Idle.String()}
+	}
 	if c.appendLedger == nil || c.ledgerWriteFailed.Load() {
 		return s
 	}
@@ -807,11 +821,18 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
+	return c.callOn(ctx, client, command, stdin)
+}
+
+// callOn is call over a connection the caller holds, which stays open when ctx
+// ends the command.
+func (c *Client) callOn(ctx context.Context, client *ssh.Client, command string, stdin io.Reader) ([]byte, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 	}
 	defer sess.Close()
+	defer context.AfterFunc(ctx, func() { sess.Close() })()
 	var stdout, stderr bytes.Buffer
 	sess.Stdin, sess.Stdout, sess.Stderr = stdin, &stdout, &limitedBuffer{buf: &stderr, max: 64 << 10}
 	if err := sess.Run(command); err != nil {
@@ -889,6 +910,9 @@ type RunRequest struct {
 	// Detach returns once the runner has answered the submit, with the run
 	// ID alone on stdout, and leaves the run going without following it.
 	Detach bool
+
+	// Serve, if set, is the ports the run serves and its idle length.
+	Serve *runner.Serve
 }
 
 // Run snapshots the working tree, sends it to the runner, runs the job and
@@ -933,7 +957,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	}
 
 	key := newIdempotencyKey()
-	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch})
+	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch, Serve: req.Serve})
 	if err != nil {
 		return fail(err)
 	}
@@ -963,6 +987,11 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		out, err := c.call(submitCtx, "submit", bytes.NewReader(submit))
 		var r refusalError
 		if errors.As(err, &r) {
+			// A runner from before serving runs refuses the field itself.
+			if req.Serve != nil && strings.Contains(err.Error(), `unknown field "serve"`) {
+				r.err = fmt.Errorf("%s is too old to serve previews; upgrade it", c.member())
+				err = r
+			}
 			refused = err
 		} else {
 			refused = nil // only the last answer counts
@@ -1145,6 +1174,8 @@ type follower struct {
 	stdout  io.Writer
 	stderr  io.Writer
 	offsets map[string]int64
+	// says begins each line retry prints; "" is "allmyram".
+	says string
 
 	lastHeard     time.Time    // the last output or reply from the runner
 	keepaliveSeen atomic.Int64 // unix nanos of the last answered keepalive
@@ -1201,7 +1232,7 @@ func (f *follower) retry(ctx context.Context, attempt func() error) error {
 		}
 		if !f.inOutage {
 			f.inOutage, f.lastLost, delay = true, f.lastHeard, f.c.retryMin
-			fmt.Fprintf(f.stderr, "allmyram: %v; reconnecting\n", err)
+			fmt.Fprintf(f.stderr, "%s: %v; reconnecting\n", cmp.Or(f.says, "allmyram"), err)
 		}
 		select {
 		case <-ctx.Done():
@@ -1246,7 +1277,7 @@ type finalLine struct {
 	State           runner.State `json:"state"`
 	ExitCode        int          `json:"exit_code"`
 	Reason          string       `json:"reason"`
-	Detail          string       `json:"detail"` // why a StartFailed run did not start
+	Detail          string       `json:"detail"` // why a StartFailed run did not start, or an Idle one was stopped
 	OutputTruncated bool         `json:"output_truncated"`
 	// OutputMayBeIncomplete: the runner could not stop the run's sandbox in
 	// time to be sure it had sent all of the output.
@@ -1489,16 +1520,13 @@ func (f *follower) conclude(ctx context.Context, final finalLine) int {
 	f.reportUsage(final.Usage)
 	f.warnOfPads(final)
 	f.reportArtifacts(ctx, final)
-	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {
-	case ownExit && final.ExitCode >= 0 && final.ExitCode <= 255:
+	case final.ownExit() && final.ExitCode >= 0 && final.ExitCode <= 255:
 		if final.Reason == "OOMKilled" {
 			fmt.Fprintf(f.stderr, "allmyram: run %s was killed for running out of memory\n", f.runID)
 		}
-		return final.ExitCode
-	case ownExit:
+	case final.ownExit():
 		fmt.Fprintf(f.stderr, "allmyram: run %s exited with status %d, which is out of range for an exit status\n", f.runID, final.ExitCode)
-		return ExitFailed
 	case final.Reason == "RunnerRestarted":
 		heard := f.lastHeard
 		if !f.lastLost.IsZero() {
@@ -1506,22 +1534,50 @@ func (f *follower) conclude(ctx context.Context, final finalLine) int {
 		}
 		fmt.Fprintf(f.stderr, "allmyram: runner %q restarted and stopped run %s; last heard from it at %s\n",
 			f.c.name, f.runID, heard.Format(time.DateTime+" MST"))
-		return ExitRunnerLost
 	case final.Reason == "TimedOut":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped at its time limit\n", f.runID)
-		return ExitTimedOut
 	case final.Reason == "DiskFull":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because runner %q's disk was nearly full\n", f.runID, f.c.name)
-		return ExitDiskFull
+	case final.Reason == "Idle":
+		// The detail names the idle length, which this client may not know:
+		// attach follows a run it did not submit.
+		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because %s\n", f.runID, final.Detail)
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
-		return ExitCancelled
 	case final.Reason == "StartFailed" && final.Detail != "":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q: %s\n", f.runID, f.c.name, final.Detail)
 	case final.Reason == "StartFailed":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q (details in the runner's log)\n", f.runID, f.c.name)
 	default:
 		fmt.Fprintf(f.stderr, "allmyram: run %s ended %s (%s) without an exit status of its own\n", f.runID, final.State, final.Reason)
+	}
+	return final.exitStatus()
+}
+
+// ownExit reports whether the job ended by itself, so that ExitCode is its own.
+func (l finalLine) ownExit() bool {
+	return l.State == runner.Exited && (l.Reason == "Completed" || l.Reason == "Error" || l.Reason == "OOMKilled")
+}
+
+// exitStatus is the client's exit status for a run that ended so.
+func (l finalLine) exitStatus() int {
+	switch {
+	case l.ownExit() && l.ExitCode >= 0 && l.ExitCode <= 255:
+		return l.ExitCode
+	case l.ownExit():
+		return ExitFailed
+	}
+	switch l.Reason {
+	case "RunnerRestarted":
+		return ExitRunnerLost
+	case "TimedOut":
+		return ExitTimedOut
+	case "DiskFull":
+		return ExitDiskFull
+	case "Idle":
+		return ExitIdle
+	case "Cancelled":
+		return ExitCancelled
 	}
 	return ExitFailed
 }

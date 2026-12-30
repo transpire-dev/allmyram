@@ -49,13 +49,16 @@ type Record struct {
 	// environments, which the store never writes: they may hold secrets,
 	// and only the sandbox's containers need them, which are made from the
 	// job the runner holds in memory.
-	Job   job.Job
+	Job job.Job
+	// Serve is the ports the run serves and its idle length; nil for a run
+	// that serves none.
+	Serve *Serve `json:",omitempty"`
 	State State
 	// ExitCode is the job's exit status when Reason is "Completed", "Error"
 	// or "OOMKilled", and -1 when the job did not exit on its own.
 	ExitCode int
 	// Reason is one of "Completed", "Error", "OOMKilled", "TimedOut", "DiskFull",
-	// "Cancelled", "RunnerRestarted" or "StartFailed".
+	// "Idle", "Cancelled", "RunnerRestarted" or "StartFailed".
 	Reason string
 	PodIP  string
 	// WaitingFor lists, while the run is WaitingForServices, the services
@@ -65,6 +68,7 @@ type Record struct {
 	LogPath string
 	// FailureDetail says why a StartFailed run did not start, in the words
 	// the client was given at submit: no host paths, no tailcat addresses.
+	// For an Idle run it says how long nothing used a forward to it.
 	FailureDetail string
 	// JobStarted says whether the warden's Stop saw the job's own container
 	// started in containerd; it is false when no Stop could tell (the run's

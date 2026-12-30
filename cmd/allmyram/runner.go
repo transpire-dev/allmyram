@@ -94,7 +94,7 @@ func serveRunner(ctx context.Context, configPath string, proxyLog io.Writer) err
 	}
 	sinkRecord := runner.LoadSinkRecord(cfg, slog.Default())
 
-	backend := warden.Client{Socket: cfg.WardenSocket}
+	backend := runner.LinuxBackend{Client: warden.Client{Socket: cfg.WardenSocket}}
 	r := runner.New(cfg, backend)
 
 	ctx, cancel := context.WithCancel(ctx)

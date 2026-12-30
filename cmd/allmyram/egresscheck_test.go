@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -40,6 +41,10 @@ func (noBackend) Healthcheck(context.Context, warden.HealthcheckRequest) (warden
 
 func (noBackend) Probe(context.Context, warden.ProbeRequest) (warden.ProbeResponse, error) {
 	return warden.ProbeResponse{}, errors.New("unused")
+}
+
+func (noBackend) Dial(context.Context, string, netip.AddrPort) (runner.PodConn, error) {
+	return nil, errors.New("this backend dials no runs")
 }
 
 func (noBackend) Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {

@@ -153,7 +153,7 @@ with Compose's `!reset` tag, such as `user: !reset null`.
 | `container_name` | an extra name in the pod's hosts file; must be a hostname (letters, digits, `-` and `.`) |
 | `networks` | only the default network. Its `aliases` are extra names in the hosts file and must be hostnames; its other settings are warned about, as `networks.default.FIELD: not supported`. Any other network is refused: the containers expect namespaces arranged differently |
 | `hostname` | **warned**: the name goes into the hosts file, but the container still reports the pod's hostname |
-| `ports` | the container side is a port the service listens on, for the [port check](#names-and-ports); the published side is ignored without a warning |
+| `ports` | the container side is a port the service listens on, for the [port check](#names-and-ports); the published side is ignored without a warning. To reach a port from the laptop, declare it with [`run --serve`](cli.md#serving-runs) |
 | `expose` | ports the service listens on, for the port check: `PORT`, `PORT/PROTOCOL` or `FIRST-LAST[/PROTOCOL]`; anything else is refused |
 | `volumes` | named and anonymous volumes; see [Volumes](#volumes) |
 | `profiles` | nothing: every profile is enabled and selection follows `depends_on` |

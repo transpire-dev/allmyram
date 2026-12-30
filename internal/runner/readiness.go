@@ -26,38 +26,40 @@ import (
 // or else how the run ended.
 //
 // Every backend call is made under a context that ends on Cancel, on the
-// runner shutting down or when deadline fires, so none of them can hold the
-// run past its time limit.
-func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline <-chan time.Time) *outcome {
+// runner shutting down, when deadline fires or when the idle clock runs out,
+// so none of them can hold the run past its time limit or its idle length.
+func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline *timeLimit, idle *idleTimer) *outcome {
 	// ctl.createCtx ends on Cancel and on shutdown.
 	ctx, cancel := context.WithCancel(ctl.createCtx)
 	defer cancel()
 	// The deadline is watched beside the waiting, so that a call blocked in
 	// the backend ends when it fires. Once it has fired the run has timed
 	// out, even if the job's container started meanwhile: watch, which
-	// would otherwise see the deadline, never will.
-	timedOut, diskFull := false, false
+	// would otherwise see the deadline, never will. The idle clock is
+	// watched the same way.
+	var stopped *outcome
 	stopWatching, watched := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(watched)
-		select {
-		case <-deadline:
-			timedOut = true
-			cancel()
-		case <-ctl.diskFull:
-			diskFull = true
-			cancel()
-		case <-stopWatching:
+		for stopped == nil {
+			select {
+			case <-deadline.timer.C:
+				stopped = r.ranOut(deadline, idle)
+			case <-idle.fired():
+				stopped = r.ranOut(deadline, idle)
+			case <-ctl.diskFull:
+				stopped = &outcomeDiskFull
+			case <-stopWatching:
+				return
+			}
 		}
+		cancel()
 	}()
 	o := r.startWhenReady(ctx, ctl, rec)
 	close(stopWatching)
 	<-watched
-	if timedOut {
-		return &outcomeTimedOut
-	}
-	if diskFull {
-		return &outcomeDiskFull
+	if stopped != nil {
+		return stopped
 	}
 	return o
 }
@@ -103,7 +105,7 @@ func (r *Runner) startWhenReady(ctx context.Context, ctl *runCtl, rec Record) *o
 			return &outcomeCancelled
 		case r.ctx.Err() != nil:
 			return &outcomeRunnerRestarted
-		default: // the deadline; awaitServices says so
+		default: // awaitServices stopped the wait, and says why
 			return &outcomeTimedOut
 		}
 	}

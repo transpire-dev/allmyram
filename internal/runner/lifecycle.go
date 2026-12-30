@@ -48,7 +48,8 @@ type Runner struct {
 	// sink once telemetry wraps it (SetLog); localLog stays the default
 	// logger, which nothing ships.
 	localLog *slog.Logger
-	poll     time.Duration // how often a running job's status is checked
+	now      func() time.Time // the clock uses of forwards are stamped by
+	poll     time.Duration    // how often a running job's status is checked
 	// probeEvery is how often a running job's /tmp and root filesystem
 	// totals are read, and walkEvery the least time between walks that name
 	// the largest directories (see discarded.go).
@@ -191,6 +192,17 @@ type runCtl struct {
 	// no job ran, so there are no artifacts to keep. Only the goroutine
 	// that owns the run sets or reads it.
 	created bool
+	// forwards counts the forwards open to the run.
+	forwards atomic.Int64
+	// lastUsed is when a forward of the run was last used, guarded by the
+	// Runner's ctlMu (see used). It keeps its monotonic reading.
+	lastUsed time.Time
+	// idle is a serving run's idle length, and idleFrom when its idle clock
+	// started; both zero until then, and for a batch run. They are set once,
+	// before the run's monitor starts, under the Runner's ctlMu (see
+	// startIdleClock).
+	idle     time.Duration
+	idleFrom time.Time
 }
 
 // requestCancel asks the run's owner to stop it, abandoning a Create in
@@ -245,6 +257,7 @@ func New(cfg Config, b Backend) *Runner {
 		store:              &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
 		log:                slog.Default(),
 		localLog:           slog.Default(),
+		now:                time.Now,
 		poll:               time.Second,
 		probeEvery:         defaultProbeEvery,
 		walkEvery:          defaultWalkEvery,
@@ -519,13 +532,16 @@ type outcome struct {
 	reason   string
 	exitCode int
 	logPath  string
-	detail   string // FailureDetail, for StartFailed
+	detail   string // FailureDetail, for StartFailed and Idle
 }
 
 var (
 	outcomeCancelled   = outcome{state: Stopped, reason: "Cancelled", exitCode: -1}
 	outcomeStartFailed = outcome{state: Stopped, reason: "StartFailed", exitCode: -1}
 	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
+	// outcomeIdle ends a serving run that nothing has used a forward to for
+	// its idle length (see ranOut, which adds the detail).
+	outcomeIdle = outcome{state: Stopped, reason: "Idle", exitCode: -1}
 	// outcomeDiskFull ends a run because the data filesystem fell under its
 	// free-space floor.
 	outcomeDiskFull = outcome{state: Stopped, reason: "DiskFull", exitCode: -1}
@@ -625,6 +641,9 @@ func applyEnd(rec *Record, o outcome, teardownPending bool) bool {
 // returns its ID along with the error.
 func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) {
 	native := req.Job.Target == job.TargetMacOS
+	if native && req.Serve != nil {
+		return "", errNativeServe
+	}
 	if !native && r.cfg.Backend == BackendMacOS {
 		return "", errors.New("this runner accepts only native macOS jobs")
 	}
@@ -644,6 +663,11 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	defer r.starts.Done()
 	if err := req.Job.Validate(); err != nil {
 		return "", err
+	}
+	if req.Serve != nil {
+		if err := req.Serve.Validate(); err != nil {
+			return "", err
+		}
 	}
 	if len(req.Job.Pads) > 0 && r.pads == nil {
 		if r.cfg.PadsRoot == "" {
@@ -668,13 +692,18 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	if j.TimeLimit == 0 {
 		j.TimeLimit = r.cfg.DefaultTimeLimit
 	}
+	hash, err := req.contentHash()
+	if err != nil {
+		return "", err
+	}
 	rec := Record{
 		RunID:          job.NewRunID(),
-		ContentHash:    req.Job.ContentHash(req.Snapshot),
+		ContentHash:    hash,
 		IdempotencyKey: req.IdempotencyKey,
 		Repo:           req.Repo,
 		Snapshot:       req.Snapshot,
 		Job:            j,
+		Serve:          req.Serve,
 		Branch:         req.Branch,
 		State:          Starting,
 		Created:        time.Now().UTC(),
@@ -714,7 +743,7 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 	}
 	if found {
 		if prev.ContentHash != rec.ContentHash {
-			return "", fmt.Errorf("idempotency key %q was already used for a different job or snapshot (run %s)", req.IdempotencyKey, prev.RunID)
+			return "", fmt.Errorf("idempotency key %q was already used for a different job, snapshot, or ports or idle length to serve (run %s)", req.IdempotencyKey, prev.RunID)
 		}
 		return prev.RunID, nil
 	}
@@ -1004,6 +1033,9 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	var waiting *Record
 	if waits {
 		waiting = &rec
+	}
+	if rec.Serve != nil {
+		r.startIdleClock(id, rec.Serve.Idle)
 	}
 	r.launch(ctl, id, resp.PodIP, rec.Job.TimeLimit, nil, waiting)
 	return nil
@@ -1560,29 +1592,32 @@ func makeRemovable(dir string) error {
 }
 
 // monitor waits for a waiting run's services and starts its job, then
-// watches the run until it exits, is lost, runs out of time or is cancelled
-// (or, with end already set, just ends it), then ends it. The time limit
-// covers the wait: it runs from here, as Submit answers.
+// watches the run until it exits, is lost, runs out of time, goes unused for
+// its idle length or is cancelled (or, with end already set, just ends it),
+// then ends it. The time limit and the idle clock cover the wait: they run
+// from here, as Submit answers.
 func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, end *outcome, waiting *Record) {
 	defer r.monitors.Done()
 	defer r.releaseCtl(ctl, runID)
 	if end == nil {
-		deadline := time.NewTimer(limit)
-		defer deadline.Stop()
+		deadline := r.newTimeLimit(limit)
+		defer deadline.timer.Stop()
+		idle := r.newIdleTimer(ctl, runID)
+		defer idle.stop()
 		if waiting != nil {
-			end = r.awaitServices(ctl, *waiting, deadline.C)
+			end = r.awaitServices(ctl, *waiting, deadline, idle)
 		}
 		if end == nil {
-			end = r.watch(ctl, runID, deadline.C)
+			end = r.watch(ctl, runID, deadline, idle)
 		}
 	}
 	r.retryEnd(&ending{native: ctl.native, runID: runID, podIP: podIP, o: *end, unstarted: !ctl.created})
 }
 
 // watch polls a running run's status until it ends, runs out of time (when
-// deadline fires), is cancelled or the runner shuts down, and returns how it
-// ended.
-func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *outcome {
+// deadline fires), goes unused for its idle length, is cancelled or the
+// runner shuts down, and returns how it ended.
+func (r *Runner) watch(ctl *runCtl, runID string, deadline *timeLimit, idle *idleTimer) *outcome {
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
 	// Probes of the job run beside the polls and end with the watch: they
@@ -1596,8 +1631,13 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time) *ou
 		select {
 		case <-r.ctx.Done():
 			return &outcomeRunnerRestarted
-		case <-deadline:
-			return &outcomeTimedOut
+		case <-deadline.timer.C:
+			return r.ranOut(deadline, idle)
+		case <-idle.fired():
+			if o := r.ranOut(deadline, idle); o != nil {
+				return o
+			}
+			continue
 		case <-ctl.cancelReq:
 			return &outcomeCancelled
 		case <-ctl.diskFull:
@@ -1787,10 +1827,16 @@ func (r *Runner) getRun(runID string) (Record, error) {
 	}
 	if err != nil {
 		r.log.Error("read run record", "run_id", runID, "err", err)
-		return Record{}, fmt.Errorf("could not read run %s", runID)
+		return Record{}, unreadableRunError(runID)
 	}
 	return rec, nil
 }
+
+// unreadableRunError is a run, by its ID, whose record is there but could not
+// be read; the log says why.
+type unreadableRunError string
+
+func (e unreadableRunError) Error() string { return fmt.Sprintf("could not read run %s", string(e)) }
 
 // Reconcile runs at start-up, before any request. Runs recorded as starting,
 // waiting for their services or running have nobody watching them any more,

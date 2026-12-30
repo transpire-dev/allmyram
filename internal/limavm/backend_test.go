@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -118,6 +119,14 @@ func (m *machine) Rebuild(context.Context) error {
 	m.ev.add("Rebuild")
 	m.st = Running
 	return nil
+}
+
+// errTestDial is what the machine answers to every DialPod.
+var errTestDial = errors.New("dialled")
+
+func (m *machine) DialPod(_ context.Context, pod netip.AddrPort) (podConn, error) {
+	m.ev.add("DialPod " + pod.String())
+	return nil, errTestDial
 }
 
 func (m *machine) state() State {
@@ -1040,5 +1049,26 @@ func TestRemoveLogsStaysInTheShare(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(victim, "file")); err != nil {
 		t.Errorf("RemoveLogs deleted outside the share: %v", err)
+	}
+}
+
+// Backend dials the pod in the VM, and refuses while the VM is down, without
+// starting it.
+func TestDialNeedsRunningVM(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, Running, time.Hour)
+	if _, err := f.b.Dial(ctx, run1, testPod); !errors.Is(err, errTestDial) {
+		t.Errorf("Dial = %v, want the VM's answer", err)
+	}
+	assertEvents(t, f.ev.take(), "DialPod 10.78.0.2:8000")
+
+	for _, st := range []State{Stopped, Absent, Broken} {
+		f := newFixture(t, st, time.Hour)
+		_, err := f.b.Dial(ctx, run1, testPod)
+		var werr *warden.Error
+		if !errors.As(err, &werr) || werr.Detail != warden.SandboxGoneDetail {
+			t.Errorf("Dial with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
+		}
+		assertEvents(t, f.ev.take())
 	}
 }

@@ -16,6 +16,10 @@ the alternatives weighed, the evidence. Records are grouped by the work they
 belong to, newest first. Implementation plans are deleted once their branch
 merges, so none are listed; git history keeps them.
 
+## Previewing a serving job from the laptop
+
+- [Design](specs/2026-12-29-preview-forward-design.md) (2026-12-29)
+
 ## Host metrics and memory on a Mac runner
 
 - [Host metrics design](specs/2026-12-24-mac-host-metrics-design.md) (2026-12-24)
