@@ -35,6 +35,7 @@ const maxSubmitBytes = 1 << 20
 //	cancel RUN                             stops the run
 //	artifacts RUN                          an ArtifactsHeader line, then, when available, exactly Bytes bytes of the encrypted archive
 //	artifacts-done RUN                     confirms a fetch: the archive is deleted
+//	forward RUN PORT                       a byte stream to a port the run serves, after a line "ok"; exits 75 while it is not ready
 //	git-receive-pack REPO                  receives a snapshot into the repo keyed REPO
 func (r *Runner) Commands() map[string]sshsrv.Handler {
 	return map[string]sshsrv.Handler{
@@ -44,6 +45,7 @@ func (r *Runner) Commands() map[string]sshsrv.Handler {
 		"cancel":           r.cmdCancel,
 		"artifacts":        r.cmdArtifacts,
 		"artifacts-done":   r.cmdArtifactsDone,
+		"forward":          r.cmdForward,
 		"git-receive-pack": r.cmdReceivePack,
 	}
 }

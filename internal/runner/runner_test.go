@@ -221,10 +221,33 @@ type fakeBackend struct {
 	// dialCheckEntered, if set, is signalled when DialCheck starts, which
 	// then waits until its context ends, as while a Mac's VM starts.
 	dialCheckEntered chan struct{}
+	// dial, if set, answers each Dial call; unset, the fake warden has no
+	// Dial and every call is refused. dials counts the calls.
+	dial  func(ctx context.Context, runID string, port int) (net.Conn, error)
+	dials int
 }
 
-func (f *fakeBackend) Dial(context.Context, string, int) (net.Conn, error) {
-	return nil, &warden.Error{Message: "fake warden: no Dial"}
+func (f *fakeBackend) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
+	f.mu.Lock()
+	f.dials++
+	dial := f.dial
+	f.mu.Unlock()
+	if dial == nil {
+		return nil, &warden.Error{Message: "fake warden: no Dial"}
+	}
+	return dial(ctx, runID, port)
+}
+
+func (f *fakeBackend) setDial(dial func(ctx context.Context, runID string, port int) (net.Conn, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dial = dial
+}
+
+func (f *fakeBackend) dialCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dials
 }
 
 func (f *fakeBackend) DialCheck(ctx context.Context) error {
