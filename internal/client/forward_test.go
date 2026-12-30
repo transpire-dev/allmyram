@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,7 +38,6 @@ const (
 // ID once the runner has settled into watching it.
 func (g *rig) servingRun() string {
 	g.t.Helper()
-	g.backend.previews = true
 	g.writeLog()
 	g.running()
 	var stdout, stderr bytes.Buffer
@@ -78,7 +78,7 @@ func (g *rig) endIdle(id string) {
 
 // podAt makes every Dial connect to the server at addr.
 func (g *rig) podAt(addr string) {
-	g.backend.setDial(func(ctx context.Context, _ string, _ int) (net.Conn, error) {
+	g.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (io.ReadWriteCloser, error) {
 		var d net.Dialer
 		return d.DialContext(ctx, "tcp", addr)
 	})
@@ -271,14 +271,14 @@ func TestForwardWaitsForPort(t *testing.T) {
 	g := newRig(t)
 	id := g.servingRun()
 	g.servePage()
-	reason := fmt.Sprintf(warden.NothingListeningDetail, servedPort)
+	reason := fmt.Sprintf(runner.NothingListeningDetail, servedPort)
 	dial := g.backend.dialFunc()
 	var dials atomic.Int32
-	g.backend.setDial(func(ctx context.Context, id string, port int) (net.Conn, error) {
+	g.backend.setDial(func(ctx context.Context, id string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
 		if dials.Add(1) <= 3 {
-			return nil, &warden.Error{Message: reason, Detail: reason}
+			return nil, syscall.ECONNREFUSED
 		}
-		return dial(ctx, id, port)
+		return dial(ctx, id, pod)
 	})
 	f := startForward(t, g.forwardClient(), id, servedPort, 0)
 	url := f.url()
@@ -300,14 +300,14 @@ func TestForwardWaitsOutAnUnreadableRecord(t *testing.T) {
 	dial := g.backend.dialFunc()
 	record := filepath.Join(g.runStore().Dir, id+".json")
 	var dials atomic.Int32
-	g.backend.setDial(func(ctx context.Context, id string, port int) (net.Conn, error) {
+	g.backend.setDial(func(ctx context.Context, id string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
 		if dials.Add(1) > 1 {
-			return dial(ctx, id, port)
+			return dial(ctx, id, pod)
 		}
 		if err := os.WriteFile(record, []byte("{"), 0o644); err != nil {
 			t.Error(err)
 		}
-		return nil, &warden.Error{Message: "refused", Detail: fmt.Sprintf(warden.NothingListeningDetail, port)}
+		return nil, syscall.ECONNREFUSED
 	})
 	// The second try waits until the record is whole again.
 	restored := make(chan struct{})
@@ -495,9 +495,12 @@ func TestForwardResetsReplyCutShort(t *testing.T) {
 // like an empty reply.
 func TestForwardResetsConnectionNotCarried(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ detail, stderr string }{
-		"port not ready": {fmt.Sprintf(warden.NothingListeningDetail, servedPort), ""},
-		"refused":        {warden.DialUnconfinedDetail, "allmyram forward: closed a connection: " + warden.DialUnconfinedDetail + "\n"},
+	for name, tc := range map[string]struct {
+		err    error
+		stderr string // RUN stands for the run's ID
+	}{
+		"port not ready": {syscall.ECONNREFUSED, ""},
+		"refused":        {errors.New("no route"), "allmyram forward: closed a connection: could not connect to port 8000 of run RUN (details in the runner's log)\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -506,8 +509,8 @@ func TestForwardResetsConnectionNotCarried(t *testing.T) {
 			g.servePage()
 			f := startForward(t, g.forwardClient(), id, servedPort, 0)
 			addr := f.addr()
-			g.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
-				return nil, &warden.Error{Message: "refused", Detail: tc.detail}
+			g.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+				return nil, tc.err
 			})
 			conn, err := net.Dial("tcp", addr)
 			if err != nil {
@@ -518,8 +521,8 @@ func TestForwardResetsConnectionNotCarried(t *testing.T) {
 			if got, err := io.ReadAll(conn); !errors.Is(err, syscall.ECONNRESET) {
 				t.Errorf("read %q, %v; want a reset", got, err)
 			}
-			if got := f.stderr.String(); got != tc.stderr {
-				t.Errorf("stderr %q, want %q", got, tc.stderr)
+			if got, want := f.stderr.String(), strings.ReplaceAll(tc.stderr, "RUN", id); got != want {
+				t.Errorf("stderr %q, want %q", got, want)
 			}
 		})
 	}
@@ -729,7 +732,7 @@ func TestForwardInterruptWhileWaiting(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	id := g.servingRun()
-	g.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+	g.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
 		return nil, &warden.Error{Message: "gone", Detail: warden.SandboxGoneDetail}
 	})
 	f := startForward(t, g.forwardClient(), id, servedPort, 0)

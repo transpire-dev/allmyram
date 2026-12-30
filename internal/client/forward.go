@@ -34,7 +34,7 @@ const (
 	// has accepted the connection; only the run's bytes follow it.
 	forwardReady = "ok\n"
 	// forwardProbeTimeout bounds one try of the run's port before the URL is
-	// printed. The runner gives up on its warden after 10s, and what it then
+	// printed. The runner gives up on the run's pod after 5s, and what it then
 	// says must arrive.
 	forwardProbeTimeout = 20 * time.Second
 )

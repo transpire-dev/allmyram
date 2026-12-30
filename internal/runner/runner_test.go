@@ -215,19 +215,13 @@ type fakeBackend struct {
 	// hangRemoveLogs makes RemoveLogs wait until its context ends, as a
 	// stuck warden would.
 	hangRemoveLogs bool
-	// dialCheckErr is what DialCheck returns; dialChecks counts its calls.
-	dialCheckErr error
-	dialChecks   int
-	// dialCheckEntered, if set, is signalled when DialCheck starts, which
-	// then waits until its context ends, as while a Mac's VM starts.
-	dialCheckEntered chan struct{}
 	// dial, if set, answers each Dial call; unset, the fake warden has no
 	// Dial and every call is refused. dials counts the calls.
-	dial  func(ctx context.Context, runID string, port int) (net.Conn, error)
+	dial  func(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)
 	dials int
 }
 
-func (f *fakeBackend) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
+func (f *fakeBackend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
 	f.mu.Lock()
 	f.dials++
 	dial := f.dial
@@ -235,10 +229,10 @@ func (f *fakeBackend) Dial(ctx context.Context, runID string, port int) (net.Con
 	if dial == nil {
 		return nil, &warden.Error{Message: "fake warden: no Dial"}
 	}
-	return dial(ctx, runID, port)
+	return dial(ctx, runID, pod)
 }
 
-func (f *fakeBackend) setDial(dial func(ctx context.Context, runID string, port int) (net.Conn, error)) {
+func (f *fakeBackend) setDial(dial func(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dial = dial
@@ -248,24 +242,6 @@ func (f *fakeBackend) dialCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dials
-}
-
-func (f *fakeBackend) DialCheck(ctx context.Context) error {
-	if f.dialCheckEntered != nil {
-		f.dialCheckEntered <- struct{}{}
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.dialChecks++
-	return f.dialCheckErr
-}
-
-func (f *fakeBackend) dialCheckCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.dialChecks
 }
 
 func (f *fakeBackend) RemoveLogs(ctx context.Context, runID string) error {
@@ -2341,20 +2317,14 @@ func TestSubmitServeRecorded(t *testing.T) {
 	if out, _, _ := s.run("status "+id, ""); !strings.Contains(out, `"serve":{"ports":[8000,5432],"idle":"45m0s"}`) {
 		t.Errorf("status %q, want the ports and idle length", out)
 	}
-	if n := s.backend.dialCheckCount(); n != 1 {
-		t.Errorf("DialCheck called %d times for a serving run, want 1", n)
-	}
 
-	// A run that serves nothing is as it was: no check, the job's own hash.
+	// A run that serves nothing is as it was: the job's own hash.
 	id = submit(nil)
 	if rec := s.record(id); rec.Serve != nil || rec.ContentHash != testJob().ContentHash(snap) {
 		t.Errorf("a run without serve: serve %+v, hash %s", rec.Serve, rec.ContentHash)
 	}
 	if out, _, _ := s.run("status "+id, ""); strings.Contains(out, "serve") || strings.Contains(out, "idle") {
 		t.Errorf("status of a run without serve %q", out)
-	}
-	if n := s.backend.dialCheckCount(); n != 1 {
-		t.Errorf("a run without serve called DialCheck")
 	}
 }
 
@@ -2392,10 +2362,6 @@ func TestSubmitSameKeyDifferentServe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A repeat is the same run, even if the warden could not dial now.
-	g.backend.mu.Lock()
-	g.backend.dialCheckErr = errors.New("warden: down")
-	g.backend.mu.Unlock()
 	if again, err := submit(&Serve{Ports: []int{8000}, Idle: 30 * time.Minute}); again != id || err != nil {
 		t.Errorf("the same submit again = %q, %v; want run %s", again, err, id)
 	}

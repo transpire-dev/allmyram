@@ -7,8 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,9 @@ type Machine interface {
 	Start(ctx context.Context) error
 	Stop(ctx context.Context) error
 	Rebuild(ctx context.Context) error
+	// DialPod connects to a port of a pod in the running VM, as
+	// runner.Backend's Dial does.
+	DialPod(ctx context.Context, pod netip.AddrPort) (io.ReadWriteCloser, error)
 }
 
 // Checker runs the egress self-check against the VM. A nil return means the
@@ -262,32 +266,11 @@ func (b *Backend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (war
 
 // Dial connects to a TCP port of the run's pod. A VM that isn't running has
 // no sandboxes, so there is nothing to connect to.
-func (b *Backend) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
+func (b *Backend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
 	if err := b.needRunning(ctx, runID); err != nil {
 		return nil, err
 	}
-	return b.h.Dial(ctx, runID, port)
-}
-
-// DialCheck asks the VM's warden whether it would connect to pods. It comes
-// before the run it is for has a sandbox, so it readies the VM as Create
-// does, and like Warm holds the transition lock while it asks and then arms
-// the idle timer.
-func (b *Backend) DialCheck(ctx context.Context) error {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.paused {
-		return &warden.Error{Message: errPaused.Error(), Detail: errPaused.Error()}
-	}
-	b.disarmIdle()
-	defer b.armIdleIfUnused()
-	if err := b.ready(ctx); err != nil {
-		if errors.Is(err, errCheckFailed) {
-			return &warden.Error{Message: err.Error(), Detail: checkFailedDetail}
-		}
-		return err
-	}
-	return b.h.DialCheck(ctx)
+	return b.m.DialPod(ctx, pod)
 }
 
 // RemoveLogs deletes a stopped run's logs, which the VM's warden keeps in
@@ -355,9 +338,9 @@ func (b *Backend) needRunning(ctx context.Context, runID string) error {
 }
 
 // WardenView is the VM's warden as seen from the Mac: Create, Stop, Status,
-// Start, Healthcheck, Probe, Artifacts, Dial, DialCheck and RemoveLogs go
-// straight to the warden, and Status's LogPath is rewritten from the VM's
-// share path to the Mac's. It does nothing to the VM and counts no runs.
+// Start, Healthcheck, Probe, Artifacts and RemoveLogs go straight to the warden, and
+// Status's LogPath is rewritten from the VM's share path to the Mac's. It
+// does nothing to the VM and counts no runs.
 //
 // It is for callers that already hold the VM up. The egress self-check is
 // one: Backend's Create runs the check while holding its transition lock, so
@@ -418,16 +401,6 @@ func (v WardenView) Probe(ctx context.Context, r warden.ProbeRequest) (warden.Pr
 // Artifacts asks the warden to archive a stopped run's artifacts directory.
 func (v WardenView) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
 	return v.h.Artifacts(ctx, r)
-}
-
-// Dial asks the warden to connect to a TCP port of the run's pod.
-func (v WardenView) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
-	return v.h.Dial(ctx, runID, port)
-}
-
-// DialCheck asks the warden whether it would connect to pods.
-func (v WardenView) DialCheck(ctx context.Context) error {
-	return v.h.DialCheck(ctx)
 }
 
 // RemoveLogs asks the warden to delete a stopped run's logs: the egress

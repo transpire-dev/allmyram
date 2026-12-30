@@ -898,30 +898,6 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 		o.detail = detail
 		return o, fmt.Errorf("failed to start: %s (run %s)", detail, id)
 	}
-	// Asked before the workspace is staged, and here rather than in Submit's
-	// checks: on a Mac it may start the VM, which a cancel must be able to
-	// interrupt, and a repeated submit finds its run without asking.
-	if rec.Serve != nil {
-		if err := r.backend.DialCheck(ctl.createCtx); err != nil {
-			switch {
-			case ctl.cancelRequested():
-				r.endUnstarted(ctl, id, outcomeCancelled)
-				return nil
-			case r.ctx.Err() != nil:
-				r.endUnstarted(ctl, id, outcomeRunnerRestarted)
-				return fmt.Errorf("failed to start: the runner is shutting down (run %s)", id)
-			}
-			r.log.Error("check that the run's ports can be reached", "run_id", id, "err", err)
-			detail := "the warden could not check that the run's ports can be reached (details in the runner's log)"
-			var werr *warden.Error
-			if errors.As(err, &werr) && werr.Detail != "" {
-				detail = werr.Detail
-			}
-			o, err := startFailed(detail)
-			r.endUnstarted(ctl, id, o)
-			return err
-		}
-	}
 	if r.testHookStaging != nil {
 		r.testHookStaging(id)
 	}

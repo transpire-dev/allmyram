@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -58,17 +59,29 @@ type Backend interface {
 	// r.Recipient, into the staging root, or with r.Discard drops it
 	// unread. A refusal is a *warden.Error beside the response.
 	Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
-	// Dial connects to a TCP port of a run's pod and returns the stream to
-	// it, whose write side can be closed on its own (CloseWrite). ctx
-	// bounds the dialling only. A refusal is a *warden.Error.
-	Dial(ctx context.Context, runID string, port int) (net.Conn, error)
-	// DialCheck reports whether Dial can work on this runner at all. A
-	// refusal is a *warden.Error.
-	DialCheck(ctx context.Context) error
+	// Dial connects to a TCP port of a run's pod, which is at pod, and returns
+	// the stream to it, whose write side can be closed on its own
+	// (CloseWrite). ctx must last as long as the stream. The error is
+	// ECONNREFUSED if nothing listens on the port, and EHOSTUNREACH or a
+	// *warden.Error with SandboxGoneDetail if the pod is gone.
+	Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)
 }
 
-var _ Backend = warden.Client{}
-var _ LogRemover = warden.Client{}
+var _ Backend = LinuxBackend{}
+var _ LogRemover = LinuxBackend{}
+
+// podDialTimeout bounds connecting to a pod.
+const podDialTimeout = 5 * time.Second
+
+// LinuxBackend is this machine's warden, and its pods, which any user of the
+// machine can connect to.
+type LinuxBackend struct{ warden.Client }
+
+// Dial connects to a TCP port of a run's pod.
+func (LinuxBackend) Dial(ctx context.Context, _ string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+	d := net.Dialer{Timeout: podDialTimeout}
+	return d.DialContext(ctx, "tcp", pod.String())
+}
 
 // Config is the runner's configuration, read by LoadConfig from a JSON file
 // (by default /etc/allmyram/runner.json). JSON names are in parentheses.

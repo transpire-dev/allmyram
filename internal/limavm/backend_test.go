@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -121,6 +122,14 @@ func (m *machine) Rebuild(context.Context) error {
 	return nil
 }
 
+// errTestDial is what the machine answers to every DialPod.
+var errTestDial = errors.New("dialled")
+
+func (m *machine) DialPod(_ context.Context, pod netip.AddrPort) (io.ReadWriteCloser, error) {
+	m.ev.add("DialPod " + pod.String())
+	return nil, errTestDial
+}
+
 func (m *machine) state() State {
 	s, _ := m.State(context.Background())
 	return s
@@ -138,8 +147,6 @@ type wardenServer struct {
 	// artifactsGate, if set, holds each Artifacts call until it is
 	// closed; artifactsEntered is closed when one arrives.
 	artifactsGate, artifactsEntered chan struct{}
-	// dialCheck is the answer to every DialCheck.
-	dialCheck warden.DialCheckResponse
 }
 
 func startWardenServer(t *testing.T, ev *events, m *machine) *wardenServer {
@@ -185,8 +192,6 @@ func (s *wardenServer) serve(conn net.Conn) {
 		Probe       *warden.ProbeRequest
 		Artifacts   *warden.ArtifactsRequest
 		RemoveLogs  *warden.RemoveLogsRequest
-		Dial        *warden.DialRequest
-		DialCheck   *warden.DialCheckRequest
 	}
 	if err := json.NewDecoder(conn).Decode(&req); err != nil {
 		return
@@ -236,20 +241,6 @@ func (s *wardenServer) serve(conn net.Conn) {
 	case req.RemoveLogs != nil:
 		s.ev.add(fmt.Sprintf("warden.RemoveLogs %s (VM %s)", req.RemoveLogs.RunID, s.m.state()))
 		resp = warden.RemoveLogsResponse{}
-	case req.Dial != nil:
-		s.ev.add(fmt.Sprintf("warden.Dial %s %d (VM %s)", req.Dial.RunID, req.Dial.Port, s.m.state()))
-		if req.Dial.Port != testServedPort {
-			resp = testDialRefusal
-			break
-		}
-		_ = json.NewEncoder(conn).Encode(warden.DialResponse{})
-		_, _ = conn.Write([]byte(testPodBytes))
-		return
-	case req.DialCheck != nil:
-		s.ev.add(fmt.Sprintf("warden.DialCheck (VM %s)", s.m.state()))
-		s.mu.Lock()
-		resp = s.dialCheck
-		s.mu.Unlock()
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
@@ -271,16 +262,6 @@ var testArtifactsRefusal = warden.ArtifactsResponse{Error: "warden: run r-000000
 // testStartRefusal is the fake warden's answer to a Start of the container
 // "refused".
 var testStartRefusal = warden.StartResponse{Error: "the run's sandbox is gone", Detail: "a detail for the client"}
-
-// testServedPort is the one port of any run the fake warden connects to; the
-// stream is then testPodBytes and its end. A Dial of any other port gets
-// testDialRefusal.
-const (
-	testServedPort = 8000
-	testPodBytes   = "hello from the pod"
-)
-
-var testDialRefusal = warden.DialResponse{Error: "warden: connection refused", Detail: "nothing is listening"}
 
 // testStopUsage is the final usage the fake warden reports on every Stop.
 var testStopUsage = warden.Usage{MemoryPeak: 3 << 20, MemoryCurrent: 1 << 20, CPUUsec: 4200}
@@ -1072,88 +1053,23 @@ func TestRemoveLogsStaysInTheShare(t *testing.T) {
 	}
 }
 
-// Backend and WardenView hand back the warden's stream to a run's port, and
-// its refusals; Backend refuses while the VM is down, without starting it.
+// Backend dials the pod in the VM, and refuses while the VM is down, without
+// starting it.
 func TestDialNeedsRunningVM(t *testing.T) {
-	f := newFixture(t, Stopped, time.Hour)
-	f.create(t, run1)
-	f.ev.take()
 	ctx := context.Background()
-	for name, d := range map[string]interface {
-		Dial(context.Context, string, int) (net.Conn, error)
-	}{
-		"Backend":    f.b,
-		"WardenView": NewWardenView(warden.Client{Socket: f.h.socket}, testShareMac, testShareVM),
-	} {
-		conn, err := d.Dial(ctx, run1, testServedPort)
-		if err != nil {
-			t.Fatalf("%s: Dial: %v", name, err)
-		}
-		got, err := io.ReadAll(conn)
-		conn.Close()
-		if err != nil || string(got) != testPodBytes {
-			t.Errorf("%s: read %q, %v from the run; want %q", name, got, err, testPodBytes)
-		}
-		_, err = d.Dial(ctx, run1, 9000)
-		var werr *warden.Error
-		if !errors.As(err, &werr) || werr.Detail != testDialRefusal.Detail {
-			t.Errorf("%s: refused Dial = %v, want the warden's refusal with its detail", name, err)
-		}
-		assertEvents(t, f.ev.take(), "warden.Dial "+run1+" 8000 (VM running)", "warden.Dial "+run1+" 9000 (VM running)")
+	f := newFixture(t, Running, time.Hour)
+	if _, err := f.b.Dial(ctx, run1, testPod); !errors.Is(err, errTestDial) {
+		t.Errorf("Dial = %v, want the VM's answer", err)
 	}
+	assertEvents(t, f.ev.take(), "DialPod 10.78.0.2:8000")
 
 	for _, st := range []State{Stopped, Absent, Broken} {
 		f := newFixture(t, st, time.Hour)
-		_, err := f.b.Dial(ctx, run1, testServedPort)
+		_, err := f.b.Dial(ctx, run1, testPod)
 		var werr *warden.Error
 		if !errors.As(err, &werr) || werr.Detail != warden.SandboxGoneDetail {
 			t.Errorf("Dial with the VM %s: %v, want a refusal saying the sandbox is gone", st, err)
 		}
 		assertEvents(t, f.ev.take())
 	}
-}
-
-// DialCheck comes before the run it is for has a sandbox, so it readies the
-// VM as a Create would, and leaves it to stop when idle.
-func TestDialCheckReadiesTheVM(t *testing.T) {
-	f := newFixture(t, Stopped, 50*time.Millisecond)
-	if err := f.b.DialCheck(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	waitForState(t, f.m, Stopped, time.Second)
-	assertEvents(t, f.ev.take(), "Start", "check (VM running)", "warden.DialCheck (VM running)", "Stop")
-}
-
-func TestDialCheckRefusals(t *testing.T) {
-	ctx := context.Background()
-	detail := func(err error) string {
-		var werr *warden.Error
-		if !errors.As(err, &werr) {
-			t.Fatalf("DialCheck = %v, want a *warden.Error", err)
-		}
-		return werr.Detail
-	}
-
-	f := newFixture(t, Stopped, time.Hour)
-	f.h.dialCheck = warden.DialCheckResponse{Error: "warden: unconfined", Detail: warden.DialUnconfinedDetail}
-	if got := detail(f.b.DialCheck(ctx)); got != warden.DialUnconfinedDetail {
-		t.Errorf("the warden's refusal has detail %q, want its own", got)
-	}
-
-	f = newFixture(t, Stopped, time.Hour)
-	f.checkFailures = 2
-	if got := detail(f.b.DialCheck(ctx)); got != checkFailedDetail {
-		t.Errorf("a VM that fails its egress check: detail %q, want %q", got, checkFailedDetail)
-	}
-	f.assertLogs(t, "rebuilding it", "refusing runs until it passes")
-
-	f = newFixture(t, Stopped, time.Hour)
-	if err := f.b.Pause(ctx); err != nil {
-		t.Fatal(err)
-	}
-	f.ev.take()
-	if got := detail(f.b.DialCheck(ctx)); got != errPaused.Error() {
-		t.Errorf("DialCheck during a native job: detail %q, want %q", got, errPaused)
-	}
-	assertEvents(t, f.ev.take())
 }

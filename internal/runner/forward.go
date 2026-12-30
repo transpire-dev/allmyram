@@ -9,10 +9,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
+	"net/netip"
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 
 	"allmyram.org/internal/sshsrv"
@@ -21,18 +22,19 @@ import (
 
 const (
 	// maxForwardsPerRun bounds the forwards open to one run at once, and so
-	// the warden connections one client can hold.
+	// the connections one client can hold.
 	maxForwardsPerRun = 64
 	// forwardNotReady is forward's exit status while the run can't take a
 	// connection yet but may later (EX_TEMPFAIL).
 	forwardNotReady = 75
-	// forwardDialTimeout bounds one Dial. The warden gives up on a pod
-	// sooner; this is for a warden that does not answer.
-	forwardDialTimeout = 10 * time.Second
 	// useStampEvery is the least time between the uses one stream's bytes
 	// record.
 	useStampEvery = time.Second
 )
+
+// NothingListeningDetail is what a forward says of a port that refused the
+// connection, a format for the port.
+const NothingListeningDetail = "nothing is listening on port %d; a server must listen on 0.0.0.0, not 127.0.0.1"
 
 // cmdForward makes the session's stdin and stdout a byte stream to a port the
 // run serves, for the laptop that submitted the run. It writes the line "ok"
@@ -90,7 +92,7 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 		}
 	}()
 
-	pod, err := r.dialRun(ctx, log, id, port)
+	pod, err := r.dialRun(ctx, log, rec, port)
 	if err != nil {
 		return err
 	}
@@ -156,14 +158,20 @@ func (r *Runner) checkGoing(runID string) error {
 
 // dialRun connects to a port of the run's pod. Its errors are fit for the
 // client, and say when trying again later may work.
-func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, port int) (net.Conn, error) {
-	dialCtx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
-	defer cancel()
-	pod, err := r.backend.Dial(dialCtx, runID, port)
+func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, rec Record, port int) (io.ReadWriteCloser, error) {
+	runID := rec.RunID
+	addr, err := netip.ParseAddr(rec.PodIP)
+	if err != nil {
+		log.Error("forward: the run's pod address", "err", err)
+		return nil, fmt.Errorf("the runner has no address for run %s", runID)
+	}
+	// If the pod has died and another run has its address already, this reaches
+	// that run, until this one is recorded as ended.
+	pod, err := r.backend.Dial(ctx, runID, netip.AddrPortFrom(addr, uint16(port)))
 	if err == nil {
 		return pod, nil
 	}
-	// A run that ended meanwhile is why, whatever the warden saw of it.
+	// A run that ended meanwhile is why, whatever the dial met.
 	if gone := r.checkGoing(runID); gone != nil {
 		log.Info("forward refused after its dial failed", "err", gone, "dial_err", err)
 		if errors.As(gone, new(unreadableRunError)) {
@@ -175,33 +183,32 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, po
 	if ctx.Err() != nil {
 		return nil, ctx.Err() // the client has gone
 	}
-	var werr *warden.Error
+	notReady := ""
 	switch {
-	case !errors.As(err, &werr) || werr.Detail == "":
+	case errors.Is(err, syscall.ECONNREFUSED):
+		notReady = fmt.Sprintf(NothingListeningDetail, port)
+	case isSandboxGone(err), errors.Is(err, syscall.EHOSTUNREACH):
+		// The run is about to be recorded as ended.
+		notReady = warden.SandboxGoneDetail
+	default:
 		log.Error("forward: connect to the run's pod", "err", err)
 		return nil, fmt.Errorf("could not connect to port %d of run %s (details in the runner's log)", port, runID)
-	case werr.Detail == fmt.Sprintf(warden.NothingListeningDetail, port), werr.Detail == warden.SandboxGoneDetail:
-		// A run whose sandbox is gone is about to be recorded as ended.
-		log.Debug("forward not ready", "err", err)
-		return nil, &sshsrv.StatusError{Status: forwardNotReady, Msg: werr.Detail}
-	default:
-		log.Warn("forward refused by the warden", "err", err)
-		return nil, errors.New(werr.Detail)
 	}
+	log.Debug("forward not ready", "err", err)
+	return nil, &sshsrv.StatusError{Status: forwardNotReady, Msg: notReady}
 }
 
 // relayForward copies both ways between the session and pod until the pod has
 // sent everything or ctx ends. The client's end of stream is passed on, and
-// the pod's reply still flows; the warden closes a stream left silent after
-// that. moved is called after each write that carried bytes. eof says that the
-// pod ended its side of the stream; podErr is how reading from it failed. With
-// neither, the client has gone or ctx is done.
+// the pod's reply still flows. moved is called after each write that carried
+// bytes. eof says that the pod ended its side of the stream; podErr is how
+// reading from it failed. With neither, the client has gone or ctx is done.
 //
 // It does not wait for a copy blocked on the client, which ends when the
 // session's channel closes. That is once the command has returned and, if it
 // failed, the server has written the reason to stderr: for a client that
 // doesn't read, not before it reads again or its connection closes.
-func relayForward(ctx context.Context, s sshsrv.Session, pod net.Conn, moved func()) (eof bool, podErr error) {
+func relayForward(ctx context.Context, s sshsrv.Session, pod io.ReadWriteCloser, moved func()) (eof bool, podErr error) {
 	go func() {
 		if _, err := io.Copy(movingWriter{pod, moved}, s.Stdin()); err != nil {
 			return // the pod takes no more, but may still be replying

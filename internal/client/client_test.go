@@ -16,6 +16,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,10 +95,8 @@ type fakeBackend struct {
 	status    warden.StatusResponse
 	creates   []string
 	createErr error
-	// previews makes DialCheck pass, so the runner takes serving runs.
-	previews bool
 	// dial, if set, answers Dial.
-	dial func(ctx context.Context, runID string, port int) (net.Conn, error)
+	dial func(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error)
 	// createDetail is the client-safe reason the warden gives with createErr.
 	createDetail string
 	stopErr      error
@@ -157,30 +156,23 @@ func (f *fakeBackend) Probe(ctx context.Context, r warden.ProbeRequest) (warden.
 	return warden.ProbeResponse{}, errors.New("fake warden: no Probe")
 }
 
-func (f *fakeBackend) Dial(ctx context.Context, runID string, port int) (net.Conn, error) {
+func (f *fakeBackend) Dial(ctx context.Context, runID string, pod netip.AddrPort) (io.ReadWriteCloser, error) {
 	if dial := f.dialFunc(); dial != nil {
-		return dial(ctx, runID, port)
+		return dial(ctx, runID, pod)
 	}
 	return nil, errors.New("fake warden: no Dial")
 }
 
-func (f *fakeBackend) dialFunc() func(context.Context, string, int) (net.Conn, error) {
+func (f *fakeBackend) dialFunc() func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.dial
 }
 
-func (f *fakeBackend) setDial(dial func(context.Context, string, int) (net.Conn, error)) {
+func (f *fakeBackend) setDial(dial func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error)) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dial = dial
-}
-
-func (f *fakeBackend) DialCheck(context.Context) error {
-	if f.previews {
-		return nil
-	}
-	return errors.New("fake warden: no DialCheck")
 }
 
 func (f *fakeBackend) Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {

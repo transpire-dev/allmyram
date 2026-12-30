@@ -6,7 +6,8 @@ package main
 import (
 	"context"
 	"errors"
-	"net"
+	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,12 +42,8 @@ func (*runningBackend) Probe(context.Context, warden.ProbeRequest) (warden.Probe
 	return warden.ProbeResponse{}, errors.New("this backend has no probe")
 }
 
-func (*runningBackend) Dial(context.Context, string, int) (net.Conn, error) {
+func (*runningBackend) Dial(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
 	return nil, errors.New("this backend dials no runs")
-}
-
-func (*runningBackend) DialCheck(context.Context) error {
-	return errors.New("this backend dials no runs")
 }
 
 func (*runningBackend) Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {

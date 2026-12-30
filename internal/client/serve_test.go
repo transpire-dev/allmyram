@@ -27,7 +27,6 @@ import (
 func TestRunSendsAndRecordsServe(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
-	g.backend.previews = true
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.writeLog()
 	g.exited(0)

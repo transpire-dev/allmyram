@@ -25,7 +25,7 @@ type NativeBackend interface {
 }
 
 // errNativeServe refuses a native run that would serve: its guest is not a
-// pod the warden can dial.
+// pod the runner can dial.
 var errNativeServe = errors.New("--serve is for Linux container jobs, not --target macos")
 
 // Pause atomically refuses busy or paused machines and stops idle Lima.

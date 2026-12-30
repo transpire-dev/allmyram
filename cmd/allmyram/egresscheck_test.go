@@ -8,8 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
-	"net"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -43,12 +44,8 @@ func (noBackend) Probe(context.Context, warden.ProbeRequest) (warden.ProbeRespon
 	return warden.ProbeResponse{}, errors.New("unused")
 }
 
-func (noBackend) Dial(context.Context, string, int) (net.Conn, error) {
+func (noBackend) Dial(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
 	return nil, errors.New("this backend dials no runs")
-}
-
-func (noBackend) DialCheck(context.Context) error {
-	return errors.New("this backend dials no runs")
 }
 
 func (noBackend) Artifacts(context.Context, warden.ArtifactsRequest) (warden.ArtifactsResponse, error) {
