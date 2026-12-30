@@ -406,7 +406,8 @@ func (w *forwarder) accept(ctx context.Context, ln net.Listener) {
 
 // carry copies both ways between local and the run until the run's server has
 // sent everything, either side breaks, or ctx is done. Local's end of stream
-// is passed on, and the reply still flows.
+// is passed on, and the reply still flows. When the connection to the runner
+// is lost, local is reset, so that a reply cut short doesn't look complete.
 func (w *forwarder) carry(ctx context.Context, local *net.TCPConn) {
 	defer local.Close()
 	s, err := w.open(ctx, w.c.forwardOpenTimeout)
@@ -430,7 +431,14 @@ func (w *forwarder) carry(ctx context.Context, local *net.TCPConn) {
 		}
 		s.in.Close()
 	})
-	_, _ = io.Copy(local, s.out)
+	if _, err := io.Copy(local, s.out); err != nil {
+		return // local broke off
+	}
+	// The stream also ends when the connection to the runner is lost, and
+	// only the forward's exit status tells that from the end of the reply.
+	if err := s.sess.Wait(); err != nil && !errors.As(err, new(*ssh.ExitError)) {
+		_ = local.SetLinger(0) // so that Close resets the connection
+	}
 }
 
 // forwardRefusal is the runner's answer to a forward it did not make.
