@@ -285,9 +285,9 @@ be a server, and `allmyram run --serve PORT` names the ports the laptop may
 reach. It is still a batch job, with a snapshot, limits and an ending. Each
 round of changes is a new run; pads keep its set-up warm.
 
-`allmyram forward` listens on the laptop's loopback only, and each connection
-made there gets its own session over the same SSH connection to the runner
-that other commands use. The runner accepts it only from the client key that
+`allmyram forward` listens on the laptop's loopback only. Each connection made
+there is a session over one SSH connection to the runner that `forward` holds,
+carried by the same tunnel as other commands. The runner accepts it only from the client key that
 submitted the run, for a port the run declared, while the run is going. It
 does not dial the pod itself. It asks the warden to connect to the run's pod,
 and the warden takes no address from the runner: it reads the pod's address

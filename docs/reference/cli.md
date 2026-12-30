@@ -48,8 +48,8 @@ runner's name in `client.json`. `artifacts` takes it too, and without it finds t
 runner in this laptop's [ledger](#allmyram-runs). `attach` takes
 `--artifacts-dir DIR`, as `run` does. They, `invite` and `join` take
 `--verbose`, which shows tailcat's connection log: `invite` and `join`
-print it to stderr; `run`, `attach`, `status`, `cancel` and `artifacts`
-print the path of the tunnel's log (see [the tunnel](#the-tunnel)), which
+print it to stderr; `run`, `attach`, `status`, `cancel`, `forward` and
+`artifacts` print the path of the tunnel's log (see [the tunnel](#the-tunnel)), which
 holds it.
 
 ### On a runner or the sink
@@ -427,12 +427,14 @@ they are measured.
 ## `allmyram forward`
 
 ```
-allmyram forward [--config PATH] --runner NAME [--local PORT] RUN PORT
+allmyram forward [--config PATH] --runner NAME [--local PORT] [--verbose] RUN PORT
 ```
 
-Listens on `127.0.0.1` and carries each connection made there to port PORT of
-the [serving run](#serving-runs) RUN, until the run ends or it is
-interrupted. Only the laptop that submitted the run may forward to it, and
+Listens on `127.0.0.1` and `::1`, on the same port, and carries each
+connection made there to port PORT of the [serving run](#serving-runs) RUN,
+until the run ends or it is interrupted. On a machine with no IPv6 loopback it
+listens on `127.0.0.1` alone. A port is taken when another program has either
+address; without `--local` it tries up to 10 free ports. Only the laptop that submitted the run may forward to it, and
 only to a port the run declared with `--serve`.
 
 | Flag | Default | Meaning |
@@ -440,6 +442,7 @@ only to a port the run declared with `--serve`.
 | `--runner NAME` | required | the runner, by its name in `client.json` |
 | `--local PORT` | `0`, a free port | the port to listen on |
 | `--config` | `~/.config/allmyram/client.json` | the client config |
+| `--verbose` | | as for `run` |
 
 It prints `http://localhost:PORT`, alone on stdout, once, when the run's port
 has accepted a connection. Until then it tries every 2 seconds, and prints
@@ -455,7 +458,17 @@ It keeps one connection to the runner, with a session over it for each local
 connection. If that connection is lost it reconnects, and local connections
 accepted meanwhile wait up to 10 seconds, then close. A local connection that
 finds the port not ready is closed. The runner carries at most 64 connections
-to a run at once.
+to a run at once. After the URL is printed, a connection the runner refuses
+for another reason, such as one past the 64, is closed with
+`allmyram forward: closed a connection: REASON` on stderr.
+
+While it cannot reach the runner it says why, once for each outage, in a line
+starting `allmyram forward: ` and ending `; reconnecting`. After 10 minutes
+without contact it gives up:
+
+```
+allmyram forward: gave up on runner "NAME" after 10m0s without contact (...); run RUN may still be running there
+```
 
 After printing the URL, it asks for the run's status every 5 seconds and
 whenever a session fails. When the run has ended it prints how, closes the
@@ -470,7 +483,9 @@ Ctrl-C or SIGTERM closes the port and leaves the run going.
 | Exit | Meaning |
 |---|---|
 | 0 | interrupted by Ctrl-C or SIGTERM |
-| 1 | the `--local` port is taken, or the runner refused the forward: the run is not this laptop's, or does not serve PORT |
+| 1 | the client config cannot be loaded; it cannot listen, as when the `--local` port is taken or no free port is found; before the URL, the runner refused the forward for a reason other than the port not being ready or the run having ended, such as an unknown run, a run that is not this laptop's or does not serve PORT, too many forwards, a warden not shown to be confined, or `could not connect to port N of run RUN (details in the runner's log)`; after the URL, the runner refused the status request twice running; or the connection to the runner failed in a way retrying cannot mend |
+| 2 | a usage error, a PORT outside 1 to 65535 or a `--local` outside 0 to 65535 included |
+| 126 | the runner stayed unreachable for 10 minutes |
 | as `attach` | the run has ended, before or after the URL was printed: 122, 124, 130, the job's own exit status and so on (see [Exit codes](#exit-codes)) |
 
 ## `allmyram artifacts`
@@ -948,7 +963,7 @@ with [`allmyram artifacts`](#allmyram-artifacts) before rotating.
 | Item | Lifetime | Renewal |
 |---|---|---|
 | day key and client certificate | 24 hours | from the owner key, one approval (with Hoard's key, a macOS password, Touch ID or Apple Watch prompt); a command at a terminal renews early once under 8 hours are left, others wait for expiry |
-| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach` and `status` also connect to the sink, at most once an hour, when its cached expiry is under 10 days away, past, or unknown; `renew NAME` now or after expiry |
+| runner or sink host certificate | 30 days | whenever the laptop connects with under 10 days left; `run`, `attach`, `status` and `forward` also connect to the sink, at most once an hour, when its cached expiry is under 10 days away, past, or unknown; `renew NAME` now or after expiry |
 
 A certificate is stamped by the laptop's clock and judged by the runner's;
 the two must agree to within five minutes. On a refusal the client reports
@@ -967,7 +982,7 @@ NTP only explains a refusal; the clocks' gap decides it.
 ## The tunnel
 
 Every command that connects to a runner or the sink (`run`, `attach`,
-`status`, `cancel`, the git helper `run` starts, `renew`, `sync-sink`,
+`status`, `cancel`, `forward`, the git helper `run` starts, `renew`, `sync-sink`,
 trust sync and the owner commands that dial) connects through one
 `allmyram tunnel` process, started by whichever of them needs it. There is
 one per client tailcat key, so a laptop with two configs and two keys has two. The
@@ -1004,7 +1019,7 @@ address has a new `MID`.
 | Exit | the tunnel exits when it holds no connection and no tailcat client, never earlier than 10 s after it was ready, and it removes its sockets and `config`; it also exits when its `lock` or `config` file is removed |
 | `SIGTERM` | closes every connection and exits |
 | A dial that fails | closes the local connection; the command's error names the tunnel's log. A tailcat client whose dial timed out (10 s) is replaced at once, and the dial tried once more, if nothing else uses it or nothing has come from its runner for 20 s (a laptop that slept, a runner that restarted); its other connections are cut: `run` and `attach` following a run reconnect, and a `run` still pushing its snapshot fails before it submits and has to be run again. If its runner was heard from in the last 20 s, other connections through it are kept and new ones refused until it is heard from again or has been silent for 20 s, when it is replaced |
-| `--verbose` | `run`, `attach`, `status` and `cancel` print `tunnel log: PATH` once |
+| `--verbose` | `run`, `attach`, `status`, `cancel` and `forward` print `tunnel log: PATH` once |
 
 The 1 minute, 10 s, 10 s and 20 s are fixed, not settings. Every connection
 the client makes sends an SSH keepalive every 15 s, so a runner that is there
@@ -1036,7 +1051,7 @@ The files beside `client.json`, by default in `~/.config/allmyram`, with a
 | `revocations` | the client keys the owner key revoked |
 | `sink-record` | the owner-signed record naming the sink, once there is one |
 | `host-expiry.json`, `clock-offset.json` | each runner's and the sink's host-certificate expiry as last seen, and the laptop's last clock check |
-| `sink-renew-tried` | when `run`, `attach` or `status` last tried to renew the sink's host certificate, which they do at most once an hour |
+| `sink-renew-tried` | when `run`, `attach`, `status` or `forward` last tried to renew the sink's host certificate, which they do at most once an hour |
 | `ledger/` | the ledger of jobs this laptop submitted, and of the ends `attach` saw of runs other laptops submitted, which [`runs`](#allmyram-runs) lists |
 
 A name belongs to a runner or a sink, never both. `allmyram` refuses a

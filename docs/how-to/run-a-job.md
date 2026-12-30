@@ -244,6 +244,7 @@ allmyram cancel --runner smaug "$id"
   unless you pass `--idle`: raise that. A new connection, and bytes moving on
   one, count as use; a `forward` with no browser talking to it does not.
   `TimedOut` means the time limit, normally 2 hours: raise `--time-limit`.
+  `OOMKilled` means it went over its memory limit: raise `--memory`.
   `Completed` or `Error` means the server itself exited: read its output with
   `allmyram attach`.
 

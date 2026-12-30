@@ -117,7 +117,7 @@ id=$(allmyram run --config PATH --runner NAME --detach --serve 8000 [the run's o
 
 - The server must listen on `0.0.0.0`. Many dev servers default to `127.0.0.1`; `forward` then says nothing is listening and keeps waiting.
 - `forward` prints the URL alone on stdout once the port answers, and what it is waiting for on stderr. It must keep running for the URL to work: run it in the background and read its output. Stopping it does not stop the run. `--local PORT` keeps the URL the same between rounds.
-- The run stops once nothing has used a forward for `--idle` (default 30m), and at its time limit (normally 2h) however busy it is. `forward` counts as use while it waits for the port; after that, only while traffic moves. If the user may be away longer, raise `--idle`.
+- The run stops once nothing has used a forward for `--idle` (default 30m), and at its time limit (normally 2h) however busy it is. `forward` counts as use while it waits for the port; after that, a new connection, and bytes moving on one, count as use; a `forward` with no browser talking to it does not. If the user may be away longer, raise `--idle`.
 - A preview starts from pads a batch job published. If the set-up is slow, send it once as a job without `--serve`. A preview that is cancelled or stops idle publishes no pads; one that reaches its time limit, or whose command exits, publishes as any run does.
 - A run keeps the snapshot it started with. After changing code, cancel it and send a new one.
 - When the user is done, `allmyram cancel --config PATH --runner NAME "$id"`. It holds the runner's memory until then.
