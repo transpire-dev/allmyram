@@ -9,6 +9,7 @@ package client
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -174,6 +175,12 @@ type Client struct {
 	// that fails.
 	finalOutputTimeout time.Duration
 
+	// forwardProbeEvery is how long a forward waits between tries while the
+	// run's port does not answer yet, and forwardStatusEvery how often it
+	// then asks how the run stands. forwardOpenTimeout bounds a local
+	// connection's wait for the runner and the port, and each such question.
+	forwardProbeEvery, forwardStatusEvery, forwardOpenTimeout time.Duration
+
 	// artifactsDir is where fetched artifacts go (see SetArtifactsDir).
 	artifactsDir string
 
@@ -266,6 +273,7 @@ func Load(path, name string, opts Options) (*Client, error) {
 		retryMin: time.Second, retryMax: 30 * time.Second, giveUp: 10 * time.Minute,
 		keepaliveEvery: 15 * time.Second, keepaliveTimeout: 15 * time.Second, trustTimeout: trustExchangeTimeout,
 		abort: context.Background(), cancelTimeout: defaultCancelTimeout, finalOutputTimeout: defaultFinalOutputTimeout,
+		forwardProbeEvery: 2 * time.Second, forwardStatusEvery: 5 * time.Second, forwardOpenTimeout: 10 * time.Second,
 		appendLedger: ledger.Open(dir).Append,
 	}, nil
 }
@@ -813,11 +821,18 @@ func (c *Client) call(ctx context.Context, command string, stdin io.Reader) ([]b
 	defer client.Close()
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
+	return c.callOn(ctx, client, command, stdin)
+}
+
+// callOn is call over a connection the caller holds, which stays open when ctx
+// ends the command.
+func (c *Client) callOn(ctx context.Context, client *ssh.Client, command string, stdin io.Reader) ([]byte, error) {
 	sess, err := client.NewSession()
 	if err != nil {
 		return nil, fmt.Errorf("lost the connection to %s: %w", c.member(), err)
 	}
 	defer sess.Close()
+	defer context.AfterFunc(ctx, func() { sess.Close() })()
 	var stdout, stderr bytes.Buffer
 	sess.Stdin, sess.Stdout, sess.Stderr = stdin, &stdout, &limitedBuffer{buf: &stderr, max: 64 << 10}
 	if err := sess.Run(command); err != nil {
@@ -1159,6 +1174,8 @@ type follower struct {
 	stdout  io.Writer
 	stderr  io.Writer
 	offsets map[string]int64
+	// says begins each line retry prints; "" is "allmyram".
+	says string
 
 	lastHeard     time.Time    // the last output or reply from the runner
 	keepaliveSeen atomic.Int64 // unix nanos of the last answered keepalive
@@ -1215,7 +1232,7 @@ func (f *follower) retry(ctx context.Context, attempt func() error) error {
 		}
 		if !f.inOutage {
 			f.inOutage, f.lastLost, delay = true, f.lastHeard, f.c.retryMin
-			fmt.Fprintf(f.stderr, "allmyram: %v; reconnecting\n", err)
+			fmt.Fprintf(f.stderr, "%s: %v; reconnecting\n", cmp.Or(f.says, "allmyram"), err)
 		}
 		select {
 		case <-ctx.Done():
@@ -1503,16 +1520,13 @@ func (f *follower) conclude(ctx context.Context, final finalLine) int {
 	f.reportUsage(final.Usage)
 	f.warnOfPads(final)
 	f.reportArtifacts(ctx, final)
-	ownExit := final.State == runner.Exited && (final.Reason == "Completed" || final.Reason == "Error" || final.Reason == "OOMKilled")
 	switch {
-	case ownExit && final.ExitCode >= 0 && final.ExitCode <= 255:
+	case final.ownExit() && final.ExitCode >= 0 && final.ExitCode <= 255:
 		if final.Reason == "OOMKilled" {
 			fmt.Fprintf(f.stderr, "allmyram: run %s was killed for running out of memory\n", f.runID)
 		}
-		return final.ExitCode
-	case ownExit:
+	case final.ownExit():
 		fmt.Fprintf(f.stderr, "allmyram: run %s exited with status %d, which is out of range for an exit status\n", f.runID, final.ExitCode)
-		return ExitFailed
 	case final.Reason == "RunnerRestarted":
 		heard := f.lastHeard
 		if !f.lastLost.IsZero() {
@@ -1520,27 +1534,50 @@ func (f *follower) conclude(ctx context.Context, final finalLine) int {
 		}
 		fmt.Fprintf(f.stderr, "allmyram: runner %q restarted and stopped run %s; last heard from it at %s\n",
 			f.c.name, f.runID, heard.Format(time.DateTime+" MST"))
-		return ExitRunnerLost
 	case final.Reason == "TimedOut":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped at its time limit\n", f.runID)
-		return ExitTimedOut
 	case final.Reason == "DiskFull":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because runner %q's disk was nearly full\n", f.runID, f.c.name)
-		return ExitDiskFull
 	case final.Reason == "Idle":
 		// The detail names the idle length, which this client may not know:
 		// attach follows a run it did not submit.
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because %s\n", f.runID, final.Detail)
-		return ExitIdle
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
-		return ExitCancelled
 	case final.Reason == "StartFailed" && final.Detail != "":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q: %s\n", f.runID, f.c.name, final.Detail)
 	case final.Reason == "StartFailed":
 		fmt.Fprintf(f.stderr, "allmyram: run %s failed to start on runner %q (details in the runner's log)\n", f.runID, f.c.name)
 	default:
 		fmt.Fprintf(f.stderr, "allmyram: run %s ended %s (%s) without an exit status of its own\n", f.runID, final.State, final.Reason)
+	}
+	return final.exitStatus()
+}
+
+// ownExit reports whether the job ended by itself, so that ExitCode is its own.
+func (l finalLine) ownExit() bool {
+	return l.State == runner.Exited && (l.Reason == "Completed" || l.Reason == "Error" || l.Reason == "OOMKilled")
+}
+
+// exitStatus is the client's exit status for a run that ended so.
+func (l finalLine) exitStatus() int {
+	switch {
+	case l.ownExit() && l.ExitCode >= 0 && l.ExitCode <= 255:
+		return l.ExitCode
+	case l.ownExit():
+		return ExitFailed
+	}
+	switch l.Reason {
+	case "RunnerRestarted":
+		return ExitRunnerLost
+	case "TimedOut":
+		return ExitTimedOut
+	case "DiskFull":
+		return ExitDiskFull
+	case "Idle":
+		return ExitIdle
+	case "Cancelled":
+		return ExitCancelled
 	}
 	return ExitFailed
 }

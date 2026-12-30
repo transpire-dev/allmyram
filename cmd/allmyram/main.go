@@ -19,6 +19,7 @@ const usage = `usage: allmyram <command> [flags]
 commands:
   run                run a command on a runner against a snapshot of this working tree
   attach             follow a run's output until it ends
+  forward            open a port a run serves on this laptop
   status             print a run's state
   cancel             stop a run
   artifacts          fetch a run's artifacts, when run or attach did not
@@ -61,8 +62,8 @@ func main() {
 // run dispatches one allmyram invocation and returns its exit status:
 // 0 success, 1 operation failed, 2 usage error. run and attach instead exit
 // with the job's status, or one of client's Exit statuses (122, 123, 124,
-// 125, 126, 130); git-ssh exits with the remote command's status, or
-// 255, as ssh does.
+// 125, 126, 130), as forward does once the run has ended; git-ssh exits with
+// the remote command's status, or 255, as ssh does.
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
@@ -73,6 +74,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runRun(args[1:], stdout, stderr)
 	case "attach":
 		return runAttach(args[1:], stdout, stderr)
+	case "forward":
+		return runForward(args[1:], stdout, stderr)
 	case "status":
 		return runStatus(args[1:], stdout, stderr)
 	case "cancel":
