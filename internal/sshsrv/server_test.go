@@ -202,6 +202,9 @@ func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Serv
 		"fail": func(ctx context.Context, s Session) error {
 			return fmt.Errorf("boom")
 		},
+		"fail-75": func(ctx context.Context, s Session) error {
+			return fmt.Errorf("wrapped: %w", &StatusError{Status: 75, Msg: "not ready yet"})
+		},
 	}
 	cfg := Config{
 		Role:        trust.RoleRunner,
@@ -410,6 +413,25 @@ func TestHandlerErrorExitsNonzeroWithMessage(t *testing.T) {
 	_, stderr, status := run(t, c, "fail")
 	if status != 1 || !strings.Contains(stderr, "boom") {
 		t.Errorf("status=%d stderr=%q", status, stderr)
+	}
+}
+
+func TestHandlerStatusError(t *testing.T) {
+	r := newRig(t)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	stdout, stderr, status := run(t, c, "fail-75")
+	if status != 75 || stdout != "" || stderr != "wrapped: not ready yet\n" {
+		t.Errorf("status=%d stdout=%q stderr=%q, want 75 and the message on stderr", status, stdout, stderr)
+	}
+}
+
+func TestHandlerPlainErrorStillOne(t *testing.T) {
+	r := newRig(t)
+	auth, _ := r.client()
+	c := r.mustConnect(auth)
+	if _, stderr, status := run(t, c, "fail"); status != 1 || stderr != "boom\n" {
+		t.Errorf("status=%d stderr=%q, want 1 and the message", status, stderr)
 	}
 }
 

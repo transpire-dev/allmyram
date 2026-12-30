@@ -26,9 +26,18 @@ import (
 	"allmyram.org/internal/trust"
 )
 
-// Handler runs one command. A non-nil error ends the session with exit status 1
-// and its text on stderr.
+// Handler runs one command. A non-nil error ends the session with its text on
+// stderr and exit status 1, or the status of a *StatusError in its chain.
 type Handler func(ctx context.Context, s Session) error
+
+// StatusError is a Handler's error that chooses the session's exit status, for
+// a failure the client must tell apart from others.
+type StatusError struct {
+	Status uint32
+	Msg    string
+}
+
+func (e *StatusError) Error() string { return e.Msg }
 
 // Session is what a Handler sees of one exec request.
 type Session interface {
@@ -435,6 +444,10 @@ func (s *Server) runCommand(ctx context.Context, ch ssh.Channel, commandLine str
 	sess := &session{args: words[1:], ch: ch, keyID: keyID, clientKey: clientKey}
 	if err := handler(ctx, sess); err != nil {
 		fmt.Fprintln(ch.Stderr(), err)
+		var chosen *StatusError
+		if errors.As(err, &chosen) {
+			return chosen.Status
+		}
 		return 1
 	}
 	return 0
