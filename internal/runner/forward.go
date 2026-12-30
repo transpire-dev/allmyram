@@ -97,6 +97,10 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 		return err
 	}
 	defer pod.Close()
+	// The address may be another run's once this one has ended.
+	if gone := r.checkGoing(id); errors.As(gone, new(runEndedError)) {
+		return refuse(gone)
+	}
 	log.Info("forward started")
 	defer log.Info("forward ended")
 	if _, err := io.WriteString(s.Stdout(), "ok\n"); err != nil {
@@ -108,13 +112,19 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 		log.Info("forward cut short", "err", err, "pod_err", podErr)
 		return err
 	}
+	if !eof {
+		// The client has gone and never sees this, or the server closed its
+		// connection, as when its certificate expires, and it may.
+		err := fmt.Errorf("the forward to port %d of run %s was cut off", port, id)
+		log.Debug("forward closed from the client's side", "err", err)
+		return err
+	}
 	return nil
 }
 
-// cutShort returns why a forward's stream ended before the pod had sent
-// everything, in words fit for the client; nil only if the pod ended it (eof)
-// and the run's record does not say the run has ended. podErr is how reading
-// from the pod failed.
+// cutShort returns why the pod or the run cut a forward's stream short, in
+// words fit for the client; nil if neither did. eof says that the pod ended
+// the stream, and podErr is how reading from it failed.
 func (r *Runner) cutShort(runID string, port int, eof bool, podErr error) error {
 	gone := r.checkGoing(runID)
 	switch {
@@ -125,12 +135,8 @@ func (r *Runner) cutShort(runID string, port int, eof bool, podErr error) error 
 		return fmt.Errorf("the connection to port %d of run %s broke", port, runID)
 	case eof:
 		return nil
-	case gone != nil:
-		return gone
 	}
-	// The client has gone and never sees this, or the server closed its
-	// connection, as when its certificate expires, and it may.
-	return fmt.Errorf("the forward to port %d of run %s was cut off", port, runID)
+	return gone
 }
 
 // runEndedError is a run, by its ID, whose record says it has ended.

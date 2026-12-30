@@ -75,8 +75,7 @@ func (s *sshRig) tcpPods() <-chan net.Conn {
 	s.t.Cleanup(func() { ln.Close() })
 	pods := make(chan net.Conn, 1)
 	s.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (io.ReadWriteCloser, error) {
-		var d net.Dialer
-		conn, err := d.DialContext(ctx, "tcp", ln.Addr().String())
+		conn, err := LinuxBackend{}.Dial(ctx, "", netip.MustParseAddrPort(ln.Addr().String()))
 		if err != nil {
 			return nil, err
 		}
@@ -228,8 +227,7 @@ func TestForwardPassesHalfClose(t *testing.T) {
 	}
 	defer ln.Close()
 	s.backend.setDial(func(ctx context.Context, _ string, _ netip.AddrPort) (io.ReadWriteCloser, error) {
-		var d net.Dialer
-		return d.DialContext(ctx, "tcp", ln.Addr().String())
+		return LinuxBackend{}.Dial(ctx, "", netip.MustParseAddrPort(ln.Addr().String()))
 	})
 	reply := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
 	asked := make(chan string, 1)
@@ -741,6 +739,48 @@ func TestForwardEndsWhenClientGoes(t *testing.T) {
 			time.Sleep(time.Millisecond)
 		}
 	})
+}
+
+// A client that closes its forward, as the laptop does once it has seen that the
+// port answers, is no news.
+func TestForwardClosedByClientLogsNoFailure(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.tcpPods()
+	f := s.startForward(s.client, id)
+	f.ready()
+	f.sess.Close()
+	waitClosed(t, next(t, pods))
+	within(t, "the forward's end", func() {
+		for s.r.ctl(id).forwards.Load() != 0 {
+			time.Sleep(time.Millisecond)
+		}
+	})
+	if logs := s.logs.String(); !strings.Contains(logs, "forward ended") || strings.Contains(logs, "cut") {
+		t.Errorf("want the forward's end logged and no failure:\n%s", logs)
+	}
+}
+
+// The address dialled may by then be another run's.
+func TestForwardToRunThatEndsDuringTheDial(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := make(chan net.Conn, 1)
+	s.backend.setDial(func(context.Context, string, netip.AddrPort) (io.ReadWriteCloser, error) {
+		rec := s.record(id)
+		rec.State = Exited
+		s.put(rec)
+		runnerEnd, podEnd := net.Pipe()
+		pods <- podEnd
+		return runnerEnd, nil
+	})
+	out, stderr, status := s.run(forwardCommand(id, servedPort), "")
+	if want := "run " + id + " has ended\n"; status != 1 || out != "" || stderr != want {
+		t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", status, out, stderr, want)
+	}
+	waitClosed(t, next(t, pods))
 }
 
 // tailcatAddr matches a tailcat address: "tc" and a long base64url text.
