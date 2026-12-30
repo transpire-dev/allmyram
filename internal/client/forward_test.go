@@ -364,41 +364,73 @@ func TestForwardPassesHalfClose(t *testing.T) {
 	}
 }
 
-// A reply cut short by a lost connection must not look finished, as it would
-// to a client that reads until the end of the stream.
+// A reply cut short must not look finished, as it would to a client that
+// reads until the end of the stream.
 func TestForwardResetsReplyCutShort(t *testing.T) {
 	t.Parallel()
-	g := newRig(t)
-	id := g.servingRun()
 	const half = "half of the "
-	g.podHandler(func(conn *net.TCPConn) {
-		asked, err := io.ReadAll(conn)
-		if err != nil || string(asked) != "question" {
-			return // the probe
-		}
-		_, _ = io.WriteString(conn, half)
-		<-t.Context().Done() // the rest never comes
-	})
-	f := startForward(t, g.forwardClient(), id, servedPort, 0)
-	conn, err := net.Dial("tcp", f.addr())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(10 * time.Second))
-	if _, err := io.WriteString(conn, "question"); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
-		t.Fatal(err)
-	}
-	got := make([]byte, len(half))
-	if _, err := io.ReadFull(conn, got); err != nil || string(got) != half {
-		t.Fatalf("read %q, %v; want %q", got, err, half)
-	}
-	g.drop()
-	if rest, err := io.ReadAll(conn); !errors.Is(err, syscall.ECONNRESET) {
-		t.Errorf("after the connection was lost: read %q, %v; want a reset", rest, err)
+	for name, tc := range map[string]struct {
+		cut    func(g *rig, id string, f *forwarding, breakPod func())
+		stderr string // how it starts; RUN stands for the run's ID
+	}{
+		"the connection is lost": {
+			func(g *rig, _ string, _ *forwarding, _ func()) { g.drop() },
+			`allmyram forward: lost the connection to runner "smaug"`,
+		},
+		"the pod's connection breaks": {
+			func(_ *rig, _ string, _ *forwarding, breakPod func()) { breakPod() },
+			"allmyram forward: closed a connection: the connection to port 8000 of run RUN broke\n",
+		},
+		"the run ends": {
+			func(g *rig, id string, _ *forwarding, _ func()) { g.endIdle(id) },
+			"allmyram forward: run RUN ended: Idle",
+		},
+		"the forward is interrupted": {
+			func(_ *rig, _ string, f *forwarding, _ func()) { f.interrupt() },
+			"",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t)
+			id := g.servingRun()
+			broken := make(chan struct{})
+			g.podHandler(func(conn *net.TCPConn) {
+				asked, err := io.ReadAll(conn)
+				if err != nil || string(asked) != "question" {
+					return // the probe
+				}
+				_, _ = io.WriteString(conn, half)
+				select {
+				case <-broken:
+					_ = conn.SetLinger(0)
+				case <-t.Context().Done(): // the rest never comes
+				}
+			})
+			f := startForward(t, g.forwardClient(), id, servedPort, 0)
+			conn, err := net.Dial("tcp", f.addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(10 * time.Second))
+			if _, err := io.WriteString(conn, "question"); err != nil {
+				t.Fatal(err)
+			}
+			if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+				t.Fatal(err)
+			}
+			got := make([]byte, len(half))
+			if _, err := io.ReadFull(conn, got); err != nil || string(got) != half {
+				t.Fatalf("read %q, %v; want %q", got, err, half)
+			}
+			tc.cut(g, id, f, func() { close(broken) })
+			if rest, err := io.ReadAll(conn); !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("after the reply was cut short: read %q, %v; want a reset", rest, err)
+			}
+			want := strings.ReplaceAll(tc.stderr, "RUN", id)
+			eventually(t, fmt.Sprintf("stderr to start %q", want), func() bool { return strings.HasPrefix(f.stderr.String(), want) })
+		})
 	}
 }
 

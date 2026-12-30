@@ -62,6 +62,32 @@ func (s *sshRig) pipePods() <-chan net.Conn {
 	return pods
 }
 
+// tcpPods is pipePods with real sockets, which can close one side or break.
+func (s *sshRig) tcpPods() <-chan net.Conn {
+	s.t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { ln.Close() })
+	pods := make(chan net.Conn, 1)
+	s.backend.setDial(func(ctx context.Context, _ string, _ int) (net.Conn, error) {
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, "tcp", ln.Addr().String())
+		if err != nil {
+			return nil, err
+		}
+		pod, err := ln.Accept()
+		if err != nil {
+			return nil, err
+		}
+		s.t.Cleanup(func() { pod.Close() })
+		pods <- pod
+		return conn, nil
+	})
+	return pods
+}
+
 // next returns the pod's end of the next connection dialled.
 func next(t *testing.T, pods <-chan net.Conn) net.Conn {
 	t.Helper()
@@ -499,15 +525,88 @@ func TestForwardEndsWhenRunEnds(t *testing.T) {
 		}
 	})
 
+	rec := s.record(id)
+	rec.State = Stopped
+	s.put(rec)
 	s.r.releaseCtl(s.r.ctl(id), id)
 	waitClosed(t, idlePod)
 	within(t, "the end of the stalled stream", func() { <-stopped })
-	if status := idle.exit(); status != 0 {
-		t.Errorf("exit %d, stderr %q; want 0", status, idle.stderr.String())
+	if status := idle.exit(); status != 1 {
+		t.Errorf("exit %d, stderr %q; want 1", status, idle.stderr.String())
 	}
-	if status := stalled.exit(); status != 0 {
-		t.Errorf("the stalled client's exit %d; want 0", status)
+	// The reason reaches a stalled client once it reads again.
+	within(t, "reading what the stalled client was sent", func() { _, _ = io.Copy(io.Discard, stalled.stdout) })
+	if status := stalled.exit(); status != 1 {
+		t.Errorf("the stalled client's exit %d; want 1", status)
 	}
+}
+
+// A stream cut short is told from one the pod ended: only the latter exits 0.
+func TestForwardTellsAStreamCutShort(t *testing.T) {
+	t.Parallel()
+	end := func(s *sshRig, id string) {
+		rec := s.record(id)
+		rec.State, rec.Reason = Stopped, "Idle"
+		s.put(rec)
+	}
+	for name, tc := range map[string]struct {
+		cut    func(t *testing.T, s *sshRig, id string, pod *net.TCPConn)
+		status int
+		stderr string // RUN stands for the run's ID
+		logged string
+	}{
+		"the pod ends the stream": {
+			cut: func(t *testing.T, _ *sshRig, _ string, pod *net.TCPConn) { pod.Close() },
+		},
+		"the pod's connection breaks": {
+			cut:    func(t *testing.T, _ *sshRig, _ string, pod *net.TCPConn) { breakOff(t, pod) },
+			status: 1, stderr: "the connection to port 8000 of run RUN broke\n", logged: "connection reset by peer",
+		},
+		"the run ends": {
+			cut: func(_ *testing.T, s *sshRig, id string, _ *net.TCPConn) {
+				end(s, id)
+				s.r.releaseCtl(s.r.ctl(id), id)
+			},
+			status: 1, stderr: "run RUN has ended\n", logged: "run RUN has ended",
+		},
+		// Stopping a run makes the warden close its streams, before the
+		// runner lets go of the run.
+		"the run ends and the warden closes the stream": {
+			cut: func(_ *testing.T, s *sshRig, id string, pod *net.TCPConn) {
+				end(s, id)
+				pod.Close()
+			},
+			status: 1, stderr: "run RUN has ended\n", logged: "run RUN has ended",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newSSHRig(t)
+			id := s.servingRun(Running)
+			pods := s.tcpPods()
+			f := s.startForward(s.client, id)
+			f.ready()
+			pod := next(t, pods)
+			send(t, pod, f.stdout, "half a reply")
+			tc.cut(t, s, id, pod.(*net.TCPConn))
+			status := f.exit()
+			if want := strings.ReplaceAll(tc.stderr, "RUN", id); status != tc.status || f.stderr.String() != want {
+				t.Errorf("exit %d, stderr %q; want %d and %q", status, f.stderr.String(), tc.status, want)
+			}
+			if want := strings.ReplaceAll(tc.logged, "RUN", id); !strings.Contains(s.logs.String(), want) {
+				t.Errorf("the log lacks %q:\n%s", want, s.logs.String())
+			}
+		})
+	}
+}
+
+// breakOff resets conn, as the kernel does for a peer that has gone.
+func breakOff(t *testing.T, conn *net.TCPConn) {
+	t.Helper()
+	if err := conn.SetLinger(0); err != nil {
+		t.Error(err)
+	}
+	conn.Close()
 }
 
 func TestForwardEndsWhenClientGoes(t *testing.T) {

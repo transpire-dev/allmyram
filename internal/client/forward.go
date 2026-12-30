@@ -406,22 +406,25 @@ func (w *forwarder) accept(ctx context.Context, ln net.Listener) {
 
 // carry copies both ways between local and the run until the run's server has
 // sent everything, either side breaks, or ctx is done. Local's end of stream
-// is passed on, and the reply still flows. When the connection to the runner
-// is lost, local is reset, so that a reply cut short doesn't look complete.
+// is passed on, and the reply still flows. Only carry closes local, and
+// resets it unless the runner said the reply is complete, so that one cut
+// short doesn't look so.
 func (w *forwarder) carry(ctx context.Context, local *net.TCPConn) {
-	defer local.Close()
+	complete := false
+	defer func() {
+		if !complete {
+			_ = local.SetLinger(0) // so that Close resets the connection
+		}
+		local.Close()
+	}()
 	s, err := w.open(ctx, w.c.forwardOpenTimeout)
 	if err != nil {
-		var no forwardRefusal
-		if errors.As(err, &no) && no.status != forwardNotReady && no.reason != w.endedReason() {
-			w.say("closed a connection: %s", no.reason)
-		}
-		w.checkSoon()
+		w.closing(err)
 		return
 	}
 	defer s.sess.Close()
 	defer context.AfterFunc(ctx, func() {
-		local.Close()
+		_ = local.SetDeadline(time.Now()) // ends the copies
 		s.sess.Close()
 	})()
 	w.tasks.Go(func() {
@@ -434,14 +437,27 @@ func (w *forwarder) carry(ctx context.Context, local *net.TCPConn) {
 	if _, err := io.Copy(local, s.out); err != nil {
 		return // local broke off
 	}
-	// The stream also ends when the connection to the runner is lost, and
-	// only the forward's exit status tells that from the end of the reply.
-	if err := s.sess.Wait(); err != nil && !errors.As(err, new(*ssh.ExitError)) {
-		_ = local.SetLinger(0) // so that Close resets the connection
+	// However the stream was cut short it ends like this; only the forward's
+	// exit status says that the reply is complete.
+	if err := w.wait(s); err != nil {
+		w.closing(err)
+		return
 	}
+	complete = true
 }
 
-// forwardRefusal is the runner's answer to a forward it did not make.
+// closing says why a connection is closed, if that is news, and has watch ask
+// how the run stands.
+func (w *forwarder) closing(err error) {
+	var no forwardRefusal
+	if errors.As(err, &no) && no.status != forwardNotReady && no.reason != w.endedReason() {
+		w.say("closed a connection: %s", no.reason)
+	}
+	w.checkSoon()
+}
+
+// forwardRefusal is the runner's answer to a forward it did not make, or
+// could not carry to its end.
 type forwardRefusal struct {
 	status int
 	reason string
@@ -456,9 +472,25 @@ var errNoAnswer = errors.New("the runner did not answer in time")
 // forwardStream is a connection to the run's port: a session whose stdin and
 // stdout carry it.
 type forwardStream struct {
-	sess *ssh.Session
-	in   io.WriteCloser
-	out  io.Reader
+	sess   *ssh.Session
+	in     io.WriteCloser
+	out    io.Reader
+	stderr *bytes.Buffer // may be read once wait has returned
+}
+
+// wait returns how the runner's forward command ended: nil for exit status 0,
+// a forwardRefusal for any other, or an error saying the connection was lost.
+func (w *forwarder) wait(s *forwardStream) error {
+	err := s.sess.Wait()
+	if err == nil {
+		return nil
+	}
+	var exit *ssh.ExitError
+	if errors.As(err, &exit) {
+		reason := cmp.Or(strings.TrimSpace(s.stderr.String()), fmt.Sprintf("exit status %d", exit.ExitStatus()))
+		return forwardRefusal{status: exit.ExitStatus(), reason: version.AddLocal(reason)}
+	}
+	return fmt.Errorf("lost the connection to %s: %w", w.c.member(), err)
 }
 
 // open connects to the run's port over the held connection. It waits up to
@@ -526,15 +558,14 @@ func (w *forwarder) startStream(ctx context.Context, client *ssh.Client) (_ *for
 	}()
 	stop := context.AfterFunc(ctx, func() { sess.Close() })
 	defer stop()
-	s := &forwardStream{sess: sess}
+	s := &forwardStream{sess: sess, stderr: new(bytes.Buffer)}
 	if s.in, err = sess.StdinPipe(); err != nil {
 		return nil, err
 	}
 	if s.out, err = sess.StdoutPipe(); err != nil {
 		return nil, err
 	}
-	var stderr bytes.Buffer
-	sess.Stderr = &limitedBuffer{buf: &stderr, max: 64 << 10}
+	sess.Stderr = &limitedBuffer{buf: s.stderr, max: 64 << 10}
 	if err := sess.Start(fmt.Sprintf("forward %s %d", w.runID, w.port)); err != nil {
 		return nil, err
 	}
@@ -546,14 +577,8 @@ func (w *forwarder) startStream(ctx context.Context, client *ssh.Client) (_ *for
 	if n > 0 {
 		return nil, forwardRefusal{status: 1, reason: fmt.Sprintf("%s sent an unrecognised answer %q", w.c.member(), answer[:n])}
 	}
-	err = sess.Wait()
-	var exit *ssh.ExitError
-	switch {
-	case errors.As(err, &exit):
-		reason := cmp.Or(strings.TrimSpace(stderr.String()), fmt.Sprintf("exit status %d", exit.ExitStatus()))
-		return nil, forwardRefusal{status: exit.ExitStatus(), reason: version.AddLocal(reason)}
-	case err == nil:
-		return nil, forwardRefusal{status: 1, reason: fmt.Sprintf("%s ended the forward without an answer", w.c.member())}
+	if err := w.wait(s); err != nil {
+		return nil, err
 	}
-	return nil, fmt.Errorf("lost the connection to %s: %w", w.c.member(), err)
+	return nil, forwardRefusal{status: 1, reason: fmt.Sprintf("%s ended the forward without an answer", w.c.member())}
 }

@@ -101,9 +101,45 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 		return err // the client has gone
 	}
 	stamp := &useStamp{r: r, runID: id, last: asked}
-	relayForward(ctx, s, pod, stamp.moved)
+	eof, podErr := relayForward(ctx, s, pod, stamp.moved)
+	if err := r.cutShort(ctl, id, port, eof, podErr); err != nil {
+		log.Info("forward cut short", "err", err, "pod_err", podErr)
+		return err
+	}
 	return nil
 }
+
+// cutShort returns why a forward's stream ended before the pod had sent
+// everything, in words fit for the client; nil if the pod ended it (eof), or
+// if the client has gone, which leaves nobody to tell. podErr is how reading
+// from the pod failed.
+func (r *Runner) cutShort(ctl *runCtl, runID string, port int, eof bool, podErr error) error {
+	released := false
+	select {
+	case <-ctl.done:
+		released = true
+	default:
+	}
+	if !eof && podErr == nil && !released {
+		return nil
+	}
+	gone := r.checkGoing(runID)
+	switch {
+	case errors.As(gone, new(runEndedError)):
+		// Stopping a run closes its streams as if the pod had ended them.
+		return gone
+	case podErr != nil:
+		return fmt.Errorf("the connection to port %d of run %s broke", port, runID)
+	case !eof:
+		return gone
+	}
+	return nil
+}
+
+// runEndedError is a run, by its ID, whose record says it has ended.
+type runEndedError string
+
+func (e runEndedError) Error() string { return fmt.Sprintf("run %s has ended", string(e)) }
 
 // checkGoing returns nil while this process owns the run and its record says
 // it is active, or else why not, in words fit for the client. Only a record
@@ -116,7 +152,7 @@ func (r *Runner) checkGoing(runID string) error {
 	case err != nil:
 		return err
 	case !active(rec.State):
-		return fmt.Errorf("run %s has ended", runID)
+		return runEndedError(runID)
 	case !owned:
 		return fmt.Errorf("this runner is not looking after run %s, and has no record of its end", runID)
 	}
@@ -158,11 +194,13 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, po
 // relayForward copies both ways between the session and pod until the pod has
 // sent everything or ctx ends. The client's end of stream is passed on, and
 // the pod's reply still flows; the warden closes a stream left silent after
-// that. moved is called after each write that carried bytes.
+// that. moved is called after each write that carried bytes. eof says that the
+// pod ended its side of the stream; podErr is how reading from it failed. With
+// neither, the client has gone or ctx is done.
 //
 // It does not wait for a copy blocked on the client: the session's channel
 // closes once the command returns, which ends it.
-func relayForward(ctx context.Context, s sshsrv.Session, pod net.Conn, moved func()) {
+func relayForward(ctx context.Context, s sshsrv.Session, pod net.Conn, moved func()) (eof bool, podErr error) {
 	go func() {
 		if _, err := io.Copy(movingWriter{pod, moved}, s.Stdin()); err != nil {
 			return // the pod takes no more, but may still be replying
@@ -173,15 +211,40 @@ func relayForward(ctx context.Context, s sshsrv.Session, pod net.Conn, moved fun
 			_ = pod.Close() // the only way left to tell the pod
 		}
 	}()
+	from := &endNotingReader{r: pod}
 	replied := make(chan struct{})
 	go func() {
 		defer close(replied)
-		_, _ = io.Copy(movingWriter{s.Stdout(), moved}, pod)
+		_, _ = io.Copy(movingWriter{s.Stdout(), moved}, from)
 	}()
 	select {
 	case <-replied:
 	case <-ctx.Done():
+		select {
+		case <-replied: // both at once: the pod's end is the better answer
+		default:
+			return false, nil
+		}
 	}
+	if from.end == io.EOF {
+		return true, nil
+	}
+	return false, from.end
+}
+
+// endNotingReader keeps the error that ended its reads, which io.Copy does
+// not tell from one of its writer's.
+type endNotingReader struct {
+	r   io.Reader
+	end error
+}
+
+func (e *endNotingReader) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil {
+		e.end = err
+	}
+	return n, err
 }
 
 // movingWriter calls moved after each write that carried bytes.
