@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"slices"
@@ -437,6 +438,97 @@ func TestDialEndsAtStop(t *testing.T) {
 	}
 	wantClosed(t, conn, "the runner's connection")
 	wantClosed(t, pod, "the pod's connection")
+}
+
+// heldRemoveCRI is a containerd that, asked to remove a pod, says so on
+// removing and waits for proceed. With err set the removal then fails.
+type heldRemoveCRI struct {
+	*fakeCRI
+	removing, proceed chan struct{}
+	err               error
+}
+
+func (c heldRemoveCRI) RemovePod(ctx context.Context, id string) error {
+	c.removing <- struct{}{}
+	select {
+	case <-c.proceed:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	if c.err != nil {
+		return c.err
+	}
+	return c.fakeCRI.RemovePod(ctx, id)
+}
+
+// A Dial can still find the pod after Stop has cancelled what was in
+// progress; it must end with the pod's removal, even one that fails.
+func TestDialDuringStopEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		removeErr error
+	}{{"pod removed", nil}, {"removal failed", errFake}} {
+		t.Run(tc.name, func(t *testing.T) {
+			port, accepted := heldPod(t)
+			held := heldRemoveCRI{removing: make(chan struct{}, 1), proceed: make(chan struct{}), err: tc.removeErr}
+			client, run, _ := dialServer(t, func(s *server) {
+				held.fakeCRI = s.cri.(*fakeCRI)
+				s.cri = held
+				s.dialDrain = time.Hour
+			})
+			stopped := make(chan error, 1)
+			go func() {
+				_, err := client.Stop(boundedCtx(t), run)
+				stopped <- err
+			}()
+			waitSignal(t, held.removing, "Stop to reach the pod's removal")
+			conn, err := client.Dial(boundedCtx(t), run, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			pod := waitSignal(t, accepted, "the pod to accept")
+			close(held.proceed)
+			if err := waitSignal(t, stopped, "Stop to return"); (err != nil) != (tc.removeErr != nil) {
+				t.Errorf("Stop: %v, want the removal's result, %v", err, tc.removeErr)
+			}
+			wantClosed(t, conn, "the runner's connection")
+			wantClosed(t, pod, "the pod's connection")
+		})
+	}
+}
+
+// A preview's server that is not up yet is no news; a warden that cannot
+// dial is. The test's log leaves out Debug lines.
+func TestDialFailureLogLevel(t *testing.T) {
+	refused := connectError(syscall.ECONNREFUSED)
+	for _, tc := range []struct {
+		name   string
+		tweak  func(*server)
+		logged bool
+	}{
+		{"nothing listening", func(s *server) {
+			s.connectPod = func(context.Context, string) (*net.TCPConn, error) { return nil, refused }
+		}, false},
+		{"not shown confined", func(s *server) {
+			s.probeConfinement = func(context.Context) error { return refused }
+		}, true},
+		{"containerd failed", func(s *server) { s.cri.(*fakeCRI).listErr = errFake }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := &logBuffer{}
+			client, run, _ := dialServer(t, func(s *server) {
+				s.log = slog.New(slog.NewTextHandler(logs, nil))
+				tc.tweak(s)
+			})
+			if _, err := client.Dial(boundedCtx(t), run, 8000); err == nil {
+				t.Fatal("Dial succeeded")
+			}
+			if got := strings.Contains(logs.String(), `level=WARN msg="dial failed" run_id=`+run); got != tc.logged {
+				t.Errorf("logged a warning: %v, want %v:\n%s", got, tc.logged, logs)
+			}
+		})
+	}
 }
 
 func TestDialCheck(t *testing.T) {

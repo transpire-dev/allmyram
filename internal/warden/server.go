@@ -436,12 +436,12 @@ func (s *server) isCreating(runID string) bool {
 	return len(s.creating[runID]) > 0
 }
 
-// cancelInFlight cancels every Create, Start, Healthcheck and Dial of runID
-// in progress.
-func (s *server) cancelInFlight(runID string) {
+// cancelInFlight cancels every operation on runID in progress that sets, of
+// s.creating and s.operating, hold.
+func (s *server) cancelInFlight(runID string, sets ...map[string]map[*int]context.CancelFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, set := range []map[string]map[*int]context.CancelFunc{s.creating, s.operating} {
+	for _, set := range sets {
 		for _, cancel := range set[runID] {
 			cancel()
 		}
@@ -1047,7 +1047,7 @@ func (s *server) doStop(ctx context.Context, runID string) (StopResponse, error)
 	if !runIDPattern.MatchString(runID) {
 		return StopResponse{}, fmt.Errorf("warden: run id %q is not of the form r-<16 hex digits>", runID)
 	}
-	s.cancelInFlight(runID)
+	s.cancelInFlight(runID, s.creating, s.operating)
 	defer s.lockRun(runID)()
 	s.mu.Lock()
 	delete(s.usageWarned, runID)
@@ -1060,9 +1060,16 @@ func (s *server) doStop(ctx context.Context, runID string) (StopResponse, error)
 	// containerd says now is what the job's container came to.
 	resp := StopResponse{JobStarted: s.jobStarted(ctx, runID, pods)}
 	for _, id := range pods {
-		if err := s.cri.RemovePod(ctx, id); err != nil {
-			return resp, err
+		if err = s.cri.RemovePod(ctx, id); err != nil {
+			break
 		}
+	}
+	// Again, for a Dial that came after the first time: it does not take the
+	// run's lock, so it may have found a pod that is now gone. One that comes
+	// later finds none.
+	s.cancelInFlight(runID, s.operating)
+	if err != nil {
+		return resp, err
 	}
 	usage, err := s.stopRest(ctx, runID)
 	resp.Usage = usage

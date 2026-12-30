@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strconv"
 	"strings"
@@ -101,9 +102,13 @@ func (s *server) dial(ctx context.Context, client *net.UnixConn, fromClient io.R
 	pod, err := s.dialPod(ctx, r)
 	var resp DialResponse
 	if err != nil {
-		// Taken often, while a preview's server is still starting.
-		s.log.Debug("dial failed", "run_id", r.RunID, "port", r.Port, "err", err)
 		resp = DialResponse{Error: err.Error(), Detail: refusalDetail(err)}
+		level := slog.LevelWarn
+		if resp.Detail == fmt.Sprintf(NothingListeningDetail, r.Port) {
+			// Taken often, while a preview's server is still starting.
+			level = slog.LevelDebug
+		}
+		s.log.Log(ctx, level, "dial failed", "run_id", r.RunID, "port", r.Port, "err", err)
 	} else {
 		defer pod.Close()
 	}
