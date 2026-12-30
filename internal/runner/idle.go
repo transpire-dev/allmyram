@@ -36,11 +36,22 @@ func (r *Runner) idleStopAt(runID string) time.Time {
 	return from.Add(c.idle)
 }
 
+// timeLimit fires when a run's time limit has run out.
+type timeLimit struct {
+	at    time.Time // keeps its monotonic reading
+	timer *time.Timer
+}
+
+func (r *Runner) newTimeLimit(limit time.Duration) *timeLimit {
+	// The clock is read first, so at has passed once the timer fires.
+	at := r.now().Add(limit)
+	return &timeLimit{at: at, timer: time.NewTimer(limit)}
+}
+
 // idleTimer fires when a run's idle clock may have run out. Uses don't touch
 // it: whoever receives from fired calls ranOut, which sets it again if the
 // run was used meanwhile. A nil idleTimer, a batch run's, never fires.
 type idleTimer struct {
-	r     *Runner
 	runID string
 	idle  time.Duration
 	timer *time.Timer
@@ -53,7 +64,7 @@ func (r *Runner) newIdleTimer(ctl *runCtl, runID string) *idleTimer {
 	if stopAt.IsZero() {
 		return nil
 	}
-	return &idleTimer{r: r, runID: runID, idle: ctl.idle, timer: time.NewTimer(stopAt.Sub(r.now()))}
+	return &idleTimer{runID: runID, idle: ctl.idle, timer: time.NewTimer(stopAt.Sub(r.now()))}
 }
 
 func (t *idleTimer) fired() <-chan time.Time {
@@ -69,20 +80,28 @@ func (t *idleTimer) stop() {
 	}
 }
 
-// ranOut returns, once the timer has fired, how a run that has gone unused
-// for its idle length ends. For a run used since, it sets the timer for the
-// new stop and returns nil.
-func (t *idleTimer) ranOut() *outcome {
-	// The time is read first, so a use that lands meanwhile counts.
-	now := t.r.now()
-	left := t.r.idleStopAt(t.runID).Sub(now)
-	if left > 0 {
-		t.timer.Reset(left)
-		return nil
+// ranOut returns, once limit's timer or idle's has fired, how the run ends:
+// as the cutoff that came first says, whichever timer was noticed, since both
+// may have fired by then. The time limit is the ceiling, so it wins a tie. For
+// a run used since the idle timer was set, and still within its time limit,
+// it sets that timer for the new stop and returns nil.
+func (r *Runner) ranOut(limit *timeLimit, idle *idleTimer) *outcome {
+	if idle == nil {
+		return &outcomeTimedOut
 	}
-	o := outcomeIdle
-	o.detail = "nothing used a forward for " + shortDuration(t.idle)
-	return &o
+	// The time is read first, so a use that lands meanwhile counts.
+	now := r.now()
+	stopAt := r.idleStopAt(idle.runID)
+	switch {
+	case !stopAt.After(now) && stopAt.Before(limit.at):
+		o := outcomeIdle
+		o.detail = "nothing used a forward for " + shortDuration(idle.idle)
+		return &o
+	case !limit.at.After(now):
+		return &outcomeTimedOut
+	}
+	idle.timer.Reset(stopAt.Sub(now))
+	return nil
 }
 
 // shortDuration writes d as a person would give it: 30m, where

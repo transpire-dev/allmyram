@@ -540,7 +540,7 @@ var (
 	outcomeStartFailed = outcome{state: Stopped, reason: "StartFailed", exitCode: -1}
 	outcomeTimedOut    = outcome{state: Exited, reason: "TimedOut", exitCode: -1}
 	// outcomeIdle ends a serving run that nothing has used a forward to for
-	// its idle length (see idleTimer.ranOut, which adds the detail).
+	// its idle length (see ranOut, which adds the detail).
 	outcomeIdle = outcome{state: Stopped, reason: "Idle", exitCode: -1}
 	// outcomeDiskFull ends a run because the data filesystem fell under its
 	// free-space floor.
@@ -1624,15 +1624,15 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 	defer r.monitors.Done()
 	defer r.releaseCtl(ctl, runID)
 	if end == nil {
-		deadline := time.NewTimer(limit)
-		defer deadline.Stop()
+		deadline := r.newTimeLimit(limit)
+		defer deadline.timer.Stop()
 		idle := r.newIdleTimer(ctl, runID)
 		defer idle.stop()
 		if waiting != nil {
-			end = r.awaitServices(ctl, *waiting, deadline.C, idle)
+			end = r.awaitServices(ctl, *waiting, deadline, idle)
 		}
 		if end == nil {
-			end = r.watch(ctl, runID, deadline.C, idle)
+			end = r.watch(ctl, runID, deadline, idle)
 		}
 	}
 	r.retryEnd(&ending{native: ctl.native, runID: runID, podIP: podIP, o: *end, unstarted: !ctl.created})
@@ -1641,7 +1641,7 @@ func (r *Runner) monitor(ctl *runCtl, runID, podIP string, limit time.Duration, 
 // watch polls a running run's status until it ends, runs out of time (when
 // deadline fires), goes unused for its idle length, is cancelled or the
 // runner shuts down, and returns how it ended.
-func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time, idle *idleTimer) *outcome {
+func (r *Runner) watch(ctl *runCtl, runID string, deadline *timeLimit, idle *idleTimer) *outcome {
 	tick := time.NewTicker(r.poll)
 	defer tick.Stop()
 	// Probes of the job run beside the polls and end with the watch: they
@@ -1655,10 +1655,10 @@ func (r *Runner) watch(ctl *runCtl, runID string, deadline <-chan time.Time, idl
 		select {
 		case <-r.ctx.Done():
 			return &outcomeRunnerRestarted
-		case <-deadline:
-			return &outcomeTimedOut
+		case <-deadline.timer.C:
+			return r.ranOut(deadline, idle)
 		case <-idle.fired():
-			if o := idle.ranOut(); o != nil {
+			if o := r.ranOut(deadline, idle); o != nil {
 				return o
 			}
 			continue

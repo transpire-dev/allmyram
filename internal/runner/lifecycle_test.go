@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -2848,12 +2849,14 @@ func TestUseAsIdleTimerFires(t *testing.T) {
 		ctl := g.r.newCtl(id, false, 0)
 		defer g.r.releaseCtl(ctl, id)
 		g.r.startIdleClock(id, 2*time.Minute)
+		limit := g.r.newTimeLimit(time.Hour)
+		defer limit.timer.Stop()
 		timer := g.r.newIdleTimer(ctl, id)
 		defer timer.stop()
 
 		<-timer.fired()
 		g.r.used(id, time.Now())
-		if timer.ranOut() != nil {
+		if g.r.ranOut(limit, timer) != nil {
 			t.Fatal("the clock ran out though the run had just been used")
 		}
 		reset := time.Now()
@@ -2861,7 +2864,7 @@ func TestUseAsIdleTimerFires(t *testing.T) {
 		if got := time.Since(reset); got != 2*time.Minute {
 			t.Errorf("the timer fired again after %v, want 2m", got)
 		}
-		if timer.ranOut() == nil {
+		if g.r.ranOut(limit, timer) == nil {
 			t.Error("the clock did not run out though nothing used the run")
 		}
 	})
@@ -2926,6 +2929,106 @@ func TestTimeLimitStillCeiling(t *testing.T) {
 			t.Errorf("ended after %v, want the 5m time limit", got)
 		}
 	})
+}
+
+// cutoffCases are the last use of a run with a five-minute time limit and a
+// two-minute idle length, and how the run must end once both have passed.
+var cutoffCases = map[string]struct {
+	lastUse time.Duration
+	reason  string
+}{
+	"the time limit came first": {3*time.Minute + time.Millisecond, "TimedOut"},
+	"both came at once":         {3 * time.Minute, "TimedOut"},
+	"the idle clock came first": {3*time.Minute - time.Millisecond, "Idle"},
+}
+
+// A monitor held up past both cutoffs reports the one that came first,
+// whichever of them it noticed.
+func TestIdleOrTimeLimitWhicheverCameFirst(t *testing.T) {
+	t.Parallel()
+	for where, jobFor := range map[string]func(*testRig) job.Job{
+		"running":              func(*testRig) job.Job { return testJob() },
+		"waiting for services": (*testRig).waitForever,
+	} {
+		for name, tc := range cutoffCases {
+			t.Run(where+", "+name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					g := idleRig(t)
+					// The first look at the clock once the run is going, as
+					// the idle timer first fires, takes until minute six.
+					var stall atomic.Bool
+					var wake time.Time
+					g.r.now = func() time.Time {
+						if stall.CompareAndSwap(true, false) {
+							time.Sleep(time.Until(wake))
+						}
+						return time.Now()
+					}
+					j := jobFor(g)
+					j.TimeLimit = 5 * time.Minute
+					id, answered := g.submitServing(j, 2*time.Minute)
+					synctest.Wait() // until the monitor has set its timers
+					wake = answered.Add(6 * time.Minute)
+					stall.Store(true)
+					time.Sleep(tc.lastUse)
+					g.r.used(id, time.Now())
+					time.Sleep(10 * time.Minute)
+					synctest.Wait()
+					if rec := g.record(id); rec.Reason != tc.reason {
+						t.Errorf("the run ended %s (%s) at %v, want %s", rec.Reason, rec.State, rec.Finished.Sub(answered), tc.reason)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A slow status answer can keep watch from its timers until both have fired,
+// and it then sees them in no particular order: hence many runs.
+func TestIdleAndTimeLimitPassDuringStatus(t *testing.T) {
+	t.Parallel()
+	for name, tc := range cutoffCases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := idleRig(t)
+				start := time.Now()
+				g.backend.onStatus = func(string) {
+					if time.Since(start) > 4*time.Minute+30*time.Second {
+						time.Sleep(time.Until(start.Add(6 * time.Minute)))
+					}
+				}
+				j := testJob()
+				j.TimeLimit = 5 * time.Minute
+				repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+				var ids []string
+				for range 8 {
+					id, err := g.r.Submit(t.Context(), SubmitRequest{Job: j, Repo: repo, Snapshot: snap, Serve: &Serve{Ports: []int{servedPort}, Idle: 2 * time.Minute}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids = append(ids, id)
+				}
+				if d := time.Since(start); d != 0 {
+					t.Fatalf("submitting took %v of the bubble's time", d)
+				}
+				for _, at := range []time.Duration{90 * time.Second, tc.lastUse} {
+					time.Sleep(time.Until(start.Add(at)))
+					for _, id := range ids {
+						g.r.used(id, time.Now())
+					}
+				}
+				time.Sleep(10 * time.Minute)
+				synctest.Wait()
+				got := map[string]int{}
+				for _, id := range ids {
+					got[g.record(id).Reason]++
+				}
+				if got[tc.reason] != len(ids) {
+					t.Errorf("runs ended %v, want every one %s", got, tc.reason)
+				}
+			})
+		})
+	}
 }
 
 func TestIdleDoesNotPublishPads(t *testing.T) {

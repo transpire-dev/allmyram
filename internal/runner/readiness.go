@@ -28,7 +28,7 @@ import (
 // Every backend call is made under a context that ends on Cancel, on the
 // runner shutting down, when deadline fires or when the idle clock runs out,
 // so none of them can hold the run past its time limit or its idle length.
-func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline <-chan time.Time, idle *idleTimer) *outcome {
+func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline *timeLimit, idle *idleTimer) *outcome {
 	// ctl.createCtx ends on Cancel and on shutdown.
 	ctx, cancel := context.WithCancel(ctl.createCtx)
 	defer cancel()
@@ -43,10 +43,10 @@ func (r *Runner) awaitServices(ctl *runCtl, rec Record, deadline <-chan time.Tim
 		defer close(watched)
 		for stopped == nil {
 			select {
-			case <-deadline:
-				stopped = &outcomeTimedOut
+			case <-deadline.timer.C:
+				stopped = r.ranOut(deadline, idle)
 			case <-idle.fired():
-				stopped = idle.ranOut()
+				stopped = r.ranOut(deadline, idle)
 			case <-ctl.diskFull:
 				stopped = &outcomeDiskFull
 			case <-stopWatching:
