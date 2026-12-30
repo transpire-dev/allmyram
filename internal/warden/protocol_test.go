@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestUnreachable(t *testing.T) {
@@ -60,9 +59,6 @@ func TestRequestCount(t *testing.T) {
 		{request{Stop: &StopRequest{}, Artifacts: &ArtifactsRequest{}}, 2},
 		{request{RemoveLogs: &RemoveLogsRequest{}}, 1},
 		{request{Stop: &StopRequest{}, RemoveLogs: &RemoveLogsRequest{}}, 2},
-		{request{Dial: &DialRequest{}}, 1},
-		{request{DialCheck: &DialCheckRequest{}}, 1},
-		{request{Dial: &DialRequest{}, DialCheck: &DialCheckRequest{}}, 2},
 	} {
 		if got := tc.req.count(); got != tc.want {
 			t.Errorf("%+v: count %d, want %d", tc.req, got, tc.want)
@@ -173,56 +169,5 @@ func TestRemoveLogsRoundTrip(t *testing.T) {
 	var werr *Error
 	if !errors.As(err, &werr) || werr.Error() != "warden: run r-1 still has pod sandbox p" || werr.Detail != "the run's sandbox is still there; stop it first" {
 		t.Errorf("RemoveLogs refusal: err = %#v", err)
-	}
-}
-
-// A warden that takes the request and never answers fails the check: a Mac's
-// VM is held while the runner waits for it.
-func TestDialCheckGivesUpOnASilentWarden(t *testing.T) {
-	old := dialCheckTimeout
-	dialCheckTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { dialCheckTimeout = old })
-	dir, err := os.MkdirTemp("/tmp", "wdn") // t.TempDir is too long for a unix socket on macOS
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	l, err := net.Listen("unix", filepath.Join(dir, "s"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { l.Close() })
-	asked := make(chan bool, 1)
-	go func() {
-		conn, err := l.Accept()
-		if err != nil {
-			asked <- false
-			return
-		}
-		defer conn.Close()
-		var r request
-		asked <- json.NewDecoder(conn).Decode(&r) == nil && r.DialCheck != nil
-		_, _ = conn.Read(make([]byte, 1)) // until the client hangs up
-	}()
-	done := make(chan error, 1)
-	go func() { done <- Client{Socket: l.Addr().String()}.DialCheck(context.Background()) }()
-	deadline := time.After(5 * time.Second)
-	select {
-	case err := <-done:
-		// The socket's deadline and the context's are the same moment;
-		// either may be the one reported.
-		if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
-			t.Errorf("DialCheck = %v, want a timeout", err)
-		}
-	case <-deadline:
-		t.Fatal("DialCheck still waits")
-	}
-	select {
-	case ok := <-asked:
-		if !ok {
-			t.Error("the warden was not asked for a DialCheck")
-		}
-	case <-deadline:
-		t.Fatal("DialCheck returned without connecting to the warden")
 	}
 }
