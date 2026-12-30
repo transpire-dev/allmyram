@@ -239,11 +239,13 @@ allmyram cancel --runner smaug "$id"
   same [pads](#keep-caches-between-jobs). A preview starts from the pads that
   job published. A preview that is cancelled or stopped as unused publishes
   none of its own.
-- If the run stops while you are still looking, it sat unused for its idle
-  length, 30 minutes unless you pass `--idle`, or reached its time limit,
-  normally 2 hours; raise `--idle` or `--time-limit`. Only traffic through a
-  forward counts as use, so a `forward` with no browser talking to it does
-  not keep the run alive, and a tab that polls does.
+- If the run stops while you are still looking, read how it ended before you
+  change anything. `Idle` means it sat unused for its idle length, 30 minutes
+  unless you pass `--idle`: raise that. A new connection, and bytes moving on
+  one, count as use; a `forward` with no browser talking to it does not.
+  `TimedOut` means the time limit, normally 2 hours: raise `--time-limit`.
+  `Completed` or `Error` means the server itself exited: read its output with
+  `allmyram attach`.
 
 `forward` says how the run ended and exits; for one stopped as unused the
 status is 122, and Hoard shows the run as **stopped: unused**. The
