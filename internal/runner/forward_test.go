@@ -1,0 +1,559 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package runner
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"regexp"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"allmyram.org/internal/warden"
+	"allmyram.org/job"
+)
+
+const servedPort = 8000
+
+// servingRun records a run in state that the rig's client submitted and that
+// serves servedPort. This process owns it while it is active.
+func (s *sshRig) servingRun(state State) string {
+	s.t.Helper()
+	rec := Record{
+		RunID: job.NewRunID(), State: state, Job: testJob(), Created: time.Now().UTC(),
+		ClientKeyID: ssh.FingerprintSHA256(s.clientKey),
+		Serve:       &Serve{Ports: []int{servedPort}, Idle: 30 * time.Minute},
+	}
+	s.put(rec)
+	if active(state) {
+		s.r.newCtl(rec.RunID, false, 0)
+	}
+	return rec.RunID
+}
+
+func (s *sshRig) put(rec Record) {
+	s.t.Helper()
+	if err := s.r.store.Put(rec); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// pipePods makes each Dial answer with one end of a net.Pipe, and returns
+// the pods' ends in the order dialled.
+func (s *sshRig) pipePods() <-chan net.Conn {
+	pods := make(chan net.Conn, maxForwardsPerRun+1)
+	s.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+		runnerEnd, podEnd := net.Pipe()
+		s.t.Cleanup(func() { podEnd.Close() })
+		pods <- podEnd
+		return runnerEnd, nil
+	})
+	return pods
+}
+
+// next returns the pod's end of the next connection dialled.
+func next(t *testing.T, pods <-chan net.Conn) net.Conn {
+	t.Helper()
+	select {
+	case pod := <-pods:
+		return pod
+	case <-time.After(5 * time.Second):
+		t.Fatal("no pod was dialled within 5s")
+		return nil
+	}
+}
+
+// forwardStream is a client's end of a forward under way.
+type forwardStream struct {
+	t      *testing.T
+	sess   *ssh.Session
+	stdin  io.WriteCloser
+	stdout *bufio.Reader
+	stderr *logBuffer
+}
+
+func (s *sshRig) startForward(client *ssh.Client, id string) *forwardStream {
+	s.t.Helper()
+	sess, err := client.NewSession()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { sess.Close() })
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	f := &forwardStream{t: s.t, sess: sess, stdin: stdin, stdout: bufio.NewReader(stdout), stderr: &logBuffer{}}
+	sess.Stderr = f.stderr
+	if err := sess.Start(forwardCommand(id, servedPort)); err != nil {
+		s.t.Fatal(err)
+	}
+	return f
+}
+
+func forwardCommand(id string, port int) string { return fmt.Sprintf("forward %s %d", id, port) }
+
+// within fails the test if f has not returned in a few seconds.
+func within(t *testing.T, what string, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s did not happen within 5s", what)
+	}
+}
+
+// ready reads the line that says the pod accepted the connection.
+func (f *forwardStream) ready() {
+	f.t.Helper()
+	within(f.t, "the ok line", func() {
+		if line, err := f.stdout.ReadString('\n'); line != "ok\n" || err != nil {
+			f.t.Errorf("first line %q, %v (stderr %q), want ok", line, err, f.stderr.String())
+		}
+	})
+}
+
+// exit waits for the command to end and returns its status.
+func (f *forwardStream) exit() (status int) {
+	f.t.Helper()
+	within(f.t, "the forward's end", func() {
+		err := f.sess.Wait()
+		var ee *ssh.ExitError
+		switch {
+		case err == nil:
+		case errors.As(err, &ee):
+			status = ee.ExitStatus()
+		default:
+			f.t.Errorf("wait: %v", err)
+		}
+	})
+	return status
+}
+
+// send writes msg to w and checks that it is what r reads next.
+func send(t *testing.T, w io.Writer, r io.Reader, msg string) {
+	t.Helper()
+	within(t, fmt.Sprintf("the arrival of %q", msg), func() {
+		if _, err := io.WriteString(w, msg); err != nil {
+			t.Errorf("write %q: %v", msg, err)
+			return
+		}
+		got := make([]byte, len(msg))
+		if _, err := io.ReadFull(r, got); err != nil || string(got) != msg {
+			t.Errorf("read %q, %v; want %q", got, err, msg)
+		}
+	})
+}
+
+// waitClosed waits until the other end of c is closed.
+func waitClosed(t *testing.T, c net.Conn) {
+	t.Helper()
+	within(t, "the close of the pod's connection", func() { _, _ = io.Copy(io.Discard, c) })
+}
+
+func TestForwardRelays(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	f := s.startForward(s.client, id)
+	f.ready()
+	pod := next(t, pods)
+	send(t, f.stdin, pod, "GET / HTTP/1.1\r\n")
+	send(t, pod, f.stdout, "HTTP/1.1 200 OK\r\n")
+	send(t, f.stdin, pod, "more")
+	pod.Close()
+	if status := f.exit(); status != 0 || f.stderr.String() != "" {
+		t.Errorf("exit %d, stderr %q; want 0 and nothing", status, f.stderr.String())
+	}
+}
+
+func TestForwardPassesHalfClose(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	// A socket, since a net.Pipe has no write side to close on its own.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	s.backend.setDial(func(ctx context.Context, _ string, _ int) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "tcp", ln.Addr().String())
+	})
+	reply := bytes.Repeat([]byte("0123456789abcdef"), 1<<16)
+	asked := make(chan string, 1)
+	go func() {
+		pod, err := ln.Accept()
+		if err != nil {
+			asked <- err.Error()
+			return
+		}
+		defer pod.Close()
+		req, err := io.ReadAll(pod)
+		asked <- fmt.Sprintf("%s %v", req, err)
+		_, _ = pod.Write(reply)
+	}()
+
+	f := s.startForward(s.client, id)
+	f.ready()
+	if _, err := io.WriteString(f.stdin, "question"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.stdin.Close(); err != nil {
+		t.Fatal(err)
+	}
+	within(t, "the whole reply", func() {
+		if got := <-asked; got != "question <nil>" {
+			t.Errorf("the pod read %q up to the end of the stream, want the question", got)
+		}
+		if got, err := io.ReadAll(f.stdout); err != nil || !bytes.Equal(got, reply) {
+			t.Errorf("reply of %d bytes, %v; want the pod's %d", len(got), err, len(reply))
+		}
+	})
+	if status := f.exit(); status != 0 {
+		t.Errorf("exit %d, stderr %q; want 0", status, f.stderr.String())
+	}
+}
+
+func TestForwardReadyBeforeAnyPodByte(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	f := s.startForward(s.client, id)
+	f.ready() // the pod has neither read nor written
+	send(t, f.stdin, next(t, pods), "hello")
+}
+
+// refused runs a forward that must exit 1 saying exactly want, without
+// dialling the pod or writing to stdout.
+func (s *sshRig) refused(client *ssh.Client, id string, port int, want string) {
+	s.t.Helper()
+	before := s.backend.dialCount()
+	out, stderr, status := s.runOn(client, forwardCommand(id, port), "")
+	if status != 1 || out != "" || stderr != want+"\n" {
+		s.t.Errorf("exit %d, stdout %q, stderr %q; want 1 and %q", status, out, stderr, want)
+	}
+	if n := s.backend.dialCount(); n != before {
+		s.t.Errorf("a refused forward dialled the pod")
+	}
+}
+
+func TestForwardRefusesOtherClient(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	other, _ := s.dial()
+	s.refused(other, id, servedPort, "run "+id+" is not yours")
+}
+
+func TestForwardRefusesUndeclaredPort(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	s.refused(s.client, id, 9000, "run "+id+" does not serve port 9000")
+
+	rec := s.record(id)
+	rec.Serve = nil
+	s.put(rec)
+	s.refused(s.client, id, servedPort, "run "+id+" does not serve port 8000")
+}
+
+func TestForwardRefusesEndedRun(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Exited)
+	s.refused(s.client, id, servedPort, "run "+id+" has ended")
+}
+
+func TestForwardRefusesRunWithoutOwner(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	rec := s.record(id)
+	rec.ClientKeyID = ""
+	s.put(rec)
+	s.refused(s.client, id, servedPort, "run "+id+" is not yours")
+}
+
+func TestForwardRefusalOrder(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Stopped)
+	other, _ := s.dial()
+	s.refused(other, id, 9000, "run "+id+" is not yours")
+	s.refused(s.client, id, 9000, "run "+id+" does not serve port 9000")
+}
+
+func TestForwardArgumentsAreChecked(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	for command, want := range map[string]string{
+		"forward " + id:           "usage: forward RUN PORT\n",
+		"forward " + id + " http": "usage: forward RUN PORT\n",
+		"forward " + id + " 1 2":  "usage: forward RUN PORT\n",
+		"forward nope 8000":       "\"nope\" is not a run ID\n",
+	} {
+		if out, stderr, status := s.run(command, ""); status != 1 || out != "" || stderr != want {
+			t.Errorf("%s: exit %d, stdout %q, stderr %q; want 1 and %q", command, status, out, stderr, want)
+		}
+	}
+}
+
+func TestForwardNotReady(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	notReady := func(id, want string) {
+		t.Helper()
+		out, stderr, status := s.run(forwardCommand(id, servedPort), "")
+		if status != 75 || out != "" || stderr != want+"\n" {
+			t.Errorf("exit %d, stdout %q, stderr %q; want 75 and %q", status, out, stderr, want)
+		}
+	}
+	notReady(s.servingRun(WaitingForServices), "waiting for services")
+	if n := s.backend.dialCount(); n != 0 {
+		t.Errorf("a run waiting for its services was dialled %d times", n)
+	}
+
+	id := s.servingRun(Running)
+	// The sandbox is gone from the warden's view until Create has made it.
+	for _, detail := range []string{fmt.Sprintf(warden.NothingListeningDetail, servedPort), warden.SandboxGoneDetail} {
+		s.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+			return nil, &warden.Error{Message: "warden: refused", Detail: detail}
+		})
+		notReady(id, detail)
+	}
+}
+
+func TestForwardDialFailures(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	fail := func(err error) (stderr string) {
+		t.Helper()
+		s.backend.setDial(func(context.Context, string, int) (net.Conn, error) { return nil, err })
+		out, stderr, status := s.run(forwardCommand(id, servedPort), "")
+		if status != 1 || out != "" {
+			t.Errorf("Dial failing with %v: exit %d, stdout %q; want 1 and nothing", err, status, out)
+		}
+		return stderr
+	}
+	if got := fail(&warden.Error{Message: "warden: internal words", Detail: warden.DialUnconfinedDetail}); got != warden.DialUnconfinedDetail+"\n" {
+		t.Errorf("stderr %q, want the warden's detail", got)
+	}
+	got := fail(&warden.Error{Message: "warden: no route to 10.78.0.10"})
+	if want := "could not connect to port 8000 of run " + id + " (details in the runner's log)\n"; got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+	if !strings.Contains(s.logs.String(), "no route to 10.78.0.10") {
+		t.Errorf("the reason is not in the log:\n%s", s.logs.String())
+	}
+
+	// A run that ends while its pod is dialled has ended, whatever the
+	// warden then said.
+	s.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+		rec := s.record(id)
+		rec.State = Exited
+		s.put(rec)
+		return nil, &warden.Error{Message: "warden: gone", Detail: warden.SandboxGoneDetail}
+	})
+	if _, stderr, status := s.run(forwardCommand(id, servedPort), ""); status != 1 || stderr != "run "+id+" has ended\n" {
+		t.Errorf("exit %d, stderr %q; want 1 and that the run has ended", status, stderr)
+	}
+}
+
+func TestForwardCountsAsUse(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	start := time.Date(2026, 12, 29, 12, 0, 0, 123456789, time.UTC)
+	var offset atomic.Int64
+	s.r.now = func() time.Time { return start.Add(time.Duration(offset.Load())) }
+
+	id := s.servingRun(WaitingForServices)
+	if got := s.r.lastUsed(id); !got.IsZero() {
+		t.Errorf("last used %v before any forward, want never", got)
+	}
+	other, _ := s.dial()
+	s.refused(other, id, servedPort, "run "+id+" is not yours")
+	if got := s.r.lastUsed(id); !got.IsZero() {
+		t.Errorf("another client's request counted as use at %v", got)
+	}
+	if _, _, status := s.run(forwardCommand(id, servedPort), ""); status != 75 {
+		t.Fatalf("exit %d, want 75", status)
+	}
+	if got := s.r.lastUsed(id); !got.Equal(start) {
+		t.Errorf("last used %v after a request that was not ready, want %v", got, start)
+	}
+
+	rec := s.record(id)
+	rec.State = Running
+	s.put(rec)
+	pods := s.pipePods()
+	f := s.startForward(s.client, id)
+	f.ready()
+	pod := next(t, pods)
+	waitUsed := func(after time.Duration, why string) {
+		t.Helper()
+		within(t, why, func() {
+			for !s.r.lastUsed(id).Equal(start.Add(after)) {
+				time.Sleep(time.Millisecond)
+			}
+		})
+	}
+	offset.Store(int64(time.Minute))
+	send(t, f.stdin, pod, "from the client")
+	waitUsed(time.Minute, "a use when the client's bytes moved")
+	offset.Store(int64(2 * time.Minute))
+	send(t, pod, f.stdout, "from the pod")
+	waitUsed(2*time.Minute, "a use when the pod's bytes moved")
+
+	// Within a second of the last stamp, bytes make no other. The first
+	// message's stamp would be made before the second is carried.
+	offset.Store(int64(2*time.Minute + time.Second/2))
+	send(t, f.stdin, pod, "one")
+	send(t, f.stdin, pod, "two")
+	if got := s.r.lastUsed(id); !got.Equal(start.Add(2 * time.Minute)) {
+		t.Errorf("last used %v half a second after the last stamp, want it unchanged", got)
+	}
+}
+
+func TestForwardBound(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	var streams []*forwardStream
+	for range maxForwardsPerRun {
+		f := s.startForward(s.client, id)
+		f.ready()
+		streams = append(streams, f)
+	}
+	s.refused(s.client, id, servedPort, "too many forwards to run "+id)
+
+	// One that ends makes room for another.
+	next(t, pods).Close()
+	within(t, "the end of a forward whose pod closed", func() {
+		for s.r.ctl(id).forwards.Load() == maxForwardsPerRun {
+			time.Sleep(time.Millisecond)
+		}
+	})
+	s.startForward(s.client, id).ready()
+	for _, f := range streams {
+		f.sess.Close()
+	}
+}
+
+func TestForwardEndsWhenRunEnds(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	idle := s.startForward(s.client, id)
+	idle.ready()
+	idlePod := next(t, pods)
+
+	// Nor does a client that reads nothing hold the pod's connection.
+	stalled := s.startForward(s.client, id)
+	stalledPod := next(t, pods)
+	var sent atomic.Int64
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		chunk := make([]byte, 32<<10)
+		for {
+			n, err := stalledPod.Write(chunk)
+			sent.Add(int64(n))
+			if err != nil {
+				return
+			}
+		}
+	}()
+	within(t, "filling the stalled client's 2 MiB window", func() {
+		for sent.Load() < 2<<20 {
+			time.Sleep(time.Millisecond)
+		}
+	})
+
+	s.r.releaseCtl(s.r.ctl(id), id)
+	waitClosed(t, idlePod)
+	within(t, "the end of the stalled stream", func() { <-stopped })
+	if status := idle.exit(); status != 0 {
+		t.Errorf("exit %d, stderr %q; want 0", status, idle.stderr.String())
+	}
+	if status := stalled.exit(); status != 0 {
+		t.Errorf("the stalled client's exit %d; want 0", status)
+	}
+}
+
+func TestForwardEndsWhenClientGoes(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	client, key := s.dial()
+	s.clientKey = key
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	s.startForward(client, id).ready()
+	client.Close()
+	waitClosed(t, next(t, pods))
+	within(t, "the forward's place being given up", func() {
+		for s.r.ctl(id).forwards.Load() != 0 {
+			time.Sleep(time.Millisecond)
+		}
+	})
+}
+
+// tailcatAddr matches a tailcat address: "tc" and a long base64url text.
+var tailcatAddr = regexp.MustCompile(`\btc[A-Za-z0-9_-]{16,}`)
+
+func TestForwardLogsNoAddress(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	f := s.startForward(s.client, id)
+	f.ready()
+	next(t, pods).Close()
+	f.exit()
+	s.backend.setDial(nil)
+	s.run(forwardCommand(id, servedPort), "") // fails to dial
+	other, _ := s.dial()
+	s.refused(other, id, servedPort, "run "+id+" is not yours")
+
+	logs := s.logs.String()
+	lines := strings.Split(strings.TrimSpace(logs), "\n")
+	if len(lines) != 3 {
+		t.Errorf("%d log lines, want one per forward:\n%s", len(lines), logs)
+	}
+	for _, line := range lines {
+		for _, want := range []string{"run_id=" + id, "port=8000", "client=SHA256:"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("log line %q lacks %q", line, want)
+			}
+		}
+	}
+	if m := tailcatAddr.FindString(logs); m != "" {
+		t.Errorf("the log holds what looks like a tailcat address, %q", m)
+	}
+}

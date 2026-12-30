@@ -59,7 +59,8 @@ type Backend interface {
 	// unread. A refusal is a *warden.Error beside the response.
 	Artifacts(ctx context.Context, r warden.ArtifactsRequest) (warden.ArtifactsResponse, error)
 	// Dial connects to a TCP port of a run's pod and returns the stream to
-	// it. ctx bounds the dialling only. A refusal is a *warden.Error.
+	// it, whose write side can be closed on its own (CloseWrite). ctx
+	// bounds the dialling only. A refusal is a *warden.Error.
 	Dial(ctx context.Context, runID string, port int) (net.Conn, error)
 	// DialCheck reports whether Dial can work on this runner at all. A
 	// refusal is a *warden.Error.

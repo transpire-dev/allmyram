@@ -48,7 +48,8 @@ type Runner struct {
 	// sink once telemetry wraps it (SetLog); localLog stays the default
 	// logger, which nothing ships.
 	localLog *slog.Logger
-	poll     time.Duration // how often a running job's status is checked
+	now      func() time.Time // the clock uses of forwards are stamped by
+	poll     time.Duration    // how often a running job's status is checked
 	// probeEvery is how often a running job's /tmp and root filesystem
 	// totals are read, and walkEvery the least time between walks that name
 	// the largest directories (see discarded.go).
@@ -191,6 +192,11 @@ type runCtl struct {
 	// no job ran, so there are no artifacts to keep. Only the goroutine
 	// that owns the run sets or reads it.
 	created bool
+	// forwards counts the forwards open to the run.
+	forwards atomic.Int64
+	// lastUsed is when a forward of the run was last used, guarded by the
+	// Runner's ctlMu (see used).
+	lastUsed time.Time
 }
 
 // requestCancel asks the run's owner to stop it, abandoning a Create in
@@ -245,6 +251,7 @@ func New(cfg Config, b Backend) *Runner {
 		store:              &Store{Dir: filepath.Join(cfg.StateDir, "runs")},
 		log:                slog.Default(),
 		localLog:           slog.Default(),
+		now:                time.Now,
 		poll:               time.Second,
 		probeEvery:         defaultProbeEvery,
 		walkEvery:          defaultWalkEvery,

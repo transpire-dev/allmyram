@@ -1,0 +1,221 @@
+// Copyright 2026 Gavin Carothers
+// SPDX-License-Identifier: Apache-2.0
+
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"slices"
+	"strconv"
+	"sync"
+	"time"
+
+	"allmyram.org/internal/sshsrv"
+	"allmyram.org/internal/warden"
+)
+
+const (
+	// maxForwardsPerRun bounds the forwards open to one run at once, and so
+	// the warden connections one client can hold.
+	maxForwardsPerRun = 64
+	// forwardNotReady is forward's exit status while the run can't take a
+	// connection yet but may later (EX_TEMPFAIL).
+	forwardNotReady = 75
+	// forwardDialTimeout bounds one Dial. The warden gives up on a pod
+	// sooner; this is for a warden that does not answer.
+	forwardDialTimeout = 10 * time.Second
+	// useStampEvery is the least time between the uses one stream's bytes
+	// record.
+	useStampEvery = time.Second
+)
+
+// cmdForward makes the session's stdin and stdout a byte stream to a port the
+// run serves, for the laptop that submitted the run. It writes the line "ok"
+// once the pod has accepted the connection, and then only the pod's bytes.
+func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
+	errUsage := errors.New("usage: forward RUN PORT")
+	if len(s.Args()) != 2 {
+		return errUsage
+	}
+	port, err := strconv.Atoi(s.Args()[1])
+	if err != nil {
+		return errUsage
+	}
+	rec, err := r.getRun(s.Args()[0])
+	if err != nil {
+		return err
+	}
+	id := rec.RunID
+	log := r.log.With("client", s.KeyID(), "run_id", id, "port", port)
+	refuse := func(err error) error {
+		log.Info("forward refused", "err", err)
+		return err
+	}
+	ctl := r.ctl(id)
+	// The order decides what a client learns: whether a run that isn't its
+	// own serves a port, or has ended, is not for it to know.
+	switch {
+	case !ownsRun(rec, s):
+		return refuse(fmt.Errorf("run %s is not yours", id))
+	case rec.Serve == nil || !slices.Contains(rec.Serve.Ports, port):
+		return refuse(fmt.Errorf("run %s does not serve port %d", id, port))
+	case !active(rec.State) || ctl == nil:
+		return refuse(runEndedError(id))
+	}
+	asked := r.now()
+	r.used(id, asked)
+	if rec.State == WaitingForServices {
+		return &sshsrv.StatusError{Status: forwardNotReady, Msg: "waiting for services"}
+	}
+	defer ctl.forwards.Add(-1)
+	if ctl.forwards.Add(1) > maxForwardsPerRun {
+		return refuse(fmt.Errorf("too many forwards to run %s", id))
+	}
+
+	// The stream ends with the run, or when this process lets go of it.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-ctl.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	pod, err := r.dialRun(ctx, log, id, port)
+	if err != nil {
+		return err
+	}
+	defer pod.Close()
+	log.Info("forwarding")
+	if _, err := io.WriteString(s.Stdout(), "ok\n"); err != nil {
+		return err // the client has gone
+	}
+	stamp := &useStamp{r: r, runID: id, last: asked}
+	relayForward(ctx, s, pod, stamp.moved)
+	return nil
+}
+
+func runEndedError(runID string) error { return fmt.Errorf("run %s has ended", runID) }
+
+// dialRun connects to a port of the run's pod. Its errors are fit for the
+// client, and say when trying again later may work.
+func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, port int) (net.Conn, error) {
+	dialCtx, cancel := context.WithTimeout(ctx, forwardDialTimeout)
+	defer cancel()
+	pod, err := r.backend.Dial(dialCtx, runID, port)
+	if err == nil {
+		return pod, nil
+	}
+	// A run that ended meanwhile is why, whatever the warden saw of it.
+	if r.ctl(runID) == nil || !r.Active(runID) {
+		log.Info("forward refused: the run ended while its pod was dialled", "err", err)
+		return nil, runEndedError(runID)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err() // the client has gone
+	}
+	var werr *warden.Error
+	switch {
+	case !errors.As(err, &werr) || werr.Detail == "":
+		log.Error("forward: connect to the run's pod", "err", err)
+		return nil, fmt.Errorf("could not connect to port %d of run %s (details in the runner's log)", port, runID)
+	case werr.Detail == fmt.Sprintf(warden.NothingListeningDetail, port), werr.Detail == warden.SandboxGoneDetail:
+		// An active run whose sandbox is gone does not have it yet.
+		log.Debug("forward not ready", "err", err)
+		return nil, &sshsrv.StatusError{Status: forwardNotReady, Msg: werr.Detail}
+	default:
+		log.Warn("forward refused by the warden", "err", err)
+		return nil, errors.New(werr.Detail)
+	}
+}
+
+// relayForward copies both ways between the session and pod until the pod has
+// sent everything or ctx ends. The client's end of stream is passed on, and
+// the pod's reply still flows; the warden closes a stream left silent after
+// that. moved is called after each write that carried bytes.
+//
+// It does not wait for a copy blocked on the client: the session's channel
+// closes once the command returns, which ends it.
+func relayForward(ctx context.Context, s sshsrv.Session, pod net.Conn, moved func()) {
+	go func() {
+		if _, err := io.Copy(movingWriter{pod, moved}, s.Stdin()); err != nil {
+			return // the pod takes no more, but may still be replying
+		}
+		if half, ok := pod.(interface{ CloseWrite() error }); ok {
+			_ = half.CloseWrite()
+		} else {
+			_ = pod.Close() // the only way left to tell the pod
+		}
+	}()
+	replied := make(chan struct{})
+	go func() {
+		defer close(replied)
+		_, _ = io.Copy(movingWriter{s.Stdout(), moved}, pod)
+	}()
+	select {
+	case <-replied:
+	case <-ctx.Done():
+	}
+}
+
+// movingWriter calls moved after each write that carried bytes.
+type movingWriter struct {
+	w     io.Writer
+	moved func()
+}
+
+func (m movingWriter) Write(p []byte) (int, error) {
+	n, err := m.w.Write(p)
+	if n > 0 {
+		m.moved()
+	}
+	return n, err
+}
+
+// useStamp records one stream's moving bytes as use of its run, at most once
+// every useStampEvery.
+type useStamp struct {
+	r     *Runner
+	runID string
+	mu    sync.Mutex
+	last  time.Time
+}
+
+func (u *useStamp) moved() {
+	now := u.r.now()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if now.Sub(u.last) < useStampEvery {
+		return
+	}
+	u.last = now
+	u.r.used(u.runID, now)
+}
+
+// used records that a forward of the run was used at the given time. A run
+// this process does not own keeps nothing.
+func (r *Runner) used(runID string, at time.Time) {
+	r.ctlMu.Lock()
+	defer r.ctlMu.Unlock()
+	if c := r.ctls[runID]; c != nil && at.After(c.lastUsed) {
+		c.lastUsed = at.UTC()
+	}
+}
+
+// lastUsed is when a forward of the run was last used, in UTC; zero if never,
+// or if this process does not own the run.
+func (r *Runner) lastUsed(runID string) time.Time {
+	r.ctlMu.Lock()
+	defer r.ctlMu.Unlock()
+	if c := r.ctls[runID]; c != nil {
+		return c.lastUsed
+	}
+	return time.Time{}
+}
