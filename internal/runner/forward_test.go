@@ -600,6 +600,59 @@ func TestForwardTellsAStreamCutShort(t *testing.T) {
 	}
 }
 
+// handlerSession is a session as a command's handler sees it.
+type handlerSession struct {
+	args      []string
+	stdin     io.Reader
+	stdout    io.Writer
+	clientKey ssh.PublicKey
+}
+
+func (s *handlerSession) Args() []string           { return s.args }
+func (s *handlerSession) Stdin() io.Reader         { return s.stdin }
+func (s *handlerSession) Stdout() io.Writer        { return s.stdout }
+func (s *handlerSession) Stderr() io.Writer        { return io.Discard }
+func (s *handlerSession) KeyID() string            { return "test" }
+func (s *handlerSession) ClientKey() ssh.PublicKey { return s.clientKey }
+func (s *handlerSession) Close() error             { return nil }
+
+// The server cancels a session's context when the client's certificate
+// expires, its key is revoked or the runner shuts down. The exit status may
+// still reach the client, so it must not be 0. Over SSH it races the close of
+// the connection, so this calls the handler itself.
+func TestForwardCutOffByTheServerFails(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	id := s.servingRun(Running)
+	pods := s.pipePods()
+	stdin, stdinEnd := io.Pipe()
+	defer stdinEnd.Close()
+	stdout, stdoutEnd := io.Pipe()
+	defer stdout.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() {
+		returned <- s.r.cmdForward(ctx, &handlerSession{
+			args: []string{id, fmt.Sprint(servedPort)}, stdin: stdin, stdout: stdoutEnd, clientKey: s.clientKey,
+		})
+	}()
+	within(t, "the ok line", func() {
+		if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "ok\n" || err != nil {
+			t.Errorf("first line %q, %v, want ok", line, err)
+		}
+	})
+	pod := next(t, pods)
+	send(t, stdinEnd, pod, "a request")
+	cancel()
+	within(t, "the handler's return", func() {
+		want := "the forward to port 8000 of run " + id + " was cut off"
+		if err := <-returned; err == nil || err.Error() != want {
+			t.Errorf("the handler returned %v, want %q", err, want)
+		}
+	})
+}
+
 // breakOff resets conn, as the kernel does for a peer that has gone.
 func breakOff(t *testing.T, conn *net.TCPConn) {
 	t.Helper()

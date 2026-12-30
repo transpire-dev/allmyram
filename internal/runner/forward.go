@@ -102,7 +102,7 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 	}
 	stamp := &useStamp{r: r, runID: id, last: asked}
 	eof, podErr := relayForward(ctx, s, pod, stamp.moved)
-	if err := r.cutShort(ctl, id, port, eof, podErr); err != nil {
+	if err := r.cutShort(id, port, eof, podErr); err != nil {
 		log.Info("forward cut short", "err", err, "pod_err", podErr)
 		return err
 	}
@@ -110,19 +110,10 @@ func (r *Runner) cmdForward(ctx context.Context, s sshsrv.Session) error {
 }
 
 // cutShort returns why a forward's stream ended before the pod had sent
-// everything, in words fit for the client; nil if the pod ended it (eof), or
-// if the client has gone, which leaves nobody to tell. podErr is how reading
+// everything, in words fit for the client; nil only if the pod ended it (eof)
+// and the run's record does not say the run has ended. podErr is how reading
 // from the pod failed.
-func (r *Runner) cutShort(ctl *runCtl, runID string, port int, eof bool, podErr error) error {
-	released := false
-	select {
-	case <-ctl.done:
-		released = true
-	default:
-	}
-	if !eof && podErr == nil && !released {
-		return nil
-	}
+func (r *Runner) cutShort(runID string, port int, eof bool, podErr error) error {
 	gone := r.checkGoing(runID)
 	switch {
 	case errors.As(gone, new(runEndedError)):
@@ -130,10 +121,14 @@ func (r *Runner) cutShort(ctl *runCtl, runID string, port int, eof bool, podErr 
 		return gone
 	case podErr != nil:
 		return fmt.Errorf("the connection to port %d of run %s broke", port, runID)
-	case !eof:
+	case eof:
+		return nil
+	case gone != nil:
 		return gone
 	}
-	return nil
+	// The client has gone and never sees this, or the server closed its
+	// connection, as when its certificate expires, and it may.
+	return fmt.Errorf("the forward to port %d of run %s was cut off", port, runID)
 }
 
 // runEndedError is a run, by its ID, whose record says it has ended.
@@ -202,8 +197,10 @@ func (r *Runner) dialRun(ctx context.Context, log *slog.Logger, runID string, po
 // pod ended its side of the stream; podErr is how reading from it failed. With
 // neither, the client has gone or ctx is done.
 //
-// It does not wait for a copy blocked on the client: the session's channel
-// closes once the command returns, which ends it.
+// It does not wait for a copy blocked on the client, which ends when the
+// session's channel closes. That is once the command has returned and, if it
+// failed, the server has written the reason to stderr: for a client that
+// doesn't read, not before it reads again or its connection closes.
 func relayForward(ctx context.Context, s sshsrv.Session, pod net.Conn, moved func()) (eof bool, podErr error) {
 	go func() {
 		if _, err := io.Copy(movingWriter{pod, moved}, s.Stdin()); err != nil {
