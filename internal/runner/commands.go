@@ -122,8 +122,11 @@ func (r *Runner) cmdStatus(ctx context.Context, s sshsrv.Session) error {
 		Serve: rec.Serve,
 	}
 	if active(rec.State) {
-		if at := r.idleStopAt(rec.RunID); !at.IsZero() {
-			at = at.UTC()
+		if stopAt := r.idleStopAt(rec.RunID); !stopAt.IsZero() {
+			// Told by the clock as it reads now: it may have been set since
+			// the idle clock started, which what is left does not depend on.
+			now := r.now()
+			at := now.Add(stopAt.Sub(now)).UTC()
 			line.IdleStopAt = &at
 		}
 	}

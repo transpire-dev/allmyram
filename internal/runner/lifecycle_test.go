@@ -22,6 +22,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unsafe"
 
 	"allmyram.org/internal/telemetry"
 	"allmyram.org/internal/warden"
@@ -3082,6 +3083,52 @@ func TestStatusShowsIdleStop(t *testing.T) {
 	}
 	if at, shown := idleStop(batch); shown {
 		t.Errorf("idle_stop_at %q for a batch run, want none", at)
+	}
+}
+
+// wallSet returns at as a clock set back by back would have read it: another
+// wall time, and the same monotonic reading. No exported function makes one,
+// so it changes the wall seconds in package time's own representation.
+func wallSet(t *testing.T, at time.Time, back time.Duration) time.Time {
+	t.Helper()
+	const nsecBits = 30
+	set := at
+	*(*uint64)(unsafe.Pointer(&set)) -= uint64(back/time.Second) << nsecBits
+	if d := set.Sub(at); d != 0 {
+		t.Fatalf("the monotonic reading moved by %v", d)
+	}
+	if d := at.Round(0).Sub(set.Round(0)); d != back {
+		t.Fatalf("the wall time moved back by %v, want %v", d, back)
+	}
+	return set
+}
+
+// The stop is told by the clock as it stands when status is asked, though it
+// was set back since the idle clock started.
+func TestStatusShowsIdleStopAfterWallClockStep(t *testing.T) {
+	t.Parallel()
+	s := newSSHRig(t)
+	start := time.Now()
+	later := wallSet(t, start.Add(10*time.Minute), 20*time.Minute)
+	var clock atomic.Pointer[time.Time]
+	clock.Store(&start)
+	s.r.now = func() time.Time { return *clock.Load() }
+	id, _ := s.submitServing(testJob(), 30*time.Minute)
+	clock.Store(&later)
+
+	out, stderr, status := s.run("status "+id, "")
+	if status != 0 {
+		t.Fatalf("status: %d %q", status, stderr)
+	}
+	var st struct {
+		IdleStopAt string `json:"idle_stop_at"`
+	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatalf("status output %q: %v", out, err)
+	}
+	// Twenty minutes are left, and the clock reads ten minutes before start.
+	if want := start.Add(10 * time.Minute).UTC().Format(time.RFC3339Nano); st.IdleStopAt != want {
+		t.Errorf("idle_stop_at %s, want %s", st.IdleStopAt, want)
 	}
 }
 
