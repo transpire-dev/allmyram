@@ -304,26 +304,39 @@ func TestForwardWaitsOutAnUnreadableRecord(t *testing.T) {
 		if dials.Add(1) > 1 {
 			return dial(ctx, id, port)
 		}
-		whole, err := os.ReadFile(record)
-		if err != nil {
-			t.Error(err)
-		}
 		if err := os.WriteFile(record, []byte("{"), 0o644); err != nil {
 			t.Error(err)
 		}
-		// Readable again once the runner has answered, but before the next try.
-		time.AfterFunc(200*time.Millisecond, func() {
-			if err := os.WriteFile(record, whole, 0o644); err != nil {
-				t.Error(err)
-			}
-		})
 		return nil, &warden.Error{Message: "refused", Detail: fmt.Sprintf(warden.NothingListeningDetail, port)}
 	})
-	c := g.forwardClient()
-	c.forwardProbeEvery = time.Second
-	f := startForward(t, c, id, servedPort, 0)
+	// The second try waits until the record is whole again.
+	restored := make(chan struct{})
+	var tries atomic.Int32
+	g.wrap(func(cmds map[string]sshsrv.Handler) {
+		forward := cmds["forward"]
+		cmds["forward"] = func(ctx context.Context, s sshsrv.Session) error {
+			if tries.Add(1) > 1 {
+				select {
+				case <-restored:
+				case <-ctx.Done():
+				}
+			}
+			return forward(ctx, s)
+		}
+	})
+	whole, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := startForward(t, g.forwardClient(), id, servedPort, 0)
+	want := "allmyram forward: could not read run " + id + "\n"
+	eventually(t, "the reason for waiting", func() bool { return f.stderr.String() == want })
+	if err := os.WriteFile(record, whole, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	close(restored)
 	wantPage(t, f.url())
-	if got, want := f.stderr.String(), "allmyram forward: could not read run "+id+"\n"; got != want {
+	if got := f.stderr.String(); got != want {
 		t.Errorf("stderr %q, want %q", got, want)
 	}
 }
@@ -409,7 +422,7 @@ func TestForwardResetsReplyCutShort(t *testing.T) {
 	const half = "half of the "
 	for name, tc := range map[string]struct {
 		cut    func(g *rig, id string, f *forwarding, breakPod func())
-		stderr string // how it starts; RUN stands for the run's ID
+		stderr string // how it starts, RUN standing for the run's ID; "" for none at all
 	}{
 		"the connection is lost": {
 			func(g *rig, _ string, _ *forwarding, _ func()) { g.drop() },
@@ -466,8 +479,48 @@ func TestForwardResetsReplyCutShort(t *testing.T) {
 			if rest, err := io.ReadAll(conn); !errors.Is(err, syscall.ECONNRESET) {
 				t.Errorf("after the reply was cut short: read %q, %v; want a reset", rest, err)
 			}
+			if tc.stderr == "" {
+				if code := waitCode(t, f.code, 10*time.Second); code != 0 || f.stderr.String() != "" {
+					t.Errorf("exit %d, stderr %q; want 0 and nothing", code, f.stderr.String())
+				}
+				return
+			}
 			want := strings.ReplaceAll(tc.stderr, "RUN", id)
 			eventually(t, fmt.Sprintf("stderr to start %q", want), func() bool { return strings.HasPrefix(f.stderr.String(), want) })
+		})
+	}
+}
+
+// A local connection the run never took is reset too: a clean end would look
+// like an empty reply.
+func TestForwardResetsConnectionNotCarried(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ detail, stderr string }{
+		"port not ready": {fmt.Sprintf(warden.NothingListeningDetail, servedPort), ""},
+		"refused":        {warden.DialUnconfinedDetail, "allmyram forward: closed a connection: " + warden.DialUnconfinedDetail + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t)
+			id := g.servingRun()
+			g.servePage()
+			f := startForward(t, g.forwardClient(), id, servedPort, 0)
+			addr := f.addr()
+			g.backend.setDial(func(context.Context, string, int) (net.Conn, error) {
+				return nil, &warden.Error{Message: "refused", Detail: tc.detail}
+			})
+			conn, err := net.Dial("tcp", addr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			conn.SetDeadline(time.Now().Add(10 * time.Second))
+			if got, err := io.ReadAll(conn); !errors.Is(err, syscall.ECONNRESET) {
+				t.Errorf("read %q, %v; want a reset", got, err)
+			}
+			if got := f.stderr.String(); got != tc.stderr {
+				t.Errorf("stderr %q, want %q", got, tc.stderr)
+			}
 		})
 	}
 }
