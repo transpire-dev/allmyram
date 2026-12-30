@@ -5,11 +5,15 @@ search:
 
 ## 41. The warden's address allow-list
 
-**Result: not run yet. No host has shown that the allow-list holds.** The probes need root, and
-neither onyx nor smaug gives the session `sudo` without a password. The third host is not where
-the plan put it: the laptop's runner has no Linux VM, only the Mac mini's does.
+**Result so far: the allow-list holds in the Mac VM image, and a denied TCP connect there times
+out; onyx and smaug are not run yet.** In the Mac mini's VM (2026-12-29) a unit with the
+allow-list reached the pod, and its TCP connects to the egress proxy and to the gateway timed
+out where they connect without the list. A UDP datagram to each denied target failed with
+`EPERM`. The probes need root, and neither onyx nor smaug gives the session `sudo` without a
+password. The third host is not where the plan put it: the laptop's runner has no Linux VM,
+only the Mac mini's does.
 
-**Expect `INCONCLUSIVE` as the probes stand: a denied TCP connect probably times out, and does
+**The script prints `INCONCLUSIVE` for those denials: a denied TCP connect times out, and does
 not fail with `EPERM`.** The plan accepts only `EPERM` or `EACCES` as a denial. In the kernel
 source (v6.12 and v7.3), `tcp_connect` returns early only when sending the SYN gives
 `ECONNREFUSED`; any other error, a filter's `EPERM` included, is dropped and the SYN is sent
@@ -28,7 +32,7 @@ check to look for?
 |---|---|---|---|---|
 | onyx (Bazzite) | 262 (262.2-1.fc45) | 7.3.6-ogc4.1.fc45 | v2 | no |
 | smaug (Debian 13) | 257 (257.13-1~deb13u1) | 6.12.122+deb13 | v2 | no |
-| Mac VM image (Garden Linux 2150.15.0) | 259.11, from [experiment 24](24-garden-linux-lima.md); not read again | not read | not read | not tried |
+| Mac VM image (Garden Linux, on gavins-mac-mini) | 259 (259.11-1gl0+bp2150) | 6.18.63-cloud-arm64 | v2 | yes, inside the VM |
 
 Both Linux hosts' systemd is built with `+BPF_FRAMEWORK`. Neither `allmyram-warden.service` nor
 its slice, `allmyram.slice`, sets an address list today.
@@ -79,7 +83,27 @@ It shows how the kernel treats a dropped SYN. It does not exercise systemd's eBP
 The script's verdicts were checked on smaug with a stub in place of `systemd-run`. That tests
 the script and says nothing about the allow-list.
 
+### What was measured with root: the Mac VM
+
+Run on 2026-12-29 inside the Lima VM on gavins-mac-mini, as root through `limactl shell`, with
+one job serving port 8000. The script's output, whole:
+
+```text
+note host: systemd 259 (259.11-1gl0+bp2150); kernel 6.18.63-cloud-arm64; cgroup cgroup2fs
+INCONCLUSIVE denied proxy 10.78.0.1:3128: timeout-after-5s
+note udp to proxy 10.78.0.1:3128: without the allow-list sent, with it EPERM
+INCONCLUSIVE denied gateway 192.168.5.2:53: timeout-after-5s
+note udp to gateway 192.168.5.2:53: without the allow-list sent, with it EPERM
+ok allowed pod 10.78.0.12:8000: connected
+```
+
+Exit status 1, because a timeout is not one of the script's `ok` verdicts. The script reaches
+each denied target without the allow-list before it tries with it, so the timeouts are the
+filter's doing. The job was cancelled afterwards and nothing in the VM was changed.
+
 ### Still to run
+
+onyx and smaug.
 
 Per host: start the job, run the script as root, cancel the job. `--help` has the job's command.
 
@@ -87,11 +111,11 @@ Per host: start the job, run the script as root, cancel the job. `--help` has th
 
 | Question | Seen | Changes |
 |---|---|---|
-| Does the allow-list hold? | Not known: not run | The warden's unit change waits on this |
-| Which errno does a denied TCP connect give? | Not measured; the source and the stand-in point to a timeout | If the run agrees, a check that accepts only `EPERM` or `EACCES` from a TCP connect would refuse previews on every host. A UDP send to the same address is a candidate signal; the script records it |
+| Does the allow-list hold? | Yes in the Mac VM: the pod connected, the proxy and the gateway did not. Not run on onyx or smaug | The warden's unit change can go ahead for the VM image; the Linux hosts still wait |
+| Which errno does a denied TCP connect give? | None in the Mac VM: it timed out after the probe's 5 s. A UDP send to the same address gave `EPERM` | A check that accepts only `EPERM` or `EACCES` from a TCP connect would refuse previews there. The warden's check needs the UDP send as its evidence |
 
 ### Not established
 
-- Anything about systemd's own filter on any of the three hosts.
-- Which address to probe as the gateway in the Mac's VM. If neither port answers there, the
-  script listens on the VM's own address and uses that.
+- Anything about systemd's own filter on onyx or smaug.
+- Whether a denied TCP connect in the Mac VM ever fails sooner than a timeout: one run, with a
+  5 s probe.
