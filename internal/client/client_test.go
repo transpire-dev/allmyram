@@ -94,6 +94,8 @@ type fakeBackend struct {
 	status    warden.StatusResponse
 	creates   []string
 	createErr error
+	// previews makes DialCheck pass, so the runner takes serving runs.
+	previews bool
 	// createDetail is the client-safe reason the warden gives with createErr.
 	createDetail string
 	stopErr      error
@@ -158,6 +160,9 @@ func (f *fakeBackend) Dial(context.Context, string, int) (net.Conn, error) {
 }
 
 func (f *fakeBackend) DialCheck(context.Context) error {
+	if f.previews {
+		return nil
+	}
 	return errors.New("fake warden: no DialCheck")
 }
 

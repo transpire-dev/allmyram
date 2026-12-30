@@ -51,6 +51,9 @@ const (
 	// ExitRunnerLost means the runner restarted under the run, or could not
 	// be reached for so long that the client gave up.
 	ExitRunnerLost = 126
+	// ExitIdle means the runner stopped a serving run because nothing used
+	// a forward for its idle length.
+	ExitIdle = 122
 	// ExitDiskFull means the runner stopped the job because its disk was
 	// nearly full.
 	ExitDiskFull = 123
@@ -304,6 +307,9 @@ func (c *Client) submitRecord(ctx context.Context, req RunRequest, repo, branch,
 	s := ledger.SubmitOf(req.Job)
 	s.RepoKey, s.Branch, s.Snapshot, s.ClientVersion = repo, branch, sha, version.Version()
 	s.Service, s.ComposeFiles = req.Service, req.ComposeFiles
+	if req.Serve != nil {
+		s.Serve = &ledger.Serve{Ports: req.Serve.Ports, Idle: req.Serve.Idle.String()}
+	}
 	if c.appendLedger == nil || c.ledgerWriteFailed.Load() {
 		return s
 	}
@@ -889,6 +895,9 @@ type RunRequest struct {
 	// Detach returns once the runner has answered the submit, with the run
 	// ID alone on stdout, and leaves the run going without following it.
 	Detach bool
+
+	// Serve, if set, is the ports the run serves and its idle length.
+	Serve *runner.Serve
 }
 
 // Run snapshots the working tree, sends it to the runner, runs the job and
@@ -933,7 +942,7 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	}
 
 	key := newIdempotencyKey()
-	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch})
+	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch, Serve: req.Serve})
 	if err != nil {
 		return fail(err)
 	}
@@ -963,6 +972,11 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		out, err := c.call(submitCtx, "submit", bytes.NewReader(submit))
 		var r refusalError
 		if errors.As(err, &r) {
+			// A runner from before serving runs refuses the field itself.
+			if req.Serve != nil && strings.Contains(err.Error(), `unknown field "serve"`) {
+				r.err = fmt.Errorf("%s is too old to serve previews; upgrade it", c.member())
+				err = r
+			}
 			refused = err
 		} else {
 			refused = nil // only the last answer counts
@@ -1513,6 +1527,11 @@ func (f *follower) conclude(ctx context.Context, final finalLine) int {
 	case final.Reason == "DiskFull":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because runner %q's disk was nearly full\n", f.runID, f.c.name)
 		return ExitDiskFull
+	case final.Reason == "Idle":
+		// The detail names the idle length, which this client may not know:
+		// attach follows a run it did not submit.
+		fmt.Fprintf(f.stderr, "allmyram: run %s was stopped because %s\n", f.runID, final.Detail)
+		return ExitIdle
 	case final.Reason == "Cancelled":
 		fmt.Fprintf(f.stderr, "allmyram: run %s was cancelled\n", f.runID)
 		return ExitCancelled
