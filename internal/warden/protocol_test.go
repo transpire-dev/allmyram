@@ -192,12 +192,29 @@ func TestDialCheckGivesUpOnASilentWarden(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { l.Close() })
+	asked := make(chan bool, 1)
+	go func() {
+		conn, err := l.Accept()
+		if err != nil {
+			asked <- false
+			return
+		}
+		defer conn.Close()
+		var r request
+		asked <- json.NewDecoder(conn).Decode(&r) == nil && r.DialCheck != nil
+		_, _ = conn.Read(make([]byte, 1)) // until the client hangs up
+	}()
 	done := make(chan error, 1)
 	go func() { done <- Client{Socket: l.Addr().String()}.DialCheck(context.Background()) }()
 	select {
 	case err := <-done:
-		if err == nil {
-			t.Error("DialCheck succeeded with no answer")
+		// The socket's deadline and the context's are the same moment;
+		// either may be the one reported.
+		if !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("DialCheck = %v, want a timeout", err)
+		}
+		if !<-asked {
+			t.Error("the warden was not asked for a DialCheck")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("DialCheck still waits")
