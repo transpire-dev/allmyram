@@ -37,6 +37,37 @@ func TestHybridTrustReplySizes(t *testing.T) {
 	}
 }
 
+func TestTrustReplyLimits(t *testing.T) {
+	for _, tc := range []struct {
+		command    string
+		limit      int
+		parseError string
+	}{
+		{"trust-sync", trust.MaxRevocationBytes, "parse revocations"},
+		{"sink-record", trust.MaxSinkRecordBytes, "parse sink record"},
+	} {
+		for _, extra := range []int{0, 1} {
+			t.Run(fmt.Sprintf("%s/%d", tc.command, tc.limit+extra), func(t *testing.T) {
+				g := newRig(t)
+				replies := map[string][]byte{"trust-sync": trust.NewRevocations(g.owner.PublicKey()).Marshal()}
+				// A malformed reply at the limit should reach the parser. One
+				// byte more should be rejected by the SSH receive path.
+				replies[tc.command] = make([]byte, tc.limit+extra)
+				g.addScriptedRunnerReplies("limit", replies)
+				var warn lockedBuffer
+				err := g.clientWith("limit", Options{Warn: &warn}).SyncTrust(t.Context())
+				want := tc.parseError
+				if extra != 0 {
+					want = fmt.Sprintf("sent more than %d bytes", tc.limit)
+				}
+				if err == nil || !strings.Contains(err.Error(), want) || warn.String() != "" {
+					t.Fatalf("got %v, warnings %q, want %q", err, warn.String(), want)
+				}
+			})
+		}
+	}
+}
+
 // laptop is the rig's laptop directory.
 func (g *rig) laptop() laptopdir.Dir {
 	g.t.Helper()
