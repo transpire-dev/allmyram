@@ -100,15 +100,15 @@ import Testing
     /// at its deadline, so the call returns rather than waiting on its pipes.
     @Test func aHungCommandIsStoppedWhenTheCallIsCancelled() async throws {
         let dir = CLILinkTests.Dir()
-        let cli = try CLILinkTests.script(dir, "exec sleep 30")
+        let cli = try CLILinkTests.script(dir, "exec sleep 600")
         let began = ContinuousClock.now
         let call = Task { try await SkillLink.run(cli, check: true, environment: nil, timeout: .milliseconds(500)) }
         try await Task.sleep(for: .milliseconds(100))
         call.cancel()
         _ = try? await call.value
-        // Far under the 30 seconds the command would sleep, with room for a
-        // machine busy building: the suite's other tests run `go build`.
-        #expect(ContinuousClock.now - began < .seconds(15))
+        // Far under the 600 seconds the command would sleep, with room for
+        // a starved machine (see waitLimit).
+        #expect(ContinuousClock.now - began < waitLimit)
     }
 
     /// A cancelled call whose command then exits returns when it exits, not
@@ -117,13 +117,13 @@ import Testing
         let dir = CLILinkTests.Dir()
         let cli = try CLILinkTests.script(dir, "sleep 0.3; echo '{\"skill\":\"s\",\"version\":\"v\",\"targets\":[]}'")
         let began = ContinuousClock.now
-        let call = Task { try await SkillLink.run(cli, check: true, environment: nil, timeout: .seconds(20)) }
+        let call = Task { try await SkillLink.run(cli, check: true, environment: nil, timeout: .seconds(600)) }
         try await Task.sleep(for: .milliseconds(100))
         call.cancel()
         let s = try await call.value
         #expect(s == SkillLinkState(skill: "s", version: "v", targets: []))
-        // Under the 20 second deadline, with the same room.
-        #expect(ContinuousClock.now - began < .seconds(10))
+        // Far under the 600 second deadline, with the same room.
+        #expect(ContinuousClock.now - began < waitLimit)
     }
 
     @Test func aHungCommandIsStopped() async throws {
