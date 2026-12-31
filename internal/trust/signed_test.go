@@ -221,6 +221,20 @@ func TestFullSetFitsInMessage(t *testing.T) {
 	}
 }
 
+func TestParseRevocationsLimitsRecordsBeforeVerification(t *testing.T) {
+	owner := p256Signer(t)
+	rev := signRev(t, owner, ed25519Pub(t))
+	item := ssh.Marshal(struct{ Item []byte }{rev.Marshal()})
+	// A repeated record consumes verification work even if the merge would
+	// ultimately store only one key.
+	wire := ssh.Marshal(struct{ Items []byte }{bytes.Repeat(item, MaxRevocations+1)})
+	for _, pub := range []ssh.PublicKey{owner.PublicKey(), p256Signer(t).PublicKey()} {
+		if _, err := ParseRevocations(pub, wire); !errors.Is(err, ErrTooManyRevocations) {
+			t.Fatalf("oversized set: got %v, want ErrTooManyRevocations", err)
+		}
+	}
+}
+
 func TestParseRevocationsRoundTrip(t *testing.T) {
 	owner := p256Signer(t)
 	r := NewRevocations(owner.PublicKey())

@@ -235,6 +235,10 @@ func ParseRevocations(owner ssh.PublicKey, b []byte) (*Revocations, error) {
 	}
 	var revs []Revocation
 	for rest := w.Items; len(rest) > 0; {
+		// Bound signature checks even when many records revoke the same key.
+		if len(revs) == MaxRevocations {
+			return nil, ErrTooManyRevocations
+		}
 		var it struct {
 			Item []byte
 			Rest []byte `ssh:"rest"`
