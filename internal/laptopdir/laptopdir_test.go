@@ -248,11 +248,11 @@ func TestOwnerPubRefusesUnsupportedKeyTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, priv := range map[string]any{"rsa": rsaKey.Public(), "ecdsa-p384": p384.Public()} {
+	for name, priv := range map[string]any{"rsa": rsaKey.Public(), "ecdsa-p521": p521.Public()} {
 		t.Run(name, func(t *testing.T) {
 			d, _ := newDir(t)
 			pub, err := ssh.NewPublicKey(priv)

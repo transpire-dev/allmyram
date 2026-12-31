@@ -212,12 +212,19 @@ func TestRevocationsCap(t *testing.T) {
 }
 
 func TestFullSetFitsInMessage(t *testing.T) {
-	owner := p256Signer(t)
-	r := NewRevocations(owner.PublicKey())
-	_, err := r.Merge(revocations(t, owner, MaxRevocations))
-	must(t, err)
-	if n := len(r.Marshal()); n >= 64<<10 {
-		t.Fatalf("full set is %d bytes", n)
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			priv, err := ecdsa.GenerateKey(curve, rand.Reader)
+			must(t, err)
+			owner, err := ssh.NewSignerFromKey(priv)
+			must(t, err)
+			r := NewRevocations(owner.PublicKey())
+			_, err = r.Merge(revocations(t, owner, MaxRevocations))
+			must(t, err)
+			if n := len(r.Marshal()); n >= 64<<10 {
+				t.Fatalf("full set is %d bytes", n)
+			}
+		})
 	}
 }
 
