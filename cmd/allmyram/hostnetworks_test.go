@@ -181,7 +181,10 @@ func TestKeepHostNetworksLogsAStaleListOnce(t *testing.T) {
 	if n := logged(staleMsg); n != 1 {
 		t.Errorf("stale list logged %d times, want once", n)
 	}
-	if err := os.RemoveAll(path); err != nil {
+	// Only what is in the way goes. The refresh then removes the empty
+	// directory itself and writes the list, so removing the directory here
+	// too would race it.
+	if err := os.Remove(filepath.Join(path, "in-the-way")); err != nil {
 		t.Fatal(err)
 	}
 	waitUntil(t, "the list is written again", func() bool { return logged("listed the Mac's networks for the VM's proxy again") == 1 })
