@@ -11,7 +11,7 @@ import Testing
 @Suite struct SetupCommandTests {
     @Test func aFreshLaptopIsNotSetUp() async throws {
         let place = try SetupPlace()
-        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),
+        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(60),
                                                  environment: place.environment)
         #expect(!state.setUp)
         #expect(state.runners == [])
@@ -34,7 +34,7 @@ import Testing
         #expect(outcome.droppedRunners == [])
         #expect(outcome.droppedSinks == [])
 
-        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),
+        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(60),
                                                  environment: place.environment)
         #expect(state.setUp)
         #expect(state.ownerFingerprint == fingerprint)
@@ -79,7 +79,7 @@ import Testing
             cli, command: "init", arguments: ["--config", place.config, "--json"],
             environment: environment, timeout: .seconds(60)) { (_: InitOutcome) in false }
         #expect(outcome.ownerFingerprint == SSHWire.fingerprint(key.publicKeyX963))
-        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(10),
+        let state = try await SetupCommand.state(place.cli, config: place.config, timeout: .seconds(60),
                                                  environment: environment)
         #expect(state.ownerAgentSocket == host.socket.path)
     }

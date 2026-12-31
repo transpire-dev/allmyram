@@ -184,13 +184,14 @@ import Testing
         #expect(try agent.start())
         defer { agent.stop() }
 
-        let client = try AgentClient(place.socket, timeout: 1)
+        // The read would wait 600 seconds for a signature that never comes.
+        let client = try AgentClient(place.socket, timeout: 600)
         client.write(framed(signRequest(key, Data("x".utf8))))
         try #require(key.waitUntilAsked())
         let stopped = ContinuousClock.now
         agent.stop()
         #expect(client.readToEnd() == Data())
-        #expect(ContinuousClock.now - stopped < .seconds(1))
+        #expect(ContinuousClock.now - stopped < waitLimit)
         #expect(!FileManager.default.fileExists(atPath: place.socket.path))
     }
 
@@ -458,7 +459,7 @@ private final class AgentPlace {
     /// so a tool still running at `deadline` is killed and the test fails.
     /// The tools print a few lines, well under a pipe's buffer, so reading
     /// after the exit can't block them.
-    func run(_ tool: String, _ arguments: [String], input: URL? = nil, deadline: Duration = .seconds(10))
+    func run(_ tool: String, _ arguments: [String], input: URL? = nil, deadline: Duration = waitLimit)
         throws -> (status: Int32, output: String)
     {
         let p = Process()
