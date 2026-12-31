@@ -212,7 +212,7 @@ final class Collector<T: Sendable>: Sendable {
     /// Waits until an item past the first `after` matches, and gives it
     /// and its index; records an issue after `timeout`.
     @discardableResult
-    func wait(after: Int = 0, timeout: Duration = .seconds(10),
+    func wait(after: Int = 0, timeout: Duration = waitLimit,
               sourceLocation: SourceLocation = #_sourceLocation,
               for match: @Sendable (T) -> Bool) async throws -> (T, Int) {
         let deadline = ContinuousClock.now + timeout
@@ -228,10 +228,17 @@ final class Collector<T: Sendable>: Sendable {
     }
 }
 
+/// How long a test waits for something that should happen before it gives
+/// up. It bounds a failure, not a pass: a wait returns as soon as its
+/// condition holds. It is long because GitHub's Mac machines have three
+/// cores, where a whole run takes 10 to 15 seconds and a main-actor suite
+/// can be starved for most of that.
+let waitLimit: Duration = .seconds(60)
+
 /// Waits on the main actor until `condition` holds; records an issue after
 /// `timeout`.
 @MainActor
-func waitUntil(timeout: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation,
+func waitUntil(timeout: Duration = waitLimit, sourceLocation: SourceLocation = #_sourceLocation,
                _ what: String, _ condition: () -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while !condition() {
@@ -246,7 +253,7 @@ func waitUntil(timeout: Duration = .seconds(10), sourceLocation: SourceLocation 
 /// Waits until an async `condition` holds, such as fakeserve's log or an
 /// actor's state; records an issue after `timeout`.
 func eventually(isolation: isolated (any Actor)? = #isolation,
-                timeout: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation,
+                timeout: Duration = waitLimit, sourceLocation: SourceLocation = #_sourceLocation,
                 _ what: String, _ condition: () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + timeout
     while try await !condition() {

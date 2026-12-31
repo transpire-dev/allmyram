@@ -52,7 +52,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         let p = ServeProcess(try sc.configuration(readyTimeout: .seconds(5)))
         defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
-        let (u, _) = try await updates.wait(timeout: .seconds(4), for: { isReady($0) || isExited($0) })
+        let (u, _) = try await updates.wait( for: { isReady($0) || isExited($0) })
         #expect(isReady(u), "got \(updates.all)")
         await p.stop()
     }
@@ -72,7 +72,7 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
         func stopAll() async { for p in processes { await p.stop() } }
         do {
             for c in collectors {
-                let (u, _) = try await c.wait(timeout: .seconds(15), for: { isReady($0) || isExited($0) })
+                let (u, _) = try await c.wait( for: { isReady($0) || isExited($0) })
                 #expect(isReady(u), "got \(c.all)")
             }
         } catch {

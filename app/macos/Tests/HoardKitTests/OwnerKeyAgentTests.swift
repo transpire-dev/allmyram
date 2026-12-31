@@ -275,7 +275,7 @@ import Testing
         defer { agent.stop() }
 
         let ended = try #require(agent.breakListeningForTesting())
-        try #require(ended.wait(timeout: .now() + 10))
+        try #require(ended.wait(timeout: .now() + 60))
 
         #expect(!FileManager.default.fileExists(atPath: place.socket.path))
         let next = place.agent([])
@@ -300,7 +300,7 @@ import Testing
             }
         }
         _ = try #require(agent.breakListeningForTesting())
-        try #require(claimed.wait(timeout: .now() + 10) == .success)
+        try #require(claimed.wait(timeout: .now() + 60) == .success)
 
         let stopped = DispatchSemaphore(value: 0)
         Thread {
@@ -310,7 +310,7 @@ import Testing
         // stop() must not return while the release it found is still going.
         #expect(stopped.wait(timeout: .now() + .milliseconds(200)) == .timedOut)
         go.signal()
-        try #require(stopped.wait(timeout: .now() + 10) == .success)
+        try #require(stopped.wait(timeout: .now() + 60) == .success)
 
         #expect(!FileManager.default.fileExists(atPath: place.socket.path))
         let next = place.agent([])
@@ -639,8 +639,8 @@ private final class BlockingKey: OwnerKeySigner {
     }
 
     /// False if the agent never called the signer.
-    func waitUntilAsked() -> Bool { asked.wait(timeout: .now() + 10) == .success }
+    func waitUntilAsked() -> Bool { asked.wait(timeout: .now() + 60) == .success }
     /// False if the agent never cancelled the signature.
-    func waitUntilCancelled() -> Bool { cancelled.wait(timeout: .now() + 5) == .success }
+    func waitUntilCancelled() -> Bool { cancelled.wait(timeout: .now() + 60) == .success }
     func release() { answered.signal() }
 }

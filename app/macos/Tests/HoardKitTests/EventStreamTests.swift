@@ -107,7 +107,7 @@ func eventOf(_ u: StreamUpdate) -> Event? { if case .event(let e) = u { e } else
         // A ping is sent; serve never reads, so it waits for a pong.
         try await eventually("a ping is sent") { probe.sent >= 1 }
         try await control.close(code: 1001)
-        let (closed, _) = try await updates.wait(timeout: .seconds(10), for: isClosed)
+        let (closed, _) = try await updates.wait(for: isClosed)
         guard case .closed(let reason, _) = closed else { return }
         #expect(!reason.contains("ping"))
     }
