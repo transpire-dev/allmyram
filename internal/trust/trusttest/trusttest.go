@@ -50,6 +50,7 @@ type Agent struct {
 	Socket string
 
 	keyring agent.ExtendedAgent
+	listed  []*agent.Key
 	signs   atomic.Int64
 	// refuseFrom, when positive, numbers the first signing request (counting
 	// from 1) that the agent refuses, along with every later one.
@@ -59,8 +60,9 @@ type Agent struct {
 	refuseLists atomic.Bool
 }
 
-// StartAgent serves a new empty agent until the test ends.
-func StartAgent(tb testing.TB) *Agent {
+// StartAgent serves a new keyring until the test ends. Optional public
+// identities let it advertise keys the local SSH parser cannot load.
+func StartAgent(tb testing.TB, listed ...*agent.Key) *Agent {
 	tb.Helper()
 	// macOS limits unix socket paths to about 104 bytes, which t.TempDir
 	// often exceeds, so use a short directory.
@@ -69,7 +71,7 @@ func StartAgent(tb testing.TB) *Agent {
 		tb.Fatal(err)
 	}
 	tb.Cleanup(func() { os.RemoveAll(dir) })
-	a := &Agent{Socket: dir + "/s", keyring: agent.NewKeyring().(agent.ExtendedAgent)}
+	a := &Agent{Socket: dir + "/s", keyring: agent.NewKeyring().(agent.ExtendedAgent), listed: listed}
 	l, err := net.Listen("unix", a.Socket)
 	if err != nil {
 		tb.Fatal(err)
@@ -146,7 +148,8 @@ func (a *Agent) List() ([]*agent.Key, error) {
 	if a.refuseLists.Load() {
 		return nil, errors.New("trusttest: listing refused")
 	}
-	return a.keyring.List()
+	keys, err := a.keyring.List()
+	return append(keys, a.listed...), err
 }
 
 // RefuseLists makes the agent answer each request for its keys with a

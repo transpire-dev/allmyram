@@ -4,6 +4,7 @@
 package join
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -197,9 +198,23 @@ func fullRevocationJoin(t *testing.T, priv any) {
 	r.params.Owner = r.owner.PublicKey()
 	r.params.Revocations = setOf(t, r.owner.PublicKey(), revs...)
 
-	o := r.run(nil)
+	// Both sides already hold every revocation, so a merge alone would
+	// conceal any records omitted in transit.
+	var finish finishMsg
+	o := r.run(func(dir string, i int, frame []byte) []byte {
+		if dir == "laptop->runner" && i == 2 {
+			unmarshalT(t, frame, &finish)
+		}
+		return frame
+	})
 	if o.laptopErr != nil || o.runnerErr != nil {
 		t.Fatalf("laptop: %v; runner: %v", o.laptopErr, o.runnerErr)
+	}
+	if len(r.finished) != 1 || len(r.finished[0]) != trust.MaxRevocations {
+		t.Fatal("laptop did not receive the full runner revocation set")
+	}
+	if !bytes.Equal(finish.Revocations, r.laptopRevs.Marshal()) {
+		t.Fatal("runner did not receive the full laptop revocation set")
 	}
 	if o.result.Revocations.Len() != trust.MaxRevocations {
 		t.Fatalf("runner ended with %d revocations", o.result.Revocations.Len())

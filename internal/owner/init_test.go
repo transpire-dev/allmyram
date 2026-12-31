@@ -9,6 +9,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"errors"
 	"io/fs"
 	"maps"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"tailscale.com/types/key"
 
 	"allmyram.org/internal/filelock"
@@ -55,6 +57,33 @@ func mode(t *testing.T, path string) os.FileMode {
 func TestInitFromAgent(t *testing.T) {
 	opts, agent, ownerPub := initFixture(t)
 	checkAgentInit(t, opts, agent, ownerPub)
+}
+
+func TestHybridOwnerFromAgent(t *testing.T) {
+	line, err := os.ReadFile("testdata/hybrid-owner.pub")
+	must(t, err)
+	fields := strings.Fields(string(line))
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	must(t, err)
+	pub := &agent.Key{Format: fields[0], Blob: blob}
+	if slices.Contains(ssh.SupportedAlgorithms().PublicKeyAuths, pub.Type()) {
+		must(t, trust.CheckOwnerKeyType(pub))
+		return
+	}
+	ag := trusttest.StartAgent(t, pub)
+	dir := filepath.Join(t.TempDir(), "allmyram")
+	_, err = Init(ctx, InitOptions{
+		ConfigPath:       filepath.Join(dir, "client.json"),
+		AgentSocket:      ag.Socket,
+		OwnerFingerprint: ssh.FingerprintSHA256(pub),
+	})
+	if err == nil || !strings.Contains(err.Error(), "cannot read ssh-mldsa87-p384 owner key") {
+		t.Fatalf("expected unsupported hybrid key, got %v", err)
+	}
+	wantSigns(t, ag, 0)
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected no configuration directory, stat returned %v", err)
+	}
 }
 
 func TestInitSelectsP384Owner(t *testing.T) {
