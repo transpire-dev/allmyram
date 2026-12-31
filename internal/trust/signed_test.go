@@ -120,8 +120,13 @@ func TestOwnerKeyTypes(t *testing.T) {
 	if CheckOwnerKeyType(rsaSigner.PublicKey()) == nil {
 		t.Error("RSA accepted")
 	}
-	if CheckOwnerKeyType(p384Signer.PublicKey()) == nil {
-		t.Error("P-384 accepted")
+	must(t, CheckOwnerKeyType(p384Signer.PublicKey()))
+	p521Key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	must(t, err)
+	p521, err := ssh.NewPublicKey(&p521Key.PublicKey)
+	must(t, err)
+	if CheckOwnerKeyType(p521) == nil {
+		t.Error("P-521 accepted")
 	}
 }
 

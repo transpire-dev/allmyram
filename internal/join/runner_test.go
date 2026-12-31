@@ -155,11 +155,18 @@ func TestReplacementShown(t *testing.T) {
 	}
 }
 
-// TestFullRevocationSetFits joins with both sides holding the largest set
-// allowed under a P-256 owner, whose signatures are the longest supported.
+// Both sides send a full revocation set, including the base64 overhead.
 func TestFullRevocationSetFits(t *testing.T) {
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			fullRevocationJoin(t, curve)
+		})
+	}
+}
+
+func fullRevocationJoin(t *testing.T, curve elliptic.Curve) {
 	r := newRig(t)
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	priv, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

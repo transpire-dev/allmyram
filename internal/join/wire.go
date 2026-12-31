@@ -28,7 +28,8 @@ import (
 
 // MaxMessage is the largest join message either side reads. Every frame is a
 // 4-byte big-endian length followed by that many bytes of JSON.
-const MaxMessage = 64 << 10
+// A full set of 256 P-384 revocations alone takes up to 66,908 bytes in JSON.
+const MaxMessage = 128 << 10
 
 // Domain tags keep each hash and signature to its one purpose.
 const (
@@ -123,8 +124,7 @@ type commitMsg struct {
 //
 // The bodies of steps 2 and 3 are signed or committed to byte for byte, so
 // they travel as embedded JSON (json.RawMessage keeps the exact bytes on
-// decode) rather than as base64, which would encode the revocations inside
-// them twice and push a full set past MaxMessage.
+// decode) to avoid base64-encoding the revocations twice.
 type runnerHelloMsg struct {
 	Body json.RawMessage `json:"body"`
 	Sig  []byte          `json:"sig"`

@@ -35,14 +35,14 @@ var ErrTooManyRevocations = errors.New("trust: revocation set would exceed the l
 // verify under the owner key, as when it was made by another owner.
 var ErrBadSignature = errors.New("trust: signature does not verify under the owner key")
 
-// CheckOwnerKeyType accepts the owner key types allmyram supports: P-256 ECDSA
-// and ed25519. Their short signatures keep a full revocation set under 64 KiB.
+// CheckOwnerKeyType restricts the keys that can certify a day key and sign
+// approvals, revocations and sink records.
 func CheckOwnerKeyType(k ssh.PublicKey) error {
 	switch k.Type() {
-	case ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519:
+	case ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519:
 		return nil
 	}
-	return fmt.Errorf("trust: owner key type %s is not supported; use ecdsa-sha2-nistp256 or ssh-ed25519", k.Type())
+	return fmt.Errorf("trust: owner key type %s is not supported; use ecdsa-sha2-nistp384, ecdsa-sha2-nistp256 or ssh-ed25519", k.Type())
 }
 
 // signedMessage is what the owner signs: the tag, then the owner key and the

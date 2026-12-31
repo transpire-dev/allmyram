@@ -42,7 +42,8 @@ const (
 // CheckInvite reads the invite from the first line of r and checks its form,
 // without the network.
 func CheckInvite(r io.Reader) (join.Invite, error) {
-	line, err := bufio.NewReader(io.LimitReader(r, join.MaxMessage)).ReadString('\n')
+	const maxInvite = 64 << 10
+	line, err := bufio.NewReader(io.LimitReader(r, maxInvite)).ReadString('\n')
 	if err != nil && !errors.Is(err, io.EOF) {
 		return join.Invite{}, fmt.Errorf("read the invite: %w", err)
 	}

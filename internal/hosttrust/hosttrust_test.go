@@ -185,6 +185,9 @@ func TestSinkOwnerKeyRefusesRunnerBundle(t *testing.T) {
 
 func TestCheckInvite(t *testing.T) {
 	inv, _ := testInvite(t)
+	if _, err := CheckInvite(strings.NewReader(strings.Repeat(" ", 64<<10) + inv.String())); err == nil {
+		t.Error("read invite beyond the stdin limit")
+	}
 	if got, err := CheckInvite(strings.NewReader(inv.String() + "\n")); err != nil || got.String() != inv.String() {
 		t.Errorf("good invite: got %q, %v; want %q", got.String(), err, inv.String())
 	}

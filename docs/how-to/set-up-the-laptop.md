@@ -341,8 +341,8 @@ With another agent, these also apply:
 - **`reach the ssh-agent: dial unix ...`** The agent isn't running, or the
   socket path is wrong.
 - **`owner key type ... is not supported`** The owner key must be
-  `ecdsa-sha2-nistp256` or `ssh-ed25519`. `ssh-add -l` shows the type at
-  the end of each line, as `(ECDSA)` or `(ED25519)`.
+  `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or `ssh-ed25519`.
+  Run `ssh-add -L` to see the exact algorithm at the start of each line.
 
 ## Day to day
 
@@ -433,7 +433,8 @@ skill differs, the old one stays until you do.
 ## Using another ssh-agent
 
 allmyram uses the owner key only through an ssh-agent, so any agent works
-if it holds an `ecdsa-sha2-nistp256` or `ssh-ed25519` key. A laptop without
+if it holds an `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or
+`ssh-ed25519` key. A laptop without
 Hoard, such as one set up from the release tarball alone, brings its own
 agent and passes `--owner-key`; nothing changes for it. Hoard's key is not
 used then.

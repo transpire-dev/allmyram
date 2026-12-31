@@ -5,6 +5,8 @@ package owner
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -52,6 +54,20 @@ func mode(t *testing.T, path string) os.FileMode {
 
 func TestInitFromAgent(t *testing.T) {
 	opts, agent, ownerPub := initFixture(t)
+	checkAgentInit(t, opts, agent, ownerPub)
+}
+
+func TestInitSelectsP384Owner(t *testing.T) {
+	opts, agent, _ := initFixture(t)
+	priv, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	must(t, err)
+	pub := agent.AddKey(t, priv)
+	opts.OwnerFingerprint = ssh.FingerprintSHA256(pub)
+	checkAgentInit(t, opts, agent, pub)
+}
+
+func checkAgentInit(t *testing.T, opts InitOptions, agent *trusttest.Agent, ownerPub ssh.PublicKey) {
+	t.Helper()
 	res, err := Init(ctx, opts)
 	must(t, err)
 	wantSigns(t, agent, 2)

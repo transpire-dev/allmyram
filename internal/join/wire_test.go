@@ -37,7 +37,7 @@ func TestOversizeFrame(t *testing.T) {
 	binary.BigEndian.PutUint32(frame, MaxMessage+1)
 	r := bytes.NewReader(frame)
 	if _, err := readFrame(r); err == nil {
-		t.Fatal("read a 64 KiB + 1 frame")
+		t.Fatal("read an oversized frame")
 	}
 	if r.Len() != MaxMessage+1 {
 		t.Fatalf("read %d bytes past the length prefix, want 0", MaxMessage+1-r.Len())
