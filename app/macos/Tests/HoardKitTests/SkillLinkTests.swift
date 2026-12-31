@@ -106,7 +106,9 @@ import Testing
         try await Task.sleep(for: .milliseconds(100))
         call.cancel()
         _ = try? await call.value
-        #expect(ContinuousClock.now - began < .seconds(5))
+        // Far under the 30 seconds the command would sleep, with room for a
+        // machine busy building: the suite's other tests run `go build`.
+        #expect(ContinuousClock.now - began < .seconds(15))
     }
 
     /// A cancelled call whose command then exits returns when it exits, not
@@ -120,7 +122,8 @@ import Testing
         call.cancel()
         let s = try await call.value
         #expect(s == SkillLinkState(skill: "s", version: "v", targets: []))
-        #expect(ContinuousClock.now - began < .seconds(5))
+        // Under the 20 second deadline, with the same room.
+        #expect(ContinuousClock.now - began < .seconds(10))
     }
 
     @Test func aHungCommandIsStopped() async throws {
