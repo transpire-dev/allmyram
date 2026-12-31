@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -238,6 +239,48 @@ func TestOwnerPubAcceptsEd25519AndRefusesGarbage(t *testing.T) {
 	}
 	if _, err := d.OwnerPub(); err == nil {
 		t.Fatal("garbage owner.pub accepted")
+	}
+}
+
+// Exercise an independent implementation when the installed OpenSSH supports
+// composite keys. Keep even the disposable CA private key inside t.TempDir.
+func TestOpenSSHHybridDayCertificate(t *testing.T) {
+	d, _ := newDir(t)
+	keygen := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), "ssh-keygen", args...).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen: %v: %s", err, out)
+		}
+	}
+	trusttest.GenerateHybridOwner(t, d.File("owner"))
+	keygen("-q", "-t", "ed25519", "-N", "", "-f", d.File(DayKeyFile))
+	keygen("-q", "-s", d.File("owner"), "-I", "allmyram day key", "-n", "allmyram-day-key",
+		"-V", "-5m:+24h", "-O", "clear", d.File(DayKeyFile+".pub"))
+	owner, err := d.OwnerPub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		b, err := os.ReadFile(d.File(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	day, err := trust.LoadDayKey(read(DayKeyFile), read(DayCertFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trust.CheckDayCert(owner, day.Cert, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, len(day.Cert.Signature.Blob) - 1} {
+		day.Cert.Signature.Blob[i] ^= 1
+		if trust.CheckDayCert(owner, day.Cert, time.Now()) == nil {
+			t.Fatalf("accepted modified signature byte %d", i)
+		}
+		day.Cert.Signature.Blob[i] ^= 1
 	}
 }
 

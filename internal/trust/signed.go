@@ -46,6 +46,17 @@ func CheckOwnerKeyType(k ssh.PublicKey) error {
 	switch k.Type() {
 	case ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA256, ssh.KeyAlgoED25519:
 		return nil
+	case "ssh-mldsa87-p384":
+		// An agent can list opaque keys even when this build cannot parse
+		// them. Check before init writes owner.pub or asks for approval.
+		pub, err := ssh.ParsePublicKey(k.Marshal())
+		if err != nil {
+			return fmt.Errorf("trust: cannot read ssh-mldsa87-p384 owner key: %w", err)
+		}
+		if pub.Type() != k.Type() {
+			return errors.New("trust: agent key type differs from its public key")
+		}
+		return nil
 	}
 	return fmt.Errorf("trust: owner key type %s is not supported; use ecdsa-sha2-nistp384, ecdsa-sha2-nistp256 or ssh-ed25519", k.Type())
 }

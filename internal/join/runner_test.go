@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -159,17 +161,31 @@ func TestReplacementShown(t *testing.T) {
 func TestFullRevocationSetFits(t *testing.T) {
 	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
 		t.Run(curve.Params().Name, func(t *testing.T) {
-			fullRevocationJoin(t, curve)
+			priv, err := ecdsa.GenerateKey(curve, rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fullRevocationJoin(t, priv)
 		})
 	}
 }
 
-func fullRevocationJoin(t *testing.T, curve elliptic.Curve) {
-	r := newRig(t)
-	priv, err := ecdsa.GenerateKey(curve, rand.Reader)
+func TestHybridFullRevocationJoin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "owner")
+	trusttest.GenerateHybridOwner(t, path)
+	pem, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	priv, err := ssh.ParseRawPrivateKey(pem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullRevocationJoin(t, priv)
+}
+
+func fullRevocationJoin(t *testing.T, priv any) {
+	r := newRig(t)
 	r.useOwner(t, priv)
 	revs := make([]trust.Revocation, trust.MaxRevocations)
 	for i := range revs {

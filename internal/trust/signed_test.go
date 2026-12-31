@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 	"tailscale.com/types/key"
 )
 
@@ -127,6 +128,15 @@ func TestOwnerKeyTypes(t *testing.T) {
 	must(t, err)
 	if CheckOwnerKeyType(p521) == nil {
 		t.Error("P-521 accepted")
+	}
+}
+
+func TestHybridAgentKeyMustParse(t *testing.T) {
+	for _, blob := range [][]byte{nil, ed25519Pub(t).Marshal()} {
+		k := &agent.Key{Format: "ssh-mldsa87-p384", Blob: blob}
+		if CheckOwnerKeyType(k) == nil {
+			t.Fatal("accepted invalid hybrid owner from agent")
+		}
 	}
 }
 

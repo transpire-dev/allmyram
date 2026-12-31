@@ -14,12 +14,34 @@ import (
 	"errors"
 	"net"
 	"os"
+	"os/exec"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
 )
+
+// GenerateHybridOwner writes a disposable OpenSSH CA and its public key.
+// These interoperability tests require both implementations of the algorithm.
+func GenerateHybridOwner(t *testing.T, path string) {
+	t.Helper()
+	if !slices.Contains(ssh.SupportedAlgorithms().PublicKeyAuths, "ssh-mldsa87-p384") {
+		t.Skip("Go SSH lacks ssh-mldsa87-p384 certificate support")
+	}
+	keys, err := exec.CommandContext(t.Context(), "ssh", "-Q", "key").Output()
+	if errors.Is(err, exec.ErrNotFound) || err == nil && !strings.Contains(string(keys), "ssh-mldsa87-p384\n") {
+		t.Skip("requires OpenSSH with ssh-mldsa87-p384")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.CommandContext(t.Context(), "ssh-keygen", "-q", "-t", "mldsa87-p384", "-N", "", "-f", path).CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen: %v: %s", err, out)
+	}
+}
 
 // Agent is a real ssh-agent (agent.NewKeyring) served on a unix socket that
 // counts the signing requests it receives.
