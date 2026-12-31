@@ -131,7 +131,7 @@ import Testing
         let _: InitOutcome = try await LinkCommand.run(
             place.cli, command: "init", arguments: ["--json", "--owner-key", SSHWire.fingerprint(key.publicKeyX963)],
             environment: environment, timeout: .seconds(60)) { (_: InitOutcome) in false }
-        let state = try await SetupCommand.state(place.cli, config: nil, environment: environment)
+        let state = try await SetupCommand.state(place.cli, config: nil, timeout: waitLimit, environment: environment)
         #expect(state.setUp && state.ownerAgentSocket == "")
         let dayCert = place.dir.appendingPathComponent(".config/allmyram/day-key-cert.pub")
         let before = try Data(contentsOf: dayCert)
@@ -161,7 +161,7 @@ import Testing
         _ = try await SetupCommand.initLaptop(
             place.cli, config: place.config, ownerFingerprint: SSHWire.fingerprint(key.publicKeyX963),
             agentSocket: "", newOwner: false, timeout: .seconds(60), environment: environment)
-        #expect(try await SetupCommand.state(place.cli, config: place.config, environment: environment).ownerAgentSocket == "")
+        #expect(try await SetupCommand.state(place.cli, config: place.config, timeout: waitLimit, environment: environment).ownerAgentSocket == "")
         let dayCert = URL(fileURLWithPath: place.config).deletingLastPathComponent().appendingPathComponent("day-key-cert.pub")
         let before = try Data(contentsOf: dayCert)
 
