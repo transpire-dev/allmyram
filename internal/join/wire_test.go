@@ -7,11 +7,27 @@ import (
 	"bytes"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
+	"io"
 	"regexp"
 	"testing"
 
+	"allmyram.org/internal/trust"
 	"tailscale.com/types/key"
 )
+
+func TestHybridRevocationsFitJoinFinish(t *testing.T) {
+	// Each Ed25519 revocation includes up to 4,733 signature bytes,
+	// 24 bytes of SSH signature framing, the 51-byte key and 12 bytes
+	// of length prefixes. JSON base64-encodes the entire set.
+	frame, err := json.Marshal(finishMsg{Revocations: make([]byte, 4+trust.MaxRevocations*4820)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFrame(io.Discard, frame); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestFrameRoundTrip(t *testing.T) {
 	var buf bytes.Buffer

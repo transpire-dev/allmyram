@@ -25,6 +25,18 @@ import (
 	"allmyram.org/internal/trust"
 )
 
+func TestHybridTrustReplySizes(t *testing.T) {
+	// ML-DSA-87 plus two P-384 mpints, including SSH signature framing.
+	sig := &ssh.Signature{Format: "ssh-mldsa87-p384", Blob: make([]byte, 4627+2*(4+49))}
+	rec := trust.SinkRecord{NodeKey: key.NewNode().Public(), Signed: time.Now(), Sig: sig}
+	if n := len(rec.Marshal()); n > trust.MaxSinkRecordBytes {
+		t.Errorf("sink record needs %d bytes, limit %d", n, trust.MaxSinkRecordBytes)
+	}
+	if n := 4 + trust.MaxRevocations*(12+51+len(ssh.Marshal(*sig))); n > trust.MaxRevocationBytes {
+		t.Errorf("revocations need %d bytes, limit %d", n, trust.MaxRevocationBytes)
+	}
+}
+
 // laptop is the rig's laptop directory.
 func (g *rig) laptop() laptopdir.Dir {
 	g.t.Helper()

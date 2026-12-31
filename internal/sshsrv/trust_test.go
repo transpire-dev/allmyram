@@ -280,12 +280,18 @@ func TestTrustSyncRejectsForged(t *testing.T) {
 }
 
 func TestTrustSyncTooLarge(t *testing.T) {
-	r := newRig(t)
+	r := newSinkRig(t, nil)
 	auth, _ := r.client()
 	c := r.mustConnect(auth)
-	_, stderr, status := runIn(t, c, "trust-sync", make([]byte, maxMessage+1))
-	if status != 1 || !strings.Contains(stderr, "larger than") {
-		t.Errorf("status=%d stderr=%q", status, stderr)
+	for cmd, limit := range map[string]int{
+		"trust-sync":      trust.MaxRevocationBytes,
+		"renew-host-cert": maxHostCertBytes,
+		"sink-record":     trust.MaxSinkRecordBytes,
+	} {
+		_, stderr, status := runIn(t, c, cmd, make([]byte, limit+1))
+		if status != 1 || !strings.Contains(stderr, "larger than") {
+			t.Errorf("%s: status=%d stderr=%q", cmd, status, stderr)
+		}
 	}
 }
 

@@ -28,8 +28,9 @@ import (
 
 // MaxMessage is the largest join message either side reads. Every frame is a
 // 4-byte big-endian length followed by that many bytes of JSON.
-// A full set of 256 P-384 revocations alone takes up to 66,908 bytes in JSON.
-const MaxMessage = 128 << 10
+// A full hybrid revocation set takes about 1.6 MiB after base64 encoding,
+// alongside the signed trust bundle and host certificate.
+const MaxMessage = 2 << 20
 
 // Domain tags keep each hash and signature to its one purpose.
 const (

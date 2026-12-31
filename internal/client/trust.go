@@ -20,14 +20,6 @@ import (
 // for a connection to send it a new one.
 const HostRenewBefore = 10 * 24 * time.Hour
 
-// maxSyncReply caps the revocation set read from a runner. A set within
-// trust.MaxRevocations always fits.
-const maxSyncReply = 64 << 10
-
-// maxSinkRecordReply caps the sink record read from a runner. A marshalled
-// record is under 200 bytes.
-const maxSinkRecordReply = 1 << 10
-
 // unknownCommand is the exit status of a command the member does not offer.
 const unknownCommand = 127
 
@@ -135,7 +127,7 @@ func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error 
 	if err != nil {
 		return err
 	}
-	reply, err := c.runCommand(ctx, client, "trust-sync", ours.Marshal(), maxSyncReply)
+	reply, err := c.runCommand(ctx, client, "trust-sync", ours.Marshal(), trust.MaxRevocationBytes)
 	if err != nil {
 		return err
 	}
@@ -185,7 +177,7 @@ func (c *Client) syncSinkRecord(ctx context.Context, client *ssh.Client) error {
 	if ours != nil {
 		send = ours.Marshal()
 	}
-	reply, err := c.runCommand(ctx, client, "sink-record", send, maxSinkRecordReply)
+	reply, err := c.runCommand(ctx, client, "sink-record", send, trust.MaxSinkRecordBytes)
 	var refused refusalError
 	if errors.As(err, &refused) && refused.status == unknownCommand {
 		return nil

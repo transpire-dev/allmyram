@@ -25,9 +25,14 @@ const (
 	SinkRecordTag = "allmyram-sink-record-v1\x00"
 )
 
-// MaxRevocations caps a revocation set so it always fits in one 64 KiB sync
-// message.
-const MaxRevocations = 256
+const (
+	MaxRevocations = 256
+	// MaxRevocationBytes bounds both directions of trust-sync. A full
+	// set of hybrid signatures on Ed25519 keys takes up to 1,233,924 bytes.
+	MaxRevocationBytes = 1280 << 10
+	// MaxSinkRecordBytes accommodates one hybrid signature and the node key.
+	MaxSinkRecordBytes = 8 << 10
+)
 
 var ErrTooManyRevocations = errors.New("trust: revocation set would exceed the limit of 256")
 

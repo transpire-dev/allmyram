@@ -19,9 +19,7 @@ import (
 // clock for an expired client certificate.
 const expiryCheckEvery = 30 * time.Second
 
-// maxMessage caps what trust-sync, renew-host-cert and sink-record read from
-// a client.
-const maxMessage = 64 << 10
+const maxHostCertBytes = 64 << 10
 
 // liveConn is an authenticated connection the server may have to close.
 type liveConn struct {
@@ -203,7 +201,7 @@ func (s *Server) RenewHostCert(cert *ssh.Certificate) error {
 // and replies with the runner's whole set, so the client can add what it
 // lacks.
 func (s *Server) cmdTrustSync(ctx context.Context, sess Session) error {
-	b, err := readMessage(sess.Stdin())
+	b, err := readMessage(sess.Stdin(), trust.MaxRevocationBytes)
 	if err != nil {
 		return err
 	}
@@ -224,7 +222,7 @@ func (s *Server) cmdTrustSync(ctx context.Context, sess Session) error {
 // cmdRenewHostCert reads a host certificate as one authorized-key line and
 // renews with it.
 func (s *Server) cmdRenewHostCert(ctx context.Context, sess Session) error {
-	b, err := readMessage(sess.Stdin())
+	b, err := readMessage(sess.Stdin(), maxHostCertBytes)
 	if err != nil {
 		return err
 	}
@@ -265,7 +263,7 @@ func (s *Server) acceptSinkRecord(rec trust.SinkRecord) error {
 // its own. The sink record has a command of its own because trust-sync's
 // message admits nothing after the revocation set.
 func (s *Server) cmdSinkRecord(ctx context.Context, sess Session) error {
-	b, err := readMessage(sess.Stdin())
+	b, err := readMessage(sess.Stdin(), trust.MaxSinkRecordBytes)
 	if err != nil {
 		return err
 	}
@@ -289,8 +287,8 @@ func (s *Server) cmdSinkRecord(ctx context.Context, sess Session) error {
 }
 
 // readMessage reads all of r, refusing more than maxMessage bytes.
-func readMessage(r io.Reader) ([]byte, error) {
-	b, err := io.ReadAll(io.LimitReader(r, maxMessage+1))
+func readMessage(r io.Reader, maxMessage int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(maxMessage)+1))
 	if err != nil {
 		return nil, err
 	}
