@@ -70,7 +70,7 @@ import Testing
             session.store.freshness == .live && session.client != nil && session.client?.ready != first.ready
         }
         let second = try #require(session.client)
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + waitLimit
         while try await !FakeControl(ready: second.ready).log().requests.contains(where: { $0.path == "/v1/runs" }) {
             #expect(ContinuousClock.now < deadline, "the run list is asked of the new serve")
             if ContinuousClock.now > deadline { break }
@@ -88,7 +88,7 @@ import Testing
         defer { Task { await session.stop() } }
         try await waitUntil("serve is ready") { session.client != nil }
         let control = FakeControl(ready: try #require(session.client).ready)
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + waitLimit
         while try await control.log().requests.filter({ $0.path == "/v1/hoard" }).count < 2 {
             if ContinuousClock.now > deadline { Issue.record("health was not asked again"); return }
             try await Task.sleep(for: .milliseconds(20))

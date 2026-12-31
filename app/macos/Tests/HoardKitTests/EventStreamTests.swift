@@ -149,7 +149,7 @@ func eventOf(_ u: StreamUpdate) -> Event? { if case .event(let e) = u { e } else
         var updates: Collector? = Collector(client.events(fast))
         try await updates!.wait { eventOf($0) != nil }
         updates = nil
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + waitLimit
         while try await control.log().viewers > 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }

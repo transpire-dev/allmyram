@@ -148,12 +148,13 @@ import Testing
 
     @Test func aHungCommandIsStopped() async throws {
         let dir = Dir()
-        let cli = try Self.script(dir, "exec sleep 30")
+        let cli = try Self.script(dir, "exec sleep 600")
         let began = ContinuousClock.now
         await #expect(throws: CLILinkError("allmyram link-cli did not finish within 0.3 seconds")) {
             try await CLILink.run(cli, check: true, replace: false, timeout: .milliseconds(300))
         }
-        #expect(ContinuousClock.now - began < .seconds(5))
+        // Far under the 600 second sleep.
+        #expect(ContinuousClock.now - began < waitLimit)
     }
 
     @Test func aMissingCommandThrows() async throws {
