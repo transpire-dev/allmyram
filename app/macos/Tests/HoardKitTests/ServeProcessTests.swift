@@ -284,14 +284,15 @@ func readyOf(_ u: ServeUpdate) -> Ready? { if case .ready(let r) = u { r } else 
     }
 
     @Test func stopEndsServeByClosingItsInput() async throws {
-        let p = ServeProcess(try Scenario().configuration())
+        let sc = Scenario()
+        let p = ServeProcess(try sc.configuration())
         defer { Task { await p.stop() } }
         let updates = Collector(await p.start())
         let ready = try #require(readyOf(try await updates.wait(for: isReady).0))
-        let began = ContinuousClock.now
         await p.stop()
-        // Well under the 2 s after which stop sends SIGTERM.
-        #expect(ContinuousClock.now - began < .seconds(1.5))
+        // Its input ending was enough: stop sent no SIGTERM.
+        #expect(sc.notes().contains("eof"))
+        #expect(!sc.notes().contains("signal"), "serve needed a signal: \(sc.notes())")
         await #expect(throws: (any Error).self) { try await FakeControl(ready: ready).log() }
         #expect(!updates.all.contains(where: isExited))
     }

@@ -184,8 +184,9 @@ import Testing
         #expect(try agent.start())
         defer { agent.stop() }
 
-        // The read would wait 600 seconds for a signature that never comes.
-        let client = try AgentClient(place.socket, timeout: 600)
+        // The read gives up at the wait limit, and then returns nil, not the
+        // empty end that stop gives.
+        let client = try AgentClient(place.socket, timeout: Int(waitLimit.components.seconds))
         client.write(framed(signRequest(key, Data("x".utf8))))
         try #require(key.waitUntilAsked())
         let stopped = ContinuousClock.now
