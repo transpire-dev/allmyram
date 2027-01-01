@@ -18,11 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"filippo.io/age"
 	"github.com/tailscale/tailcat"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/join"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/limavm"
 	"allmyram.org/internal/owner"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
@@ -33,6 +35,13 @@ import (
 // TestHybridHoard uses a just build-darwin binary and the pinned local
 // ALLMYRAM_TEST_VMIMAGE. All identities, services and VM state are disposable.
 func TestHybridHoard(t *testing.T) {
+	// Reserve time for both services and the VM to shut down.
+	deadline := time.Now().Add(9 * time.Minute)
+	if end, ok := t.Deadline(); ok && end.Add(-2*time.Minute).Before(deadline) {
+		deadline = end.Add(-2 * time.Minute)
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
 	image := os.Getenv("ALLMYRAM_TEST_VMIMAGE")
 	if image == "" {
 		t.Skip("set ALLMYRAM_TEST_VMIMAGE to " + vmimage.File)
@@ -48,7 +57,20 @@ func TestHybridHoard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var vm *limavm.VM
 	t.Cleanup(func() {
+		if vm != nil {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+			defer cancel()
+			if err := vm.Stop(stopCtx); err != nil {
+				t.Errorf("stop test VM: %v", err)
+			}
+			state, err := vm.State(stopCtx)
+			if err != nil || (state != limavm.Absent && state != limavm.Stopped) {
+				t.Errorf("VM state %s: %v, preserving %s", state, err, root)
+				return
+			}
+		}
 		if err := os.RemoveAll(root); err != nil {
 			t.Error(err)
 		}
@@ -64,11 +86,19 @@ func TestHybridHoard(t *testing.T) {
 	if err := os.MkdirAll(cfg.RepoDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := vmimage.Ensure(t.Context(), filepath.Join(cfg.StateDir, "cache"), func(context.Context, string) (io.ReadCloser, error) { return os.Open(image) }); err != nil {
+	if _, err := vmimage.Ensure(ctx, filepath.Join(cfg.StateDir, "cache"), func(context.Context, string) (io.ReadCloser, error) { return os.Open(image) }); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(root, "runner.json")
 	if err := runner.WriteConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := runner.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err = limavm.New(limavm.Config{Limactl: cfg.Limactl, Home: cfg.LimaHome(), ShareDir: cfg.ShareDir(), BinDir: cfg.VMBinDir(), Image: vmimage.Raw(filepath.Join(cfg.StateDir, "cache")), ImageSHA512: vmimage.SHA512, CPUs: loaded.VMCPUs, Memory: loaded.VMMemory})
+	if err != nil {
 		t.Fatal(err)
 	}
 	start := func(role string, args ...string) (string, func() bool) {
@@ -104,7 +134,15 @@ func TestHybridHoard(t *testing.T) {
 					t.Error(err)
 				}
 			}
-			<-done
+			select {
+			case <-done:
+			case <-time.After(30 * time.Second):
+				t.Errorf("%s did not stop", role)
+				if err := cmd.Process.Kill(); err != nil {
+					t.Error(err)
+				}
+				return
+			}
 			if exit != nil {
 				t.Errorf("%s: %v", role, exit)
 			}
@@ -120,7 +158,7 @@ func TestHybridHoard(t *testing.T) {
 		return logPath, running
 	}
 	logPath, running := start("runner", "--config", path)
-	if v := waitForVerdict(logPath, 0, running, 5*time.Minute, 5*time.Minute, 500*time.Millisecond, io.Discard, false); v != verdictPassed {
+	if v := waitForVerdict(logPath, 0, func() bool { return ctx.Err() == nil && running() }, 5*time.Minute, 5*time.Minute, 500*time.Millisecond, io.Discard, false); v != verdictPassed {
 		t.Fatal(v)
 	}
 	t.Log("runner joined and VM passed its egress check")
@@ -131,7 +169,7 @@ func TestHybridHoard(t *testing.T) {
 	laptop.Dial = func(ctx context.Context, addr, key string, logs io.Writer) (net.Conn, error) {
 		return transport.Dial(ctx, tailcat.Addr(addr), key, logs)
 	}
-	invite, err := laptop.StartInvite(t.Context(), owner.InviteOptions{Role: trust.RoleSink, Approve: func(_ context.Context, p join.Pending) (bool, error) {
+	invite, err := laptop.StartInvite(ctx, owner.InviteOptions{Role: trust.RoleSink, Approve: func(_ context.Context, p join.Pending) (bool, error) {
 		return p.Name == "collector" && p.Role == trust.RoleSink, nil
 	}})
 	if err != nil {
@@ -139,14 +177,14 @@ func TestHybridHoard(t *testing.T) {
 	}
 	joined := make(chan error, 1)
 	go func() {
-		_, err := invite.Wait(t.Context())
+		_, err := invite.Wait(ctx)
 		joined <- err
 	}()
 	sinkDir := filepath.Join(root, "sink")
 	if err := os.Mkdir(sinkDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), binary, "join", "--sink", "--name", "collector", "--state-dir", sinkDir)
+	cmd := exec.CommandContext(ctx, binary, "join", "--sink", "--name", "collector", "--state-dir", sinkDir)
 	cmd.Stdin = strings.NewReader(invite.Invite.String() + "\n")
 	var joinErr bytes.Buffer
 	cmd.Stderr = &joinErr
@@ -156,16 +194,17 @@ func TestHybridHoard(t *testing.T) {
 	if err := <-joined; err != nil {
 		t.Fatal(err)
 	}
-	if invite.SinkErr != nil || len(invite.SinkPush.Reached) != 1 {
-		t.Fatalf("sink assignment: %v %v", invite.SinkErr, invite.SinkPush.NotReached)
+	if invite.SinkErr != nil || len(invite.SinkPush.Reached) != 1 || invite.SinkPush.Reached[0] != "smaug" || len(invite.SinkPush.SinkRecordFailed) != 0 {
+		t.Fatalf("sink assignment: %v %+v", invite.SinkErr, invite.SinkPush)
 	}
 	start("sink", "--name", "collector", "--state-dir", sinkDir, "--dir", filepath.Join(root, "data"))
-	if err := laptop.SyncNewSink(t.Context()); err != nil {
+	if err := laptop.SyncNewSink(ctx); err != nil {
 		t.Fatal(err)
 	}
 	runCLI := func(args ...string) string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), binary, args...)
+		cmd := exec.CommandContext(ctx, binary, args...)
+		cmd.Env = append(os.Environ(), "HOME="+root)
 		var errs bytes.Buffer
 		cmd.Stderr = &errs
 		out, err := cmd.Output()
@@ -215,6 +254,7 @@ func TestHybridHoard(t *testing.T) {
 			t.Fatal("jobs must have distinct artifact recipients and a key expiry")
 		}
 		firstRecipient = rec.ArtifactRecipient
+		verifyArchiveRecipient(t, ctx, loaded.ArtifactsRoot, rec, keys)
 		runCLI("attach", "--config", config, "--runner", "smaug", "--artifacts-dir", root, run)
 		if got := readFile(t, filepath.Join(root, run, "out.txt")); got != "hybrid hoard\n" {
 			t.Fatal("wrong artifact")
@@ -231,4 +271,52 @@ func TestHybridHoard(t *testing.T) {
 		}
 	}
 	t.Log("runner and sink both revoked the original client")
+}
+
+// A successful multi-key fetch alone cannot tell us which recipient was used.
+func verifyArchiveRecipient(t *testing.T, ctx context.Context, dir string, rec runner.Record, keys []map[string]json.RawMessage) {
+	t.Helper()
+	var identity *age.HybridIdentity
+	for _, entry := range keys {
+		var encoded string
+		if json.Unmarshal(entry["identity"], &encoded) != nil {
+			t.Fatal("missing artifact identity")
+		}
+		id, err := age.ParseHybridIdentity(encoded)
+		if err != nil {
+			t.Fatal("invalid artifact identity")
+		}
+		if id.Recipient().String() == rec.ArtifactRecipient {
+			identity = id
+			break
+		}
+	}
+	if identity == nil {
+		t.Fatal("unknown artifact recipient")
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		f, err := os.Open(filepath.Join(dir, rec.RunID+".age"))
+		if os.IsNotExist(err) {
+			select {
+			case <-wait.Done():
+				t.Fatalf("archive %s: %v", rec.RunID, wait.Err())
+			case <-time.After(100 * time.Millisecond):
+				continue
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		plain, err := age.Decrypt(f, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(io.Discard, plain); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
 }

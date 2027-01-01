@@ -50,7 +50,8 @@ If you are iterating on one area, run its part alone:
 
 ## Check a fresh hybrid hoard on macOS
 
-On an Apple silicon Mac with Lima, use the pinned VM image from
+On an Apple silicon Mac with Git 2.40 or later and Lima 2.3 or later
+on `PATH`, use the pinned VM image from
 `internal/vmimage/vmimage.go`. The test verifies its SHA-512 digest.
 It needs internet access for tailcat and the Alpine image pull.
 
