@@ -119,16 +119,17 @@ If you see Ed25519 client or host keys, fetch any artifacts you need
 and [save the run history and logs](collect-telemetry-with-a-sink.md#query-an-archive-offline)
 before replacing the setup. Start with a fresh laptop configuration
 using the [setup steps](#steps), then install and join each member
-afresh with its own invite. An ordinary upgrade or rejoin reuses the
-stored host key. Old job artifacts cannot be fetched with the new setup.
+afresh with its own invite. Old job artifacts cannot be fetched with
+the new setup.
 On a machine already hosting a sink,
 [set aside its old identity](#replace-a-sink-identity) before installing.
 
-The runner installer generates the host key automatically. If you supply
-one with `--host-key FILE` on Linux or macOS, use an unencrypted
+On a fresh install the runner generates its host key automatically.
+On Linux and macOS, the installer reuses a stored hybrid key and
+refuses an Ed25519 key before replacing the runner binary. To replace
+the key, back up the existing identity for rollback and pass
+`--host-key FILE --join` with a fresh invite. Use an unencrypted
 `ssh-mldsa87-p384` private key with its matching public key in `FILE.pub`.
-A replacement host key needs `--join` with a fresh invite in the same
-install command.
 
 Keep the laptop configuration directory outside project trees. Snapshots
 omit that directory and any custom SSH and tailcat private key paths.

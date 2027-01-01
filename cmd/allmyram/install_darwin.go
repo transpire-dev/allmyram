@@ -418,7 +418,7 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 // replaces the stored one.
 func (p *installPlan) readHostKey(l installLayout, hostKey string) error {
 	if hostKey == "" {
-		return nil
+		return hosttrust.CheckStoredHostKey(l.hostKey())
 	}
 	var err error
 	if p.hostKey, err = os.ReadFile(hostKey); err != nil {

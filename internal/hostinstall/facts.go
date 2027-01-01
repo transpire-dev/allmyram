@@ -17,9 +17,10 @@ type Facts struct {
 	// Tools says which of the commands install needs are on PATH.
 	Tools  map[string]bool
 	Record Record
-	// HostKeyExists, Joined and SinkJoined say whether the runner's host key,
-	// the runner's trust.json and the sink's trust.json exist.
-	HostKeyExists, Joined, SinkJoined bool
+	// StoredHostKey is the path where the runner keeps its private key.
+	StoredHostKey string
+	// Joined and SinkJoined say whether each role's trust.json exists.
+	Joined, SinkJoined bool
 	// PolkitRulesDir is true when /etc/polkit-1/rules.d exists. polkit owns it,
 	// so install does not create it.
 	PolkitRulesDir bool

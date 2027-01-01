@@ -199,6 +199,32 @@ func TestCheckInvite(t *testing.T) {
 	}
 }
 
+func TestStoredHostKeyNeedsMatchingPublicHalf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host")
+	if err := CheckStoredHostKey(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := GenerateHostKey(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path + ".pub"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckStoredHostKey(path); err == nil || !strings.Contains(err.Error(), path+".pub") {
+		t.Fatalf("missing public key: %v", err)
+	}
+	other, _, err := NewHostKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".pub", other, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckStoredHostKey(path); err == nil || !strings.Contains(err.Error(), "not its public half") {
+		t.Fatalf("mismatched pair: %v", err)
+	}
+}
+
 func TestGenerateHostKeyRefusesOverwrite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host")
 	if err := GenerateHostKey(path); err != nil {

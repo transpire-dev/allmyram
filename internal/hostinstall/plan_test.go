@@ -92,6 +92,27 @@ func TestRejectEd25519HostKey(t *testing.T) {
 	if _, err := hosttrust.CheckHostKeyPair(pem.EncodeToMemory(block), ssh.MarshalAuthorizedKey(pub)); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
 		t.Fatalf("host key refusal: %v", err)
 	}
+	dir := t.TempDir()
+	f := goodFacts()
+	f.StoredHostKey = filepath.Join(dir, "stored")
+	if err := os.WriteFile(f.StoredHostKey, pem.EncodeToMemory(block), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.StoredHostKey+".pub", ssh.MarshalAuthorizedKey(pub), 0644); err != nil {
+		t.Fatal(err)
+	}
+	in := runnerInputs()
+	if _, err := PlanInstall(in, f, nil); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) || !strings.Contains(err.Error(), "--join") {
+		t.Fatalf("stored host key refusal: %v", err)
+	}
+	in.HostKey = writeKeyPair(t, dir, "replacement")
+	if _, err := PlanInstall(in, f, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.StoredHostKey = in.HostKey
+	if _, err := PlanInstall(runnerInputs(), f, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPlanRefusals(t *testing.T) {

@@ -40,7 +40,7 @@ func GatherFacts() (Facts, error) {
 		Tools:          map[string]bool{},
 		Systemd:        exists("/run/systemd/system"),
 		CgroupV2:       exists("/sys/fs/cgroup/cgroup.controllers"),
-		HostKeyExists:  exists(filepath.Join(etcDir, "runner-host-key")),
+		StoredHostKey:  hostKeyPath,
 		Joined:         exists(filepath.Join(etcDir, "trust.json")),
 		SinkJoined:     exists(sinkTrustPath),
 		PolkitRulesDir: exists(filepath.Dir(polkitRule)),

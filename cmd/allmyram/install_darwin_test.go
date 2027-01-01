@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"io/fs"
@@ -252,6 +253,39 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 		if !strings.Contains(plist, want) {
 			t.Errorf("plist lacks %q:\n%s", want, plist)
 		}
+	}
+}
+
+func TestInstallRefusesStoredEd25519BeforeCopy(t *testing.T) {
+	e := newInstallEnv(t)
+	installJoined(t, e, newJoinOwner(t))
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "old host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := e.path("runner-host-key")
+	bin := e.path("bin", "allmyram")
+	for path, data := range map[string][]byte{key: pem.EncodeToMemory(block), key + ".pub": ssh.MarshalAuthorizedKey(pub), bin: []byte("old binary")} {
+		if err := os.WriteFile(path, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _, errs := e.install(t); code != 1 || !strings.Contains(errs, ssh.KeyAlgoMLDSA87P384) || !strings.Contains(errs, "--host-key") {
+		t.Fatalf("upgrade exit %d: %s", code, errs)
+	}
+	if readFile(t, bin) != "old binary" || readFile(t, key) != string(pem.EncodeToMemory(block)) {
+		t.Fatal("upgrade changed the binary or host key")
+	}
+	if code, _, errs := e.install(t, "--host-key", newHostKey(t, t.TempDir())); code != 2 {
+		t.Fatalf("replacement exit %d, want awaiting join: %s", code, errs)
 	}
 }
 

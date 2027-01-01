@@ -31,7 +31,8 @@ Before replacing an existing hoard:
 3. Keep private rollback copies of the old binaries, configuration and
    identities. [Set up the laptop afresh](docs/how-to/set-up-the-laptop.md#check-existing-client-and-host-keys)
    and join each runner and sink with a fresh host key and its own invite.
-   A normal rejoin reuses the old host key.
+   Runner upgrades and rejoins refuse a stored Ed25519 key before
+   replacing the binary. Supply the new pair with `--host-key FILE --join`.
 
 ### Keys and artifacts
 

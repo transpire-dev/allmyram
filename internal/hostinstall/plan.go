@@ -51,9 +51,9 @@ var (
 )
 
 // PlanInstall checks every input and host fact and returns what install will
-// do, or an error naming what the owner must change. It reads the files the
-// flags name (--host-key and its .pub, --registries) and, with in.Join, one
-// line of invite; it changes nothing.
+// do, or an error naming what the owner must change. It reads the supplied
+// or stored runner key pair, --registries and, with in.Join, one line of
+// invite. It changes nothing.
 func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 	runner := in.Role == RoleRunner
 	p := Plan{Role: in.Role, Join: in.Join}
@@ -163,6 +163,10 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 			return p, fmt.Errorf("--host-key %s: %w", in.HostKey, err)
 		}
 		p.HostKeyIn, p.HostKeyPubIn = priv, pub
+	} else if runner && f.StoredHostKey != "" {
+		if err := hosttrust.CheckStoredHostKey(f.StoredHostKey); err != nil {
+			return p, err
+		}
 	}
 
 	if in.Registries != "" {

@@ -79,7 +79,27 @@ func NewHostKeyPair() (pub, priv []byte, err error) {
 	return ssh.MarshalAuthorizedKey(sshPub), pem.EncodeToMemory(block), nil
 }
 
-// CheckHostKeyPair verifies an installer-supplied host key and its .pub file.
+// CheckStoredHostKey checks the pair an upgrade will reuse. On a fresh
+// install the installer generates the pair after preflight.
+func CheckStoredHostKey(path string) error {
+	priv, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	pub, err := os.ReadFile(path + ".pub")
+	if err == nil {
+		_, err = CheckHostKeyPair(priv, pub)
+	}
+	if err != nil {
+		return fmt.Errorf("stored host key %s: %w. Back up the existing identity for rollback, then install a new ssh-mldsa87-p384 key with --host-key FILE and --join using a fresh invite", path, err)
+	}
+	return nil
+}
+
+// CheckHostKeyPair verifies a host key and its .pub file.
 func CheckHostKeyPair(priv, pub []byte) (ssh.PublicKey, error) {
 	signer, err := ssh.ParsePrivateKey(priv)
 	if err != nil {
