@@ -233,6 +233,43 @@ func TestRefreshClientCertWithAnExpiredDayKey(t *testing.T) {
 	wantSigns(t, agent, 0)
 }
 
+func TestRejectOldClientBeforeRenewal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		left  time.Duration
+		force bool
+	}{{"forced", 12 * time.Hour, true}, {"expired", -time.Hour, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			l, agent := newLaptop(t, tc.left)
+			writeEd25519Client(t, l)
+			read := func(name string) string {
+				b, err := os.ReadFile(l.Dir.File(name))
+				must(t, err)
+				return string(b)
+			}
+			before := make(map[string]string)
+			for _, name := range []string{laptopdir.DayKeyFile, laptopdir.DayCertFile, laptopdir.ClientCertFile} {
+				before[name] = read(name)
+			}
+			var err error
+			if tc.force {
+				err = l.RenewDayKey(t.Context())
+			} else {
+				err = l.EnsureClientCert(t.Context(), false)
+			}
+			if err == nil || !strings.Contains(err.Error(), "expected an ssh-mldsa87-p384 client key") {
+				t.Fatalf("client refusal: %v", err)
+			}
+			for name, data := range before {
+				if read(name) != data {
+					t.Errorf("renewal changed %s", name)
+				}
+			}
+			wantSigns(t, agent, 0)
+		})
+	}
+}
+
 func TestRenewDayKeyForces(t *testing.T) {
 	l, agent := newLaptop(t, 20*time.Hour)
 	must(t, l.RenewDayKey(ctx))

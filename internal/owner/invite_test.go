@@ -535,13 +535,18 @@ func TestWaitGivesUpWithoutRunner(t *testing.T) {
 	}
 }
 
-func TestPrepareInviteRefusesEd25519Client(t *testing.T) {
-	l, _ := newJoinLaptop(t, 20*time.Hour)
+func writeEd25519Client(t *testing.T, l *Laptop) {
+	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
 	block, err := ssh.MarshalPrivateKey(priv, "client")
 	must(t, err)
 	must(t, os.WriteFile(l.Dir.File(laptopdir.ClientKeyFile), pem.EncodeToMemory(block), 0600))
+}
+
+func TestPrepareInviteRefusesEd25519Client(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	writeEd25519Client(t, l)
 	if _, err := l.prepareInvite(InviteOptions{Approve: approveAll}); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
 		t.Fatalf("invite refusal: %v", err)
 	}

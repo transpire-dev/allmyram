@@ -180,6 +180,12 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 	case atTerminal && time.Unix(int64(day.Cert.ValidBefore), 0).Sub(now) < EarlyRenewal:
 		renew = true
 	}
+	// Validate the client under the day-key lock before asking the owner
+	// to sign or replacing either day-key file.
+	client, certPath, err := l.clientForCert()
+	if err != nil {
+		return err
+	}
 	if renew {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -188,7 +194,7 @@ func (l *Laptop) ensure(ctx context.Context, atTerminal, force bool) error {
 			return err
 		}
 	}
-	return l.signClientCert(ownerPub, day, now)
+	return l.signClientCert(ownerPub, day, now, client, certPath)
 }
 
 // CurrentDayKey returns the day key without asking the owner for anything. It
@@ -244,22 +250,30 @@ func (l *Laptop) RefreshClientCert(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w (or run `%s`)", err, l.command("renew-day-key"))
 	}
-	return l.signClientCert(ownerPub, day, l.Now())
+	client, certPath, err := l.clientForCert()
+	if err != nil {
+		return err
+	}
+	return l.signClientCert(ownerPub, day, l.Now(), client, certPath)
+}
+
+func (l *Laptop) clientForCert() (ssh.PublicKey, string, error) {
+	cfg, err := l.Dir.ReadConfig()
+	if err != nil {
+		return nil, "", err
+	}
+	client, err := l.clientKey(cfg)
+	if err != nil {
+		return nil, "", err
+	}
+	certPath := laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientCert, laptopdir.ClientCertFile)
+	return client.PublicKey(), certPath, nil
 }
 
 // signClientCert signs the client key with day unless the saved certificate
 // already comes from this day key and lasts as long.
-func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now time.Time) error {
-	cfg, err := l.Dir.ReadConfig()
-	if err != nil {
-		return err
-	}
-	certPath := laptopdir.DefaultsBeside(l.Dir.ConfigPath)(cfg.ClientCert, laptopdir.ClientCertFile)
-	client, err := l.clientKey(cfg)
-	if err != nil {
-		return err
-	}
-	if current(certPath, client.PublicKey(), day) {
+func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now time.Time, client ssh.PublicKey, certPath string) error {
+	if current(certPath, client, day) {
 		return nil
 	}
 	approvalPath := l.Dir.File(laptopdir.ApprovalFile)
@@ -274,7 +288,7 @@ func (l *Laptop) signClientCert(ownerPub ssh.PublicKey, day trust.DayKey, now ti
 	if err := approval.Verify(ownerPub); err != nil {
 		return fmt.Errorf("%s: %w", approvalPath, err)
 	}
-	cert, err := day.SignClient(client.PublicKey(), approval, now)
+	cert, err := day.SignClient(client, approval, now)
 	if err != nil {
 		return err
 	}
