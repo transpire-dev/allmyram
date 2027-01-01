@@ -245,6 +245,9 @@ not offer automatic login while FileVault is on.
 
 ## Upgrade the sink on Linux
 
+[Check existing client and host keys](set-up-the-laptop.md#check-existing-client-and-host-keys)
+before upgrading. Ed25519 client or host keys require a fresh setup.
+
 Download, check and unpack the new release and copy its two binaries to the
 sink machine, as in step 1. Then run the new copy, without `--join`:
 
@@ -264,6 +267,9 @@ Then check that `allmyram --version`, on the sink machine, prints the new
 version first.
 
 ## Upgrade the sink on a Mac
+
+[Check existing client and host keys](set-up-the-laptop.md#check-existing-client-and-host-keys)
+before upgrading. Ed25519 client or host keys require a fresh setup.
 
 Download, check and unpack the new release on the Mac, as in steps 1 and 2,
 with the new version in place of `vX.Y.Z`. Then, in that directory, run the

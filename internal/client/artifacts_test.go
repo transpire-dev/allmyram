@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"allmyram.org/internal/artifacts"
+	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/snapshot"
@@ -689,6 +690,22 @@ func TestSnapshotLeavesOutLaptopSecrets(t *testing.T) {
 	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
 	g.configPath = g.writeClientConfig(dir, nil)
 	for i := range 2 {
+		if i == 1 {
+			d, err := laptopdir.Open(g.configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := d.UpdateConfig(func(cfg *laptopdir.Config) error {
+				cfg.ClientKey = filepath.Join(dir, "custom-client")
+				cfg.TailcatKey = filepath.Join(dir, "custom-tailcat")
+				if err := os.Rename(d.File(laptopdir.ClientKeyFile), cfg.ClientKey); err != nil {
+					return err
+				}
+				return os.Rename(d.File(laptopdir.TailcatKeyFile), cfg.TailcatKey)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte{byte(i)}, 0600); err != nil {
 			t.Fatal(err)
 		}

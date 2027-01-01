@@ -942,9 +942,9 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	if err := job.ValidBranch(branch); err != nil {
 		return fail(fmt.Errorf("the current branch name is unusable: %w", err))
 	}
-	// The config directory holds private keys and the artifacts directory
-	// holds decrypted output. Neither belongs in a job's workspace.
-	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run", c.artifactsRoot(), c.dir.Path)
+	// Private keys may live outside the config directory. Keep them and
+	// decrypted output out of the job workspace.
+	sha, err := snapshot.Take(ctx, req.Dir, "allmyram run", c.artifactsRoot(), c.dir.Path, c.keyPath, c.tailcatKey)
 	if err != nil {
 		return fail(fmt.Errorf("snapshot the working tree: %w", err))
 	}

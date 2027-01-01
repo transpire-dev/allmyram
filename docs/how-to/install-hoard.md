@@ -250,6 +250,9 @@ skill](set-up-the-laptop.md#install-the-agent-skill) says more, and
 
 ## Upgrade
 
+[Check existing client and host keys](set-up-the-laptop.md#check-existing-client-and-host-keys)
+before upgrading. Ed25519 client or host keys require a fresh setup.
+
 Hoard does not update itself. Download the new release's zip, and replace
 `Hoard.app` in Applications. Quit Hoard first. The `allmyram` command
 follows, as above, and Settings are kept. The agent skill is a copy, so it

@@ -255,14 +255,9 @@ func (l *Laptop) syncSinkOrWarn(ctx context.Context) {
 	}
 }
 
-// How RenewSinkCertIfDue reaches the sink. A sink that is off would
-// otherwise slow every command that connects to a runner by up to
-// sinkRenewTimeout, so after an attempt the laptop leaves the sink alone for
-// sinkRenewRetry. The 10-day renewal window leaves room for many attempts.
-const (
-	sinkRenewTimeout = 30 * time.Second
-	sinkRenewRetry   = time.Hour
-)
+// Limit attempts against an offline sink. The ten-day renewal window
+// leaves room for many attempts.
+const sinkRenewRetry = time.Hour
 
 // RenewSinkCertIfDue connects to the sink the laptop's sink record names
 // (see CurrentSink) when its host certificate was last seen with under
@@ -311,8 +306,6 @@ func (l *Laptop) renewSinkCertIfDue(ctx context.Context) (string, error) {
 		return name, nil
 	}
 	l.noteSinkTried()
-	ctx, cancel := context.WithTimeout(ctx, sinkRenewTimeout)
-	defer cancel()
 	c, err := client.Load(l.Dir.ConfigPath, name, client.Options{
 		SignHost: l.signHost, Warn: l.warn(), Dial: l.Dial, LaptopOffset: l.ClockOffset,
 	})

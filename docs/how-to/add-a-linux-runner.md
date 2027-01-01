@@ -258,6 +258,9 @@ with `--join`.
 
 ## Upgrade a runner
 
+[Check existing client and host keys](set-up-the-laptop.md#check-existing-client-and-host-keys)
+before upgrading. Ed25519 client or host keys require a fresh setup.
+
 Upgrade runners before clients: a runner refuses request fields it doesn't
 know, so a newer client's runs fail against an older runner.
 

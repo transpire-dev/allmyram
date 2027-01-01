@@ -103,6 +103,33 @@ There are two other ways to get the binary:
   `dist/darwin-arm64/allmyram`. Copy it to `/usr/local/bin` as in step 3.
   Its version names the commit unless the checkout is at a release tag.
 
+## Check existing client and host keys
+
+For a first installation, continue to [the keys](#the-keys-briefly).
+Before upgrading an existing hoard, check the first word of the
+laptop's `client-cert.pub` and each runner and sink's `host_key` entry
+in `client.json`. Both files normally live in `~/.config/allmyram`.
+Keep `client.json` private because it contains secret addresses.
+
+The client certificate must start with `ssh-mldsa87-p384-cert` and each
+host key with `ssh-mldsa87-p384`. This applies to every owner key type.
+If you see Ed25519 client or host keys, fetch any artifacts you need
+before replacing the setup. Start with a fresh laptop configuration
+using the [setup steps](#steps), then install and join each member
+afresh with its own invite. An ordinary upgrade or rejoin reuses the
+stored host key. Old archives cannot be fetched with the new setup.
+
+The runner installer generates the host key automatically. If you supply
+one with `--host-key FILE` on Linux or macOS, use an unencrypted
+`ssh-mldsa87-p384` private key with its matching public key in `FILE.pub`.
+A replacement host key needs `--join` with a fresh invite in the same
+install command.
+
+Keep the laptop configuration directory outside project trees. Snapshots
+omit that directory and any custom SSH and tailcat private key paths.
+If the configuration directory holds the project root, the run stops
+before sending the snapshot.
+
 ## The keys, briefly
 
 allmyram has no server to log in to. Your machines trust each other through
@@ -416,6 +443,8 @@ the details.
 
 ## Upgrade the laptop
 
+[Check existing client and host keys](#check-existing-client-and-host-keys) first.
+
 Upgrade your runners first: a runner refuses request fields it doesn't
 know, so a newer laptop's runs fail against an older runner.
 
@@ -450,20 +479,6 @@ With a hybrid owner, allmyram generates an `ssh-mldsa87-p384` day key
 at setup and on each renewal. An existing Ed25519 day key stays valid
 until it expires. Run `allmyram renew-day-key` to switch sooner.
 Other owner types continue to use Ed25519 day keys.
-
-All owner types use `ssh-mldsa87-p384` client and host keys. If you have
-Ed25519 client or host keys, start with a fresh laptop configuration
-and fresh member installations. Rejoining a member reuses its stored
-host key. Old encrypted archives cannot be fetched with the new setup.
-
-Keep the laptop configuration directory outside project trees.
-Snapshots omit that directory, including its private keys. If it holds
-the project root, the run stops before sending the snapshot.
-
-The installer generates the host key automatically. If you supply one
-with `--host-key FILE` on Linux or macOS, use an unencrypted `ssh-mldsa87-p384`
-private key with its matching public key in `FILE.pub`. A replacement
-host key needs `--join` with a fresh invite in the same install command.
 
 1. Make a key in the agent, one that asks you before every signature: the
    24-hour limit on a copied laptop holds only if a new day key needs you.

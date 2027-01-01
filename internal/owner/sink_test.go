@@ -733,6 +733,37 @@ func recordExpiry(t *testing.T, l *Laptop, member string, cert *ssh.Certificate)
 // A sink whose certificate the laptop last saw with under
 // client.HostRenewBefore left is renewed, in its role, from the day key
 // alone: the owner key is not asked to sign.
+func TestSinkRenewalHasSeparateConnectionDeadline(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	rn := newRunnerNet(t, l)
+	sink := shortSink(t, l, rn)
+	recordExpiry(t, l, "collector", sink.cert)
+	var connection context.Context
+	l.Dial = func(ctx context.Context, addr, key string, logs io.Writer) (net.Conn, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 30*time.Second {
+			t.Fatal("sink connection must be bounded")
+		}
+		connection = ctx
+		return rn.dial(ctx, addr, key, logs)
+	}
+	// Signing the renewal calls the laptop clock after the revocation swap.
+	now := l.Now
+	var released bool
+	l.Now = func() time.Time {
+		if connection != nil && connection.Err() != nil {
+			released = true
+		}
+		return now()
+	}
+	if _, err := l.renewSinkCertIfDue(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !released || len(sink.store.hostCerts()) != 1 {
+		t.Fatal("connection timeout still covers the trust exchange")
+	}
+}
+
 func TestRenewSinkCertIfDueRenews(t *testing.T) {
 	l, agent := newJoinLaptop(t, 20*time.Hour)
 	rn := newRunnerNet(t, l)
