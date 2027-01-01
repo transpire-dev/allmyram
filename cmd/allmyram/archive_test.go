@@ -191,6 +191,17 @@ func TestArchivePathResolution(t *testing.T) {
 			archiveSource(t, dir, "client.json", "{}")
 			appendLines(t, filepath.Join(dir, "client.json"), submitted(time.Hour, key, "mac", "rk", "make"))
 		}
+		for name, path := range map[string]string{"slash": nested + "/", "dot": nested + "/.", "dotdot": child + "/..", "directory": nested} {
+			t.Run(name, func(t *testing.T) {
+				dest := filepath.Join(t.TempDir(), "copy")
+				if msg := archiveCommand(t, 1, "--config", path, dest); !strings.Contains(msg, "--config must name a file") {
+					t.Fatal(msg)
+				}
+				if _, err := os.Stat(filepath.Join(dest, "runs.json")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("unexpected runs.json for %q: %v", path, err)
+				}
+			})
+		}
 		dest := filepath.Join(t.TempDir(), "copy")
 		if warning := archiveCommand(t, 0, "--config", link+"/../client.json", dest); warning != "" {
 			t.Fatal(warning)

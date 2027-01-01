@@ -89,6 +89,16 @@ func archiveHistory(dest *os.Root, config string) error {
 	// Resolve the parent before laptopdir.Open cleans away a symlink
 	// followed by "..". The config itself may be absent beside a ledger.
 	parent, name := filepath.Split(config)
+	if name == "" || name == "." || name == ".." {
+		return errors.New("--config must name a file")
+	}
+	if info, err := os.Stat(config); err == nil {
+		if info.IsDir() {
+			return errors.New("--config must name a file")
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
 		return err
