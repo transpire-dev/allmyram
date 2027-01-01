@@ -446,8 +446,13 @@ hybrid owners before you join them.
 With a hybrid owner, allmyram generates an `ssh-mldsa87-p384` day key
 at setup and on each renewal. An existing Ed25519 day key stays valid
 until it expires. Run `allmyram renew-day-key` to switch sooner.
-The day key signs certificates for the Ed25519 client and host keys.
 Other owner types continue to use Ed25519 day keys.
+
+The day key signs certificates for client and host keys. Setup generates
+Ed25519 keys for both. You can supply an `ssh-mldsa87-p384` host key to
+the runner installer with `--host-key`. Before switching keys, check that
+every laptop can negotiate the runner's hybrid host certificate.
+Changing an existing host key requires a new join.
 
 1. Make a key in the agent, one that asks you before every signature: the
    24-hour limit on a copied laptop holds only if a new day key needs you.
