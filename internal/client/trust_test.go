@@ -23,6 +23,7 @@ import (
 
 	"allmyram.org/internal/laptopdir"
 	"allmyram.org/internal/trust"
+	"allmyram.org/internal/trust/trusttest"
 )
 
 func TestHybridTrustReplySizes(t *testing.T) {
@@ -32,7 +33,8 @@ func TestHybridTrustReplySizes(t *testing.T) {
 	if n := len(rec.Marshal()); n > trust.MaxSinkRecordBytes {
 		t.Errorf("sink record needs %d bytes, limit %d", n, trust.MaxSinkRecordBytes)
 	}
-	if n := 4 + trust.MaxRevocations*(12+51+len(ssh.Marshal(*sig))); n > trust.MaxRevocationBytes {
+	pub := trusttest.HybridSigner(t).PublicKey()
+	if n := 4 + trust.MaxRevocations*(12+len(pub.Marshal())+len(ssh.Marshal(*sig))); n > trust.MaxRevocationBytes {
 		t.Errorf("revocations need %d bytes, limit %d", n, trust.MaxRevocationBytes)
 	}
 }

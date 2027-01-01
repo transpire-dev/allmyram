@@ -28,9 +28,9 @@ import (
 
 // MaxMessage is the largest join message either side reads. Every frame is a
 // 4-byte big-endian length followed by that many bytes of JSON.
-// A full hybrid revocation set takes about 1.6 MiB after base64 encoding,
+// A full hybrid revocation set takes about 2.44 MiB after base64 encoding,
 // alongside the signed trust bundle and host certificate.
-const MaxMessage = 2 << 20
+const MaxMessage = 3 << 20
 
 // Domain tags keep each hash and signature to its one purpose.
 const (

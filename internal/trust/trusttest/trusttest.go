@@ -23,6 +23,20 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 )
 
+// HybridSigner makes a disposable ML-DSA-87 and P-384 signer.
+func HybridSigner(tb testing.TB) ssh.Signer {
+	tb.Helper()
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return signer
+}
+
 // GenerateHybridOwner writes a disposable OpenSSH CA and its public key.
 // These interoperability tests require both implementations of the algorithm.
 func GenerateHybridOwner(t *testing.T, path string) {

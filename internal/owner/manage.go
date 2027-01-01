@@ -53,8 +53,8 @@ func (l *Laptop) fullSetError() error {
 // again. It refuses the laptop's active client key (see RotateClientKey)
 // and a full set, before any prompt.
 func (l *Laptop) Revoke(ctx context.Context, key ssh.PublicKey) (PushReport, error) {
-	if key.Type() != ssh.KeyAlgoED25519 {
-		return PushReport{}, fmt.Errorf("only ssh-ed25519 client keys can be revoked, not %s", key.Type())
+	if err := trust.CheckClientKeyType(key); err != nil {
+		return PushReport{}, err
 	}
 	cfg, err := l.Dir.ReadConfig()
 	if err != nil {

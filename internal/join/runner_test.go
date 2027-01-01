@@ -198,13 +198,24 @@ func fullRevocationJoin(t *testing.T, priv any) {
 	r.useOwner(t, priv)
 	revs := make([]trust.Revocation, trust.MaxRevocations)
 	for i := range revs {
-		revs[i] = revocationOf(t, r.owner)
+		if r.owner.PublicKey().Type() == ssh.KeyAlgoMLDSA87P384 {
+			rev, err := trust.SignRevocation(r.owner, trusttest.HybridSigner(t).PublicKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			revs[i] = rev
+		} else {
+			revs[i] = revocationOf(t, r.owner)
+		}
 	}
 	if _, err := r.laptopRevs.Merge(revs); err != nil {
 		t.Fatal(err)
 	}
 	r.params.Owner = r.owner.PublicKey()
 	r.params.Revocations = setOf(t, r.owner.PublicKey(), revs...)
+	if n := len(r.laptopRevs.Marshal()); n > trust.MaxRevocationBytes {
+		t.Fatalf("trust-sync needs %d bytes, limit %d", n, trust.MaxRevocationBytes)
+	}
 
 	// Both sides already hold every revocation, so a merge alone would
 	// conceal any records omitted in transit.

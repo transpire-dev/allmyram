@@ -17,10 +17,8 @@ import (
 )
 
 func TestHybridRevocationsFitJoinFinish(t *testing.T) {
-	// Each Ed25519 revocation includes up to 4,733 signature bytes,
-	// 24 bytes of SSH signature framing, the 51-byte key and 12 bytes
-	// of length prefixes. JSON base64-encodes the entire set.
-	frame, err := json.Marshal(finishMsg{Revocations: make([]byte, 4+trust.MaxRevocations*4820)})
+	// JSON base64-encodes the entire binary trust-sync payload.
+	frame, err := json.Marshal(finishMsg{Revocations: make([]byte, trust.MaxRevocationBytes)})
 	if err != nil {
 		t.Fatal(err)
 	}

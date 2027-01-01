@@ -140,7 +140,7 @@ func TestHybridAgentKeyMustParse(t *testing.T) {
 	}
 }
 
-func TestOnlyEd25519ClientKeysRevocable(t *testing.T) {
+func TestRejectP256ClientRevocation(t *testing.T) {
 	owner := p256Signer(t)
 	rev, err := SignRevocation(owner, p256Signer(t).PublicKey())
 	must(t, err)

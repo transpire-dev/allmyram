@@ -28,8 +28,8 @@ const (
 const (
 	MaxRevocations = 256
 	// MaxRevocationBytes bounds both directions of trust-sync. A full
-	// set of hybrid signatures on Ed25519 keys takes up to 1,233,924 bytes.
-	MaxRevocationBytes = 1280 << 10
+	// set of hybrid signatures on hybrid keys takes up to 1,916,420 bytes.
+	MaxRevocationBytes = 2 << 20
 	// MaxSinkRecordBytes accommodates one hybrid signature and the node key.
 	MaxSinkRecordBytes = 8 << 10
 )
@@ -197,6 +197,15 @@ func (r *Revocations) List() []Revocation {
 	return out
 }
 
+// CheckClientKeyType limits laptop identities to keys we can revoke.
+func CheckClientKeyType(k ssh.PublicKey) error {
+	switch k.Type() {
+	case ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA87P384:
+		return nil
+	}
+	return fmt.Errorf("trust: only ssh-ed25519 and ssh-mldsa87-p384 client keys can be revoked, not %s", k.Type())
+}
+
 // Merge adds rs to the set and returns the ones that were new. Either every
 // revocation verifies and the result fits the cap, or the set is unchanged.
 func (r *Revocations) Merge(rs []Revocation) (added []Revocation, err error) {
@@ -205,8 +214,8 @@ func (r *Revocations) Merge(rs []Revocation) (added []Revocation, err error) {
 		if rev.Key == nil {
 			return nil, errors.New("trust: revocation has no key")
 		}
-		if rev.Key.Type() != ssh.KeyAlgoED25519 {
-			return nil, fmt.Errorf("trust: only ssh-ed25519 client keys can be revoked, not %s", rev.Key.Type())
+		if err := CheckClientKeyType(rev.Key); err != nil {
+			return nil, err
 		}
 		if err := rev.Verify(r.owner); err != nil {
 			return nil, err
