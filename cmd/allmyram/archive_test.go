@@ -147,7 +147,7 @@ func TestArchiveFailures(t *testing.T) {
 		}
 	}
 	fail("unreadable", "--config", config)
-	fail("metrics", "--sink-dir", src)
+	fail("metrics", "--sink-dir", t.TempDir())
 	for _, path := range []string{filepath.Join(weeks, "2024-W02.jsonl"), filepath.Join(src, "metrics-20261230T18.jsonl")} {
 		if err := os.Symlink(filepath.Join(src, "logs-20261230T18.jsonl"), path); err != nil {
 			t.Fatal(err)
@@ -155,6 +155,87 @@ func TestArchiveFailures(t *testing.T) {
 	}
 	fail("2024-W02", "--config", config)
 	fail("metrics-20261230T18.jsonl", "--sink-dir", src)
+	missing := ledgerConfig(t)
+	fail("client.json", "--config", missing)
+	archiveSource(t, filepath.Dir(missing), "ledger", "")
+	fail("not a ledger directory", "--config", missing)
+	linked := ledgerConfig(t)
+	if err := os.Symlink(weeks, filepath.Join(filepath.Dir(linked), "ledger")); err != nil {
+		t.Fatal(err)
+	}
+	fail("not a ledger directory", "--config", linked)
+	link := filepath.Join(t.TempDir(), "data-link")
+	if err := os.Symlink(src, link); err != nil {
+		t.Fatal(err)
+	}
+	fail("data-link", "--sink-dir", link+"/")
+}
+
+func TestArchivePathResolution(t *testing.T) {
+	base := t.TempDir()
+	nested := filepath.Join(base, "nested")
+	child := filepath.Join(nested, "child")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(child, link); err != nil {
+		t.Fatal(err)
+	}
+	// link/.. means nested. filepath.Join would remove both components.
+	t.Run("destination", func(t *testing.T) {
+		config := ledgerConfig(t)
+		threeRuns(t, config)
+		prev := filepath.Join(base, "backup")
+		if err := os.Mkdir(prev, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		archiveSource(t, prev, "runs.json", "original")
+		if warning := archiveCommand(t, 0, "--config", config, link+"/../backup"); warning != "" {
+			t.Fatal(warning)
+		}
+		if original, err := os.ReadFile(filepath.Join(prev, "runs.json")); err != nil || string(original) != "original" {
+			t.Fatalf("previous archive changed: %q, %v", original, err)
+		}
+		if _, err := os.Stat(filepath.Join(nested, "backup", "runs.json")); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("source", func(t *testing.T) {
+		const log = "logs-20261230T18.jsonl"
+		for _, dir := range []string{base, nested} {
+			path := filepath.Join(dir, "data")
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			archiveSource(t, path, log, filepath.Base(dir)+"\n")
+			archiveSource(t, path, "metrics-20261230T18.jsonl", "{}\n")
+		}
+		dest := filepath.Join(t.TempDir(), "copy")
+		if warning := archiveCommand(t, 0, "--sink-dir", link+"/../data", dest); warning != "" {
+			t.Fatal(warning)
+		}
+		if got, err := os.ReadFile(filepath.Join(dest, log)); err != nil || string(got) != "nested\n" {
+			t.Fatalf("wrong source %q, %v", got, err)
+		}
+	})
+}
+
+func TestArchiveBeforeFirstSubmission(t *testing.T) {
+	config := ledgerConfig(t)
+	archiveSource(t, filepath.Dir(config), "client.json", "{}")
+	src, dest := t.TempDir(), filepath.Join(t.TempDir(), "copy")
+	archiveSource(t, src, "metrics-20261230T18.jsonl", "{}\n")
+	archiveSource(t, src, "logs-20261230T18.jsonl", "{}\n")
+	if warning := archiveCommand(t, 0, "--config", config, "--sink-dir", src, dest); warning != "" {
+		t.Fatal(warning)
+	}
+	if got, err := os.ReadFile(filepath.Join(dest, "runs.json")); err != nil || string(got) != "[]\n" {
+		t.Fatalf("history %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "sink.sql")); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestArchiveHourBoundaries(t *testing.T) {
@@ -171,7 +252,12 @@ func TestArchiveHourBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer src.Close()
-	if _, err := archiveHour(t.TempDir(), src, "logs-20261230T18.jsonl"); !errors.Is(err, os.ErrNotExist) {
+	dest, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dest.Close()
+	if _, err := archiveHour(dest, src, "logs-20261230T18.jsonl"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("file pruned after listing: %v", err)
 	}
 }

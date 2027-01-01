@@ -417,11 +417,14 @@ select count(*) from job_output;
 ```
 
 To compare the laptop's records with the sink's, join on the run ID
-and runner. The left join keeps runs whose logs have expired.
+and runner. Declare the columns so the join works even if no submission
+got a run ID. The left join also keeps runs whose logs have expired.
 
 ```sql
 select h.run_id, h.runner, h.state, e.finished, e.exit_code
-from read_json_auto('history/runs.json') h
+from read_json('history/runs.json', format = 'array',
+    columns = {run_id: 'VARCHAR', runner: 'VARCHAR', state: 'VARCHAR',
+               submitted: 'TIMESTAMPTZ'}) h
 left join run_ends e using (runner, run_id)
 order by h.submitted desc limit 10;
 ```

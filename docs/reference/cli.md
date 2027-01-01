@@ -565,11 +565,14 @@ contacting a runner, a sink or a signing agent.
 | `--sink-dir DATA` | Hourly `logs-*.jsonl` and `metrics-*.jsonl` from DATA and the build's copy of `sink.sql` |
 | Both | Both sets of files |
 
+Before the first submission, the laptop's `runs.json` contains `[]`.
 The ledger records what the laptop observed. A sink can have the end
 of a run that the laptop missed. The sink copy includes every runner
 reporting to that sink, subject to its retention limits. The copy
 reads files in turn, so records arriving during the copy may be absent.
-Both kinds of hourly file must be present for the SQL views to load.
+When the sink has only logs or only metrics, the archive includes an
+empty `metrics-empty.jsonl` or `logs-empty.jsonl` so the SQL views load.
+With neither kind of hourly file, the command fails.
 An unfinished final line in an hourly file is omitted with a warning.
 If `INCOMPLETE` is present, the export did not finish. Retry with a
 new directory after correcting the error.

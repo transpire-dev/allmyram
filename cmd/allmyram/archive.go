@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
+	"strings"
 	"time"
 
 	"allmyram.org/deploy"
@@ -47,14 +47,21 @@ func runArchive(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func archive(dest, config, data string, stderr io.Writer) error {
-	if err := os.Mkdir(dest, 0o700); err != nil {
+func archive(path, config, data string, stderr io.Writer) error {
+	if err := os.Mkdir(path, 0o700); err != nil {
 		return err
 	}
+	// Resolve .. through any symlinks exactly as Mkdir did. Joining a
+	// filename to path would clean it and could select another directory.
+	dest, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer dest.Close()
 	// An interruption may leave a plausible subset of the hourly files.
 	// Mark the copy incomplete until the last file closes.
-	marker := filepath.Join(dest, "INCOMPLETE")
-	if err := os.WriteFile(marker, nil, 0o600); err != nil {
+	const marker = "INCOMPLETE"
+	if err := dest.WriteFile(marker, nil, 0o600); err != nil {
 		return err
 	}
 	if config != "" || data == "" {
@@ -67,10 +74,10 @@ func archive(dest, config, data string, stderr io.Writer) error {
 			return err
 		}
 	}
-	return os.Remove(marker)
+	return dest.Remove(marker)
 }
 
-func archiveHistory(dest, config string) error {
+func archiveHistory(dest *os.Root, config string) error {
 	if config == "" {
 		path, err := laptopdir.DefaultConfigPath()
 		if err != nil {
@@ -83,10 +90,19 @@ func archiveHistory(dest, config string) error {
 		return err
 	}
 	info, err := os.Lstat(d.File("ledger"))
-	if err != nil {
+	if errors.Is(err, os.ErrNotExist) {
+		// The first submission creates the ledger. Distinguish a new
+		// laptop from a mistyped source path without reading its secrets.
+		info, err = os.Lstat(config)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("%s is not a regular config file", config)
+		}
+	} else if err != nil {
 		return err
-	}
-	if !info.IsDir() {
+	} else if !info.IsDir() {
 		return fmt.Errorf("%s is not a ledger directory", d.File("ledger"))
 	}
 	lines, skipped, unread, err := ledger.Open(d).Read(time.Time{})
@@ -104,11 +120,15 @@ func archiveHistory(dest, config string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dest, "runs.json"), append(data, '\n'), 0o600)
+	return dest.WriteFile("runs.json", append(data, '\n'), 0o600)
 }
 
-func archiveTelemetry(dest, data string, stderr io.Writer) error {
-	source, err := os.OpenFile(filepath.Clean(data), os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+func archiveTelemetry(dest *os.Root, data string, stderr io.Writer) error {
+	// A trailing slash would make O_NOFOLLOW follow the last symlink.
+	if dir := strings.TrimRight(data, "/"); dir != "" {
+		data = dir
+	}
+	source, err := os.OpenFile(data, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return err
 	}
@@ -132,13 +152,22 @@ func archiveTelemetry(dest, data string, stderr io.Writer) error {
 		}
 		found[kind] = true
 	}
-	if !found["metrics"] || !found["logs"] {
-		return errors.New("sink.sql requires both logs and metrics files")
+	if len(found) == 0 {
+		return errors.New("no logs or metrics files in the sink directory")
 	}
-	return os.WriteFile(filepath.Join(dest, "sink.sql"), []byte(deploy.SinkSQL), 0o600)
+	// DuckDB requires a match for each glob in sink.sql even when only
+	// heartbeats remain. An empty file moves with the archive.
+	for _, kind := range []string{"logs", "metrics"} {
+		if !found[kind] {
+			if err := dest.WriteFile(kind+"-empty.jsonl", nil, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	return dest.WriteFile("sink.sql", []byte(deploy.SinkSQL), 0o600)
 }
 
-func archiveHour(dest string, source *os.File, name string) (bool, error) {
+func archiveHour(dest *os.Root, source *os.File, name string) (bool, error) {
 	fd, err := unix.Openat(int(source.Fd()), name, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return false, err
@@ -156,7 +185,7 @@ func archiveHour(dest string, source *os.File, name string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	out, err := os.OpenFile(filepath.Join(dest, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	out, err := dest.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return false, err
 	}
