@@ -18,8 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/laptopdir"
+	"allmyram.org/internal/owner"
 	"allmyram.org/internal/runner"
 	"allmyram.org/internal/transport"
 	"allmyram.org/internal/trust"
@@ -77,6 +80,29 @@ func startCLIInviteArgs(t *testing.T, answer string, args ...string) *cliInvite 
 // the laptop records the runner.
 func TestInviteAndJoinOverTailcat(t *testing.T) {
 	configPath, _ := laptopWithDayKey(t, time.Hour)
+	checkRunnerJoin(t, configPath)
+}
+
+func TestHybridDayKeyJoinsOverTailcat(t *testing.T) {
+	agent := trusttest.StartAgent(t)
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := agent.AddKey(t, priv)
+	path := filepath.Join(t.TempDir(), "allmyram", "client.json")
+	_, err = owner.Init(t.Context(), owner.InitOptions{
+		ConfigPath: path, AgentSocket: agent.Socket, OwnerFingerprint: ssh.FingerprintSHA256(pub),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkRunnerJoin(t, path)
+	checkSinkJoin(t, path, agent)
+}
+
+func checkRunnerJoin(t *testing.T, configPath string) {
+	t.Helper()
 	inv := startCLIInvite(t, configPath, "y\n")
 	invite := inv.invite
 
@@ -296,6 +322,11 @@ func TestInviteRefusedOverTailcat(t *testing.T) {
 // record naming its lasting client key.
 func TestInviteAndJoinSinkOverTailcat(t *testing.T) {
 	configPath, agent := laptopWithDayKey(t, time.Hour)
+	checkSinkJoin(t, configPath, agent)
+}
+
+func checkSinkJoin(t *testing.T, configPath string, agent *trusttest.Agent) {
+	t.Helper()
 	inv := startCLIInviteArgs(t, "y\n", "invite", "--sink", "--config", configPath)
 	stateDir := filepath.Join(t.TempDir(), "sink")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
