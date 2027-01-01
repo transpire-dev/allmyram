@@ -339,7 +339,10 @@ func TestSyncNewSinkRetries(t *testing.T) {
 		t.Errorf("the sink was sent %d lists after %d dials, want 1 after 4", len(sink.lists.received()), sink.dials.Load())
 	}
 
-	defer setStartWait(10*time.Millisecond, 50*time.Millisecond)()
+	// Each attempt verifies the signed sink record and loads the hybrid
+	// client identity before dialing. Allow the same margin under -race
+	// as TestGiveNewRunnerSinkRecordGivesUp.
+	defer setStartWait(10*time.Millisecond, 500*time.Millisecond)()
 	sink.down.Store(true)
 	before := sink.dials.Load()
 	err := l.SyncNewSink(ctx)
