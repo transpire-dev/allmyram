@@ -312,7 +312,7 @@ func (l *Laptop) renewSinkCertIfDue(ctx context.Context) (string, error) {
 	if err != nil {
 		return name, err
 	}
-	return name, c.SyncTrust(ctx)
+	return name, c.SyncTrustForRenewal(ctx)
 }
 
 // sinkTriedRecently reports whether RenewSinkCertIfDue dialled the sink

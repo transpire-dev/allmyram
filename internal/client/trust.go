@@ -46,9 +46,20 @@ func (e *SinkRecordError) Unwrap() error { return e.Err }
 // is (and a failed sink record swap with it only warned about); a failed
 // sink record swap alone is a *SinkRecordError.
 func (c *Client) SyncTrust(ctx context.Context) error {
-	// Bound an unreachable member separately so a connected peer gets
-	// the full exchange budget, including the revocation upload.
-	connect, cancel := context.WithTimeout(ctx, handshakeTimeout)
+	return c.syncTrust(ctx, false)
+}
+
+// SyncTrustForRenewal bounds automatic sink connection attempts separately
+// so a connected peer still gets the full trust exchange budget.
+func (c *Client) SyncTrustForRenewal(ctx context.Context) error {
+	return c.syncTrust(ctx, true)
+}
+
+func (c *Client) syncTrust(ctx context.Context, automaticRenewal bool) error {
+	connect, cancel := ctx, func() {}
+	if automaticRenewal {
+		connect, cancel = context.WithTimeout(ctx, handshakeTimeout)
+	}
 	client, hostCert, err := c.handshake(connect, nil)
 	cancel()
 	if err != nil {

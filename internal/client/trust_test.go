@@ -398,6 +398,22 @@ func TestHostCertFromOldDayKeyAccepted(t *testing.T) {
 	}
 }
 
+func TestExplicitTrustPushAllowsTunnelStartup(t *testing.T) {
+	g := newRig(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	want, _ := ctx.Deadline()
+	c := g.clientWith(runnerName, Options{Dial: func(ctx context.Context, addr, keyFile string, log io.Writer) (net.Conn, error) {
+		if got, _ := ctx.Deadline(); !got.Equal(want) {
+			t.Errorf("explicit trust push shortened tunnel deadline by %v", want.Sub(got))
+		}
+		return g.dial(ctx, addr, keyFile, log)
+	}})
+	if err := c.SyncTrust(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSyncTrustOnConnect(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
