@@ -30,6 +30,7 @@ import (
 
 	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/telemetry"
+	"allmyram.org/internal/trust/trusttest"
 	"allmyram.org/internal/warden"
 	"allmyram.org/job"
 )
@@ -137,6 +138,17 @@ func TestKeepFor(t *testing.T) {
 	}
 }
 
+func TestHybridSubmitNeedsArtifactRecipient(t *testing.T) {
+	g := newTestRig(t)
+	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+	id, err := g.r.Submit(t.Context(), SubmitRequest{
+		Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: trusttest.HybridSigner(t).PublicKey(),
+	})
+	if id != "" || err == nil || !strings.Contains(err.Error(), "artifact recipient") {
+		t.Fatalf("missing artifact recipient: run %q, err %v", id, err)
+	}
+}
+
 func TestSubmitRecordsClientKey(t *testing.T) {
 	t.Parallel()
 	g := newTestRig(t)
@@ -162,7 +174,7 @@ func TestSubmitRecordsClientKey(t *testing.T) {
 		t.Errorf("a submit with no key recorded %q, %q", rec.ClientKey, rec.ClientKeyID)
 	}
 
-	// A key that is not ssh-ed25519 is not a client key: nothing is kept.
+	// A P-256 key is not a client key: nothing is kept.
 	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)

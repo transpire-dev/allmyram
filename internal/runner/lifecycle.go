@@ -708,8 +708,10 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		State:          Starting,
 		Created:        time.Now().UTC(),
 	}
-	// A client key is ssh-ed25519 (trust.Revocations.Merge accepts no
-	// other); a run with any other keeps no artifacts.
+	// A hybrid signing key cannot by itself receive encrypted artifacts.
+	if k := req.ClientKey; k != nil && k.Type() == ssh.KeyAlgoMLDSA87P384 {
+		return "", errors.New("a hybrid client needs an artifact recipient")
+	}
 	if k := req.ClientKey; k != nil && k.Type() == ssh.KeyAlgoED25519 {
 		rec.ClientKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
 		rec.ClientKeyID = ssh.FingerprintSHA256(k)
