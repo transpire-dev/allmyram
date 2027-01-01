@@ -83,8 +83,15 @@ func eventOf(_ u: StreamUpdate) -> Event? { if case .event(let e) = u { e } else
         options.pingInterval = .milliseconds(100)
         options.pingTimeout = .milliseconds(200)
         let updates = Collector(client.events(options))
-        let (closed, i) = try await updates.wait(for: isClosed)
-        #expect(closed == .closed(reason: "serve did not answer a ping within 0.2 seconds", retryIn: .milliseconds(50)))
+        let timeout = "serve did not answer a ping within 0.2 seconds"
+        let (firstClose, _) = try await updates.wait(for: isClosed)
+        #expect(firstClose == .closed(reason: timeout, retryIn: .milliseconds(50)))
+        // The ping timer can expire during the handshake. Only an opened
+        // stream counts toward the two connections observed by serve.
+        let (_, opened) = try await updates.wait(for: isOpened)
+        let (closed, i) = try await updates.wait(after: opened + 1, for: isClosed)
+        guard case .closed(let reason, _) = closed else { return }
+        #expect(reason == timeout)
         try await updates.wait(after: i + 1, for: isOpened)
         #expect(try await control.log().connections >= 2)
     }
