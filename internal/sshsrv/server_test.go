@@ -26,7 +26,7 @@ import (
 const runnerName = "runner-1"
 
 // newOwner returns the owner key's signer, reached through an in-process agent.
-func newOwner(t *testing.T) ssh.Signer {
+func newOwner(t testing.TB) ssh.Signer {
 	t.Helper()
 	a := trusttest.StartAgent(t)
 	o, err := trust.ConnectOwner(a.Socket, a.AddEd25519Owner(t))
@@ -37,7 +37,7 @@ func newOwner(t *testing.T) ssh.Signer {
 	return o.Signer()
 }
 
-func newDayKey(t *testing.T, owner ssh.Signer, now time.Time) trust.DayKey {
+func newDayKey(t testing.TB, owner ssh.Signer, now time.Time) trust.DayKey {
 	t.Helper()
 	day, _, err := trust.NewDayKey(owner, now)
 	if err != nil {
@@ -46,7 +46,7 @@ func newDayKey(t *testing.T, owner ssh.Signer, now time.Time) trust.DayKey {
 	return day
 }
 
-func certSigner(t *testing.T, key ssh.Signer, cert *ssh.Certificate) ssh.Signer {
+func certSigner(t testing.TB, key ssh.Signer, cert *ssh.Certificate) ssh.Signer {
 	t.Helper()
 	s, err := ssh.NewCertSigner(cert, key)
 	if err != nil {
@@ -133,7 +133,8 @@ func (s *syncBuffer) String() string {
 }
 
 type rig struct {
-	t       *testing.T
+	t       testing.TB
+	role    trust.Role
 	owner   ssh.Signer
 	day     trust.DayKey
 	hostKey ssh.Signer
@@ -162,10 +163,18 @@ func newRigWith(t *testing.T, adjust func(*Server)) *rig {
 // before making it.
 func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Server)) *rig {
 	t.Helper()
+	owner := newOwner(t)
+	return newRigForDay(t, owner, newDayKey(t, owner, time.Now()), trust.RoleRunner, configure, adjust)
+}
+
+func newRigForDay(t testing.TB, owner ssh.Signer, day trust.DayKey, role trust.Role, configure func(*rig, *Config), adjust func(*Server)) *rig {
+	t.Helper()
 	now := time.Now()
 	r := &rig{
 		t:         t,
-		owner:     newOwner(t),
+		owner:     owner,
+		day:       day,
+		role:      role,
 		hostKey:   trusttest.Ed25519Signer(t),
 		clock:     &clock{t: now},
 		store:     &memStore{},
@@ -173,10 +182,9 @@ func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Serv
 		started:   make(chan struct{}, 1),
 		cancelled: make(chan struct{}, 1),
 	}
-	r.day = newDayKey(t, r.owner, now)
 	// Signed as if two hours ago, so a test can renew it with a certificate
 	// that ends later even when that one comes from an older day key.
-	hostCert, err := r.day.SignHost(r.hostKey.PublicKey(), runnerName, trust.RoleRunner, now.Add(-2*time.Hour))
+	hostCert, err := r.day.SignHost(r.hostKey.PublicKey(), runnerName, role, now.Add(-2*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +215,7 @@ func newRigConfig(t *testing.T, configure func(*rig, *Config), adjust func(*Serv
 		},
 	}
 	cfg := Config{
-		Role:        trust.RoleRunner,
+		Role:        role,
 		Name:        runnerName,
 		Owner:       r.owner.PublicKey(),
 		HostKey:     r.hostKey,
@@ -267,7 +275,7 @@ func (r *rig) hostCallback(name string, seen **ssh.Certificate) ssh.HostKeyCallb
 		if seen != nil {
 			*seen = cert
 		}
-		return trust.CheckHostCert(r.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: name, HostKey: r.hostKey.PublicKey(), Role: trust.RoleRunner})
+		return trust.CheckHostCert(r.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: name, HostKey: r.hostKey.PublicKey(), Role: r.role})
 	}
 }
 
