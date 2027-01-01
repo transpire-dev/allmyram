@@ -226,23 +226,35 @@ func TestSubmitCommandRecordsSessionKey(t *testing.T) {
 }
 
 func TestArtifactKeyExpiry(t *testing.T) {
-	for _, remaining := range []time.Duration{time.Minute, -time.Minute} {
-		t.Run(remaining.String(), func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		remaining time.Duration
+		empty     bool
+	}{
+		{"shortened", time.Minute, false}, {"expired", -time.Minute, false}, {"empty after expiry", -time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			g := newTestRig(t)
 			pub, key := testClientKey(t)
 			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-			expires := time.Now().UTC().Add(remaining)
+			expires := time.Now().UTC().Add(tc.remaining)
 			id, err := g.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String(), ArtifactKeyExpires: expires})
 			if err != nil {
 				t.Fatal(err)
 			}
-			g.backend.setArtifacts(id, map[string]string{"out.txt": "hello"})
+			if !tc.empty {
+				g.backend.setArtifacts(id, map[string]string{"out.txt": "hello"})
+			}
 			g.backend.setStatus(id, exitedOK)
 			rec := g.waitFor(id, tornDown)
-			if rec.Reason != "Completed" || rec.ExitCode != 0 || rec.Artifacts == nil {
+			if rec.Reason != "Completed" || rec.ExitCode != 0 || (rec.Artifacts == nil) != tc.empty {
 				t.Fatalf("run %s: %s, artifacts %+v", id, rec.Reason, rec.Artifacts)
 			}
-			if remaining > 0 {
+			if tc.empty {
+				assertEmpty(t, g.cfg.StagingRoot)
+				return
+			}
+			if tc.remaining > 0 {
 				if !rec.Artifacts.Available() || !rec.Artifacts.Expires.Equal(expires) {
 					t.Fatalf("availability %+v, key expires %v", rec.Artifacts, expires)
 				}
