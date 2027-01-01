@@ -37,9 +37,9 @@ func HybridSigner(tb testing.TB) ssh.Signer {
 	return signer
 }
 
-// GenerateHybridOwner writes a disposable OpenSSH CA and its public key.
+// GenerateHybridKey writes a disposable OpenSSH hybrid key and its public key.
 // These interoperability tests require both implementations of the algorithm.
-func GenerateHybridOwner(t *testing.T, path string) {
+func GenerateHybridKey(t *testing.T, path string) {
 	t.Helper()
 	keys, err := exec.CommandContext(t.Context(), "ssh", "-Q", "key").Output()
 	if errors.Is(err, exec.ErrNotFound) || err == nil && !strings.Contains(string(keys), "ssh-mldsa87-p384\n") {

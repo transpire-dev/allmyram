@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
 	"allmyram.org/internal/hosttrust"
@@ -29,10 +30,21 @@ import (
 // certificate and revocations beside it. A second run keeps the keys.
 func TestJoinSinkWritesTrustFile(t *testing.T) {
 	t.Parallel()
-	stateDir := filepath.Join(t.TempDir(), "sink")
-	if err := os.Mkdir(stateDir, 0o700); err != nil {
+	checkSinkTrustFile(t, t.TempDir(), trusttest.Ed25519Signer(t))
+}
+
+func TestJoinSinkOpenSSHHybridHost(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sinkHostKeyFile)
+	trusttest.GenerateHybridKey(t, path)
+	if err := os.Chmod(path+".pub", 0o600); err != nil {
 		t.Fatal(err)
 	}
+	checkSinkTrustFile(t, dir, trusttest.HybridSigner(t))
+}
+
+func checkSinkTrustFile(t *testing.T, stateDir string, owner ssh.Signer) {
+	t.Helper()
 	hostKey, err := sinkHostKey(stateDir)
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +55,6 @@ func TestJoinSinkWritesTrustFile(t *testing.T) {
 	}
 
 	inv, priv := newInvite(t)
-	owner := trusttest.Ed25519Signer(t)
 	laptop := &laptopSide{role: trust.RoleSink, inv: inv, priv: priv, owner: owner, revs: trust.NewRevocations(owner.PublicKey())}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

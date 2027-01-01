@@ -261,7 +261,7 @@ func checkOpenSSHDayCertificate(t *testing.T, algo string) {
 			t.Fatalf("ssh-keygen: %v: %s", err, out)
 		}
 	}
-	trusttest.GenerateHybridOwner(t, d.File("owner"))
+	trusttest.GenerateHybridKey(t, d.File("owner"))
 	keygen("-q", "-t", algo, "-N", "", "-f", d.File(DayKeyFile))
 	keygen("-q", "-s", d.File("owner"), "-I", "allmyram day key", "-n", "allmyram-day-key",
 		"-V", "-5m:+24h", "-O", "clear", d.File(DayKeyFile+".pub"))

@@ -196,18 +196,27 @@ func (l *laptopSide) run(t *testing.T, ctx context.Context, conn net.Conn, runne
 // root-side installer accepts with the invite.
 func TestJoinSavesStateAndBundle(t *testing.T) {
 	t.Parallel()
+	checkJoinState(t, newHostKey(t, t.TempDir()), trusttest.Ed25519Signer(t))
+}
+
+func TestJoinOpenSSHHybridHost(t *testing.T) {
+	host := filepath.Join(t.TempDir(), "host")
+	trusttest.GenerateHybridKey(t, host)
+	checkJoinState(t, host, trusttest.HybridSigner(t))
+}
+
+func checkJoinState(t *testing.T, host string, owner ssh.Signer) {
+	t.Helper()
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	host := newHostKey(t, dir)
 	hostKey, err := loadHostKey(host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	inv, priv := newInvite(t)
-	owner := trusttest.Ed25519Signer(t)
 	laptopRevs := trust.NewRevocations(owner.PublicKey())
 	rev, err := trust.SignRevocation(owner, trusttest.Ed25519Signer(t).PublicKey())
 	if err != nil {

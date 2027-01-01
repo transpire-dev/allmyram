@@ -29,7 +29,7 @@ func TestHybridSSHSignature(t *testing.T) {
 	if dir == "" {
 		dir = t.TempDir()
 		priv := filepath.Join(dir, "phone")
-		trusttest.GenerateHybridOwner(t, priv)
+		trusttest.GenerateHybridKey(t, priv)
 		msg := filepath.Join(dir, "challenge")
 		must(t, os.WriteFile(msg, []byte("allmyram hybrid interoperability test only\n"), 0600))
 		cmd := exec.CommandContext(t.Context(), "ssh-keygen", "-Y", "sign", "-f", priv, "-n", interopNamespace, msg)

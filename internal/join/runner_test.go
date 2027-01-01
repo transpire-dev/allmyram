@@ -181,7 +181,7 @@ func TestHybridFullRevocationJoin(t *testing.T) {
 
 func TestOpenSSHHybridFullRevocationJoin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "owner")
-	trusttest.GenerateHybridOwner(t, path)
+	trusttest.GenerateHybridKey(t, path)
 	pem, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
