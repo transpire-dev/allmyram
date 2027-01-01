@@ -4,6 +4,7 @@
 package trust
 
 import (
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/pem"
@@ -14,11 +15,19 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// DayKey is an ed25519 key the owner key has certified for a day. It signs
+// DayKey is a key the owner has certified for a day. It signs
 // client and host certificates without the owner key being asked again.
 type DayKey struct {
 	Signer ssh.Signer
 	Cert   *ssh.Certificate
+}
+
+func generateDayKey(owner ssh.PublicKey) (crypto.PrivateKey, error) {
+	if owner.Type() == ssh.KeyAlgoMLDSA87P384 {
+		return ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	return priv, err
 }
 
 // NewDayKey makes a day key and has owner certify it, checking the result
@@ -27,7 +36,7 @@ func NewDayKey(owner ssh.Signer, now time.Time) (DayKey, []byte, error) {
 	if err := CheckOwnerKeyType(owner.PublicKey()); err != nil {
 		return DayKey{}, nil, err
 	}
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := generateDayKey(owner.PublicKey())
 	if err != nil {
 		return DayKey{}, nil, err
 	}

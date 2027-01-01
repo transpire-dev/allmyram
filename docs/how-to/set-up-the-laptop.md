@@ -441,8 +441,13 @@ key. The agent must be able to sign with `ssh-mldsa87-p384`,
 
 For a hybrid owner key in Pocket Signer, select the fingerprint of the
 `ssh-mldsa87-p384` key. Make sure your runners and sinks also support
-hybrid owners before you join them. The client, day and host keys remain
-Ed25519.
+hybrid owners before you join them.
+
+With a hybrid owner, allmyram generates an `ssh-mldsa87-p384` day key
+at setup and on each renewal. An existing Ed25519 day key stays valid
+until it expires. Run `allmyram renew-day-key` to switch sooner.
+The day key signs certificates for the Ed25519 client and host keys.
+Other owner types continue to use Ed25519 day keys.
 
 1. Make a key in the agent, one that asks you before every signature: the
    24-hour limit on a copied laptop holds only if a new day key needs you.

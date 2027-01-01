@@ -245,6 +245,15 @@ func TestOwnerPubAcceptsEd25519AndRefusesGarbage(t *testing.T) {
 // Exercise an independent implementation when the installed OpenSSH supports
 // composite keys. Keep even the disposable CA private key inside t.TempDir.
 func TestOpenSSHHybridDayCertificate(t *testing.T) {
+	for _, algo := range []string{"ed25519", "mldsa87-p384"} {
+		t.Run(algo, func(t *testing.T) {
+			checkOpenSSHDayCertificate(t, algo)
+		})
+	}
+}
+
+func checkOpenSSHDayCertificate(t *testing.T, algo string) {
+	t.Helper()
 	d, _ := newDir(t)
 	keygen := func(args ...string) {
 		t.Helper()
@@ -253,7 +262,7 @@ func TestOpenSSHHybridDayCertificate(t *testing.T) {
 		}
 	}
 	trusttest.GenerateHybridOwner(t, d.File("owner"))
-	keygen("-q", "-t", "ed25519", "-N", "", "-f", d.File(DayKeyFile))
+	keygen("-q", "-t", algo, "-N", "", "-f", d.File(DayKeyFile))
 	keygen("-q", "-s", d.File("owner"), "-I", "allmyram day key", "-n", "allmyram-day-key",
 		"-V", "-5m:+24h", "-O", "clear", d.File(DayKeyFile+".pub"))
 	owner, err := d.OwnerPub()

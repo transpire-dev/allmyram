@@ -91,6 +91,24 @@ func TestInitSelectsHybridOwner(t *testing.T) {
 	pub := agent.AddKey(t, priv)
 	opts.OwnerFingerprint = ssh.FingerprintSHA256(pub)
 	checkAgentInit(t, opts, agent, pub)
+	l, err := Open(opts.ConfigPath)
+	must(t, err)
+	first, err := l.CurrentDayKey()
+	must(t, err)
+	must(t, l.RenewDayKey(ctx))
+	wantSigns(t, agent, 3)
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	if ssh.FingerprintSHA256(first.Cert.Key) == ssh.FingerprintSHA256(day.Cert.Key) {
+		t.Fatal("renewal reused the day key")
+	}
+	cc := clientCert(t, l)
+	if day.Cert.Type() != ssh.CertAlgoMLDSA87P384 || cc.Signature.Format != ssh.KeyAlgoMLDSA87P384 ||
+		ssh.FingerprintSHA256(cc.SignatureKey) != ssh.FingerprintSHA256(day.Cert.Key) {
+		t.Fatal("client certificate did not follow the renewed hybrid day key")
+	}
+	_, err = trust.CheckClientCert(pub, cc, time.Now(), nil)
+	must(t, err)
 }
 
 func TestInitSelectsP384Owner(t *testing.T) {
@@ -143,8 +161,14 @@ func checkAgentInit(t *testing.T, opts InitOptions, agent *trusttest.Agent, owne
 	if _, err := trust.CheckClientCert(ownerPub, cert, time.Now(), nil); err != nil {
 		t.Errorf("client certificate: %v", err)
 	}
-	if _, err := l.CurrentDayKey(); err != nil {
-		t.Errorf("day key: %v", err)
+	day, err := l.CurrentDayKey()
+	must(t, err)
+	wantDay := ssh.KeyAlgoED25519
+	if ownerPub.Type() == ssh.KeyAlgoMLDSA87P384 {
+		wantDay = ssh.KeyAlgoMLDSA87P384
+	}
+	if day.Signer.PublicKey().Type() != wantDay || cert.Signature.Format != wantDay {
+		t.Errorf("day key %s, client cert signature %s, want %s", day.Signer.PublicKey().Type(), cert.Signature.Format, wantDay)
 	}
 	// Day to day use signs nothing more.
 	must(t, l.EnsureClientCert(ctx, true))
