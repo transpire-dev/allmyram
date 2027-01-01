@@ -418,7 +418,22 @@ func planInstall(l installLayout, in installInputs) (installPlan, error) {
 // replaces the stored one.
 func (p *installPlan) readHostKey(l installLayout, hostKey string) error {
 	if hostKey == "" {
-		return hosttrust.CheckStoredHostKey(l.hostKey())
+		// Generation writes the public half first and refuses to overwrite
+		// it. Catch an interrupted install before stopping the agent.
+		if _, err := os.Stat(l.hostKey()); err == nil {
+			return hosttrust.CheckStoredHostKey(l.hostKey())
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		// A dangling symlink also blocks exclusive creation.
+		for _, path := range []string{l.hostKey(), l.hostKey() + ".pub"} {
+			if _, err := os.Lstat(path); err == nil {
+				return fmt.Errorf("%s exists without a usable private key. Restore the pair or supply a new pair with --host-key FILE and --join using a fresh invite", path)
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
 	}
 	var err error
 	if p.hostKey, err = os.ReadFile(hostKey); err != nil {

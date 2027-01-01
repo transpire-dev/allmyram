@@ -256,6 +256,40 @@ func TestInstallJoinWritesConfigThatLoads(t *testing.T) {
 	}
 }
 
+func TestInstallRefusesPublicOnlyHostKeyBeforeCopy(t *testing.T) {
+	e := newInstallEnv(t)
+	if code, _, errs := e.install(t, "--limactl", e.limactl, "--name", "mac"); code != 2 {
+		t.Fatalf("first install exit %d: %s", code, errs)
+	}
+	key := e.path("runner-host-key")
+	pub := readFile(t, key+".pub")
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	bin := e.path("bin", "allmyram")
+	if err := os.WriteFile(bin, []byte("old binary"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := e.install(t); code != 1 || !strings.Contains(errs, key+".pub") || !strings.Contains(errs, "--host-key") {
+		t.Errorf("incomplete key exit %d: %s", code, errs)
+	}
+	if readFile(t, bin) != "old binary" || readFile(t, key+".pub") != pub || exists(key) {
+		t.Fatal("install changed the binary or incomplete key pair")
+	}
+	if err := os.Symlink("missing", key); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := e.install(t); code != 1 || !strings.Contains(errs, "--host-key") || readFile(t, bin) != "old binary" {
+		t.Fatalf("dangling private key exit %d: %s", code, errs)
+	}
+	if err := os.Remove(key); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errs := e.install(t, "--host-key", newHostKey(t, t.TempDir())); code != 2 {
+		t.Fatalf("replacement exit %d, want awaiting join: %s", code, errs)
+	}
+}
+
 func TestInstallRefusesStoredEd25519BeforeCopy(t *testing.T) {
 	e := newInstallEnv(t)
 	installJoined(t, e, newJoinOwner(t))
