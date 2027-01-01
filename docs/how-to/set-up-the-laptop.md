@@ -452,24 +452,36 @@ Ed25519.
    then [lost](look-after-keys-and-machines.md#the-owner-key-is-lost)) or
    "presence required" (Touch ID or your login password unlocks it).
 
-2. List the keys the agent offers, and copy the fingerprint of the one you
-   made. For Secretive:
+2. List the agent's keys and copy your key's fingerprint. For Pocket
+   Signer, use an `ssh-add` that understands `ssh-mldsa87-p384`.
 
     ```sh
-    SECRETIVE=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
-    SSH_AUTH_SOCK="$SECRETIVE" ssh-add -l
+    OWNER_SOCKET=~/.config/pocket-signer/agent.sock
+    SSH_AUTH_SOCK="$OWNER_SOCKET" ssh-add -l
+    ```
+
+    For Secretive, use its socket instead.
+
+    ```sh
+    OWNER_SOCKET=~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh
+    SSH_AUTH_SOCK="$OWNER_SOCKET" ssh-add -l
     ```
 
     Each line shows one key: its size, its fingerprint (`SHA256:...`), its
     comment and its type. Listing keys doesn't ask for approval. The
-    `SECRETIVE=` line is for zsh and bash, the macOS defaults. In fish, use
-    `set SECRETIVE ~/Library/Containers/com.maxgoedjen.Secretive.SecretAgent/Data/socket.ssh`.
+    `OWNER_SOCKET=` lines work in zsh and bash. In fish, use
+    `set OWNER_SOCKET` followed by the socket path.
+
+    If `ssh-add` omits the hybrid key, run the next command with the
+    literal placeholder `SHA256:...`. When no fingerprint matches,
+    `init` lists the agent's fingerprints and key types after `It offers`.
+    Check the fingerprint against Pocket Signer before using it.
 
 3. Run `init` with the agent's socket and that fingerprint. Leave out
    `--agent-socket` to use `$SSH_AUTH_SOCK`, read each time a command runs.
 
     ```sh
-    allmyram init --agent-socket "$SECRETIVE" --owner-key SHA256:...
+    allmyram init --agent-socket "$OWNER_SOCKET" --owner-key SHA256:...
     ```
 
     The agent asks you to approve twice: once for the client key, once for
