@@ -9,6 +9,36 @@ number means anything else.
 
 ## Unreleased
 
+### Here be dragons
+
+**This release breaks compatibility with existing hoards.** Try it on a
+fresh hoard first. Replacing the binaries alone will leave an older
+laptop, runner or sink unable to connect.
+
+Before replacing an existing hoard:
+
+1. Let jobs finish and fetch any artifacts you want to keep with your
+   current client. The new setup cannot decrypt the old job archives.
+2. Use the new binary's [`allmyram archive`](docs/how-to/collect-telemetry-with-a-sink.md#query-an-archive-offline)
+   to save laptop run history and sink telemetry. Check the copy with
+   DuckDB and the included `sink.sql`. This export excludes job artifacts.
+3. Keep private rollback copies of the old binaries, configuration and
+   identities. [Set up the laptop afresh](docs/how-to/set-up-the-laptop.md#check-existing-client-and-host-keys)
+   and join each runner and sink with a fresh host key and its own invite.
+   A normal rejoin reuses the old host key.
+
+### Keys and artifacts
+
+- The laptop and all hosts now use `ssh-mldsa87-p384` keys and
+  certificates. Owners can use P-384 or a hybrid key through an SSH
+  agent. Hoard's built-in owner key still works. A hybrid owner also
+  gets hybrid day keys.
+- Hybrid SSH support uses a [fork of Go's crypto module](https://github.com/transpire-dev/crypto/tree/3aa0f403a066)
+  with the proposed [Go SSH change](https://go-review.googlesource.com/c/crypto/+/868638).
+- Runners encrypt job artifacts to separate hybrid age keys held by
+  the laptop. It rotates keys on submission after a week and keeps up to three.
+  Each key expires after 21 days. A runner may remove artifacts sooner.
+
 ### Security
 
 - **A job's limits have upper bounds**: memory at most 1 PiB, CPU at most
