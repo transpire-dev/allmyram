@@ -451,9 +451,14 @@ at setup and on each renewal. An existing Ed25519 day key stays valid
 until it expires. Run `allmyram renew-day-key` to switch sooner.
 Other owner types continue to use Ed25519 day keys.
 
-All owner types use `ssh-mldsa87-p384` client and host keys. Set up
-the laptop and join each member afresh if you have Ed25519 client or
-host keys. Old encrypted archives cannot be fetched with the new setup.
+All owner types use `ssh-mldsa87-p384` client and host keys. If you have
+Ed25519 client or host keys, start with a fresh laptop configuration
+and fresh member installations. Rejoining a member reuses its stored
+host key. Old encrypted archives cannot be fetched with the new setup.
+
+Keep the laptop configuration directory outside project trees.
+Snapshots omit that directory, including its private keys. If it holds
+the project root, the run stops before sending the snapshot.
 
 The installer generates the host key automatically. If you supply one
 with `--host-key FILE` on Linux or macOS, use an unencrypted `ssh-mldsa87-p384`

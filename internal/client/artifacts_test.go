@@ -683,6 +683,31 @@ func (g *rig) submittedSnapshot() string {
 	return ""
 }
 
+func TestSnapshotLeavesOutLaptopSecrets(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	dir := workRepo(t, map[string]string{"a.txt": "a\n"})
+	g.configPath = g.writeClientConfig(dir, nil)
+	for i := range 2 {
+		if err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte{byte(i)}, 0600); err != nil {
+			t.Fatal(err)
+		}
+		g.writeLog(criLine("stdout", "F", "out"))
+		g.exited(0)
+		c := g.client(runnerName)
+		var stderr bytes.Buffer
+		if code := c.Run(t.Context(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, &stderr); code != 0 {
+			t.Fatalf("run %d: %s", i, stderr.String())
+		}
+		if _, err := os.Stat(c.dir.File("artifact-keys.json")); err != nil {
+			t.Fatal(err)
+		}
+		if names := testGit(t, dir, "ls-tree", "-r", "--name-only", g.submittedSnapshot()); names != "a.txt\nuntracked.txt" {
+			t.Errorf("run %d snapshot contains %q", i, names)
+		}
+	}
+}
+
 // A run leaves the artifacts directory out of its snapshot, even one the
 // user named, holds no .gitignore and tracks files in.
 func TestRunLeavesTheArtifactsDirOutOfTheSnapshot(t *testing.T) {

@@ -7,9 +7,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
+	"os"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -530,6 +532,18 @@ func TestWaitGivesUpWithoutRunner(t *testing.T) {
 	}
 	if !ln.closed.Load() {
 		t.Error("the listener is still open")
+	}
+}
+
+func TestPrepareInviteRefusesEd25519Client(t *testing.T) {
+	l, _ := newJoinLaptop(t, 20*time.Hour)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	must(t, err)
+	block, err := ssh.MarshalPrivateKey(priv, "client")
+	must(t, err)
+	must(t, os.WriteFile(l.Dir.File(laptopdir.ClientKeyFile), pem.EncodeToMemory(block), 0600))
+	if _, err := l.prepareInvite(InviteOptions{Approve: approveAll}); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
+		t.Fatalf("invite refusal: %v", err)
 	}
 }
 

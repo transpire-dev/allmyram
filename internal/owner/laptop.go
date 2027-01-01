@@ -295,6 +295,9 @@ func (l *Laptop) clientKey(cfg laptopdir.Config) (ssh.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", keyPath, err)
 	}
+	if client.PublicKey().Type() != ssh.KeyAlgoMLDSA87P384 {
+		return nil, fmt.Errorf("%s: expected an ssh-mldsa87-p384 client key, set up the laptop afresh", keyPath)
+	}
 	return client, nil
 }
 
