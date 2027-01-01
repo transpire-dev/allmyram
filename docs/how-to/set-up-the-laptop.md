@@ -114,6 +114,7 @@ Keep `client.json` private because it contains secret addresses.
 The client certificate must start with `ssh-mldsa87-p384-cert` and each
 host key with `ssh-mldsa87-p384`. This applies to every owner key type.
 If you see Ed25519 client or host keys, fetch any artifacts you need
+and [save the run history and logs](collect-telemetry-with-a-sink.md#query-an-archive-offline)
 before replacing the setup. Start with a fresh laptop configuration
 using the [setup steps](#steps), then install and join each member
 afresh with its own invite. An ordinary upgrade or rejoin reuses the

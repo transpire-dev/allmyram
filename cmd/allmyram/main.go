@@ -24,6 +24,7 @@ commands:
   cancel             stop a run
   artifacts          fetch a run's artifacts, when run or attach did not
   runs               list the runs this laptop submitted
+  archive            save run history or sink telemetry for offline use
   hoard              show the health of every runner, the sink and this laptop's keys
   watch              print the hoard as it changes, one JSON event a line
   serve              answer the hoard's questions over HTTP on loopback, for the Mac app
@@ -84,6 +85,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return runArtifacts(args[1:], stdout, stderr)
 	case "runs":
 		return runRuns(args[1:], stdout, stderr)
+	case "archive":
+		return runArchive(args[1:], stdout, stderr)
 	case "hoard":
 		return runHoard(args[1:], stdout, stderr)
 	case "watch":

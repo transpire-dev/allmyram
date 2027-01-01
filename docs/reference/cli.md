@@ -26,6 +26,7 @@ message printed on a runner, such as the one that says to run
 | `forward RUN PORT` | carries connections from a port on this laptop to a port a run serves (see [`allmyram forward`](#allmyram-forward)) |
 | `artifacts RUN` | fetches a run's artifacts when `run` or `attach` did not (see [`allmyram artifacts`](#allmyram-artifacts)) |
 | `runs` | lists the runs this laptop submitted, with what the sink knows of them (see [`allmyram runs`](#allmyram-runs)) |
+| `archive DIR` | saves run history or sink telemetry for offline queries (see [`allmyram archive`](#allmyram-archive)) |
 | `hoard` | shows the health of every runner, the sink and this laptop's keys (see [`allmyram hoard`](#allmyram-hoard)) |
 | `watch` | prints the hoard as it changes, one JSON event a line, until interrupted (see [`allmyram watch`](#allmyram-watch)) |
 | `serve` | answers the hoard's questions over HTTP on loopback, for the Mac app; a viewer starts it (see [`allmyram serve`](#allmyram-serve)) |
@@ -548,6 +549,34 @@ of.
 | 0 | fetched, also when the runner could not be told (a warning says it then keeps its copy until it expires) |
 | 1 | none, gone, or the fetch failed; or, without `--runner`, the ledger could not be read whole and the run is not in what was read |
 | 2 | a usage error, or without `--runner` a run the ledger, read whole, does not hold |
+
+## `allmyram archive`
+
+```sh
+allmyram archive [--config PATH] [--sink-dir DATA] DIR
+```
+
+Creates a private directory at a new path. Reads local files without
+contacting a runner, a sink or a signing agent.
+
+| Flags | Files saved in DIR |
+|---|---|
+| None or `--config PATH` | `runs.json`, a JSON array of runs from every week of the laptop ledger beside the default or specified client config |
+| `--sink-dir DATA` | Hourly `logs-*.jsonl` and `metrics-*.jsonl` from DATA and the build's copy of `sink.sql` |
+| Both | Both sets of files |
+
+The ledger records what the laptop observed. A sink can have the end
+of a run that the laptop missed. The sink copy includes every runner
+reporting to that sink, subject to its retention limits. The copy
+reads files in turn, so records arriving during the copy may be absent.
+Both kinds of hourly file must be present for the SQL views to load.
+An unfinished final line in an hourly file is omitted with a warning.
+If `INCOMPLETE` is present, the export did not finish. Retry with a
+new directory after correcting the error.
+
+The archive excludes job artifacts, key files and client configuration.
+Treat it as private. Commands and job output may contain secrets.
+See [Query an archive offline](../how-to/collect-telemetry-with-a-sink.md#query-an-archive-offline).
 
 ## `allmyram runs`
 

@@ -239,6 +239,19 @@ func (s *Store) Prune() error {
 	return errors.Join(errs...)
 }
 
+// TelemetryKind returns "logs" or "metrics" for a file the store writes,
+// and "" for any other name in the data directory.
+func TelemetryKind(name string) string {
+	kind, rest, _ := strings.Cut(name, "-")
+	if (kind != "logs" && kind != "metrics") || len(rest) != len(hourLayout)+len(fileSuffix) {
+		return ""
+	}
+	if _, ok := fileHour(name); !ok {
+		return ""
+	}
+	return kind
+}
+
 // fileHour parses the hour out of a "<kind>-<YYYYMMDDTHH>.jsonl" name.
 func fileHour(name string) (time.Time, bool) {
 	rest, ok := strings.CutSuffix(name, fileSuffix)

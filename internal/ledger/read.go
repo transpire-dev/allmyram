@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -150,7 +152,7 @@ func (l *Ledger) readWeeks(first, end string) (lines []Line, skipped int, unread
 // openFile opens the named ledger file, or returns nil and no error when it
 // is gone, because compression just replaced it.
 func (l *Ledger) openFile(name string) (*os.File, error) {
-	f, err := os.Open(filepath.Join(l.dir, name))
+	f, err := os.OpenFile(filepath.Join(l.dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
@@ -165,6 +167,13 @@ func readFile(name string, f *os.File, openErr error, lines *[]Line) (skipped in
 		return 0, openErr
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("%s is not a regular ledger file", name)
+	}
 	var r io.Reader = f
 	if strings.HasSuffix(name, compressedSuffix) {
 		zr, err := zstd.NewReader(f)

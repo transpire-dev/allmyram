@@ -386,6 +386,50 @@ job held in `/tmp` (memory) and wrote elsewhere to its disk, both lost when
 it ended, and null for a run where no measurement worked. It has no
 directory names.
 
+## Query an archive offline
+
+Before replacing a laptop setup or retiring a sink, let the last
+jobs finish and wait for their output to reach the sink. On the laptop,
+save the run history in a new directory:
+
+```sh
+allmyram archive history
+```
+
+On the Linux sink, as a member of the `allmyram-sink` group, run:
+
+```sh
+allmyram archive --sink-dir /var/lib/allmyram-sink/data telemetry
+```
+
+For a Mac sink, use
+`"$HOME/Library/Application Support/allmyram-sink/data"` as the source.
+Copy the completed `telemetry` directory beside `history` on the laptop.
+Keep both private. They can contain job output and command arguments.
+
+From their parent directory, start `duckdb` and load the saved queries:
+
+```sql
+set variable sink_dir = 'telemetry';
+.read telemetry/sink.sql
+select run_id, runner, finished from run_ends order by finished desc limit 10;
+select count(*) from job_output;
+```
+
+To compare the laptop's records with the sink's, join on the run ID
+and runner. The left join keeps runs whose logs have expired.
+
+```sql
+select h.run_id, h.runner, h.state, e.finished, e.exit_code
+from read_json_auto('history/runs.json') h
+left join run_ends e using (runner, run_id)
+order by h.submitted desc limit 10;
+```
+
+Use `run_ends` for older archives. Queries such as `jobs(24)` count back
+from the current time. See [`allmyram archive`](../reference/cli.md#allmyram-archive)
+for copying both sources on one machine.
+
 ## Keep the sink's certificate current
 
 The host certificate lasts 30 days and renews by itself once under 10 days
