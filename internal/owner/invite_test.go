@@ -54,7 +54,7 @@ func newRunner(t *testing.T, name string) join.RunnerParams {
 	t.Helper()
 	return join.RunnerParams{
 		Name:            name,
-		HostKey:         trusttest.Ed25519Signer(t),
+		HostKey:         trusttest.HybridSigner(t),
 		Address:         testAddr(t),
 		NodeKey:         key.NewNode().Public(),
 		ShowFingerprint: func(string) {},
@@ -219,6 +219,17 @@ func TestJoinSameRunnerAgainIsNoReplacement(t *testing.T) {
 	if run.pending.Replacement {
 		t.Error("the same name, host key and address is reported as a replacement")
 	}
+}
+
+func TestRefuseEd25519HostBeforeRenewing(t *testing.T) {
+	l, agent := newJoinLaptop(t, -time.Hour)
+	p := newRunner(t, "smaug")
+	p.HostKey = trusttest.Ed25519Signer(t)
+	run := runJoin(t, l, p, joinOpts{approve: approveAll})
+	if run.laptopErr == nil || !strings.Contains(run.laptopErr.Error(), ssh.KeyAlgoMLDSA87P384) || run.runnerErr == nil || len(runners(t, l)) != 0 {
+		t.Fatalf("join: laptop %v, runner %v", run.laptopErr, run.runnerErr)
+	}
+	wantSigns(t, agent, 0)
 }
 
 func TestRefusedJoinWritesNothing(t *testing.T) {

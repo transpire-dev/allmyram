@@ -112,7 +112,7 @@ func laptopWithDayKeyAt(t *testing.T, configPath string, madeAgo time.Duration) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostKey := trusttest.Ed25519Signer(t).PublicKey()
+	hostKey := trusttest.HybridSigner(t).PublicKey()
 	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
 		c.Runners["smaug"] = laptopdir.RunnerEntry{
 			Address: unreachable,

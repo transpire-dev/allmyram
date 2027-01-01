@@ -119,7 +119,7 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	hostCert, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 		}
 	}()
 
-	clientKey := trusttest.Ed25519Signer(t)
+	clientKey := trusttest.HybridSigner(t)
 	approval, err := trust.SignApproval(owner, clientKey.PublicKey())
 	if err != nil {
 		t.Fatal(err)
@@ -182,10 +182,11 @@ func newSinkSSH(t *testing.T, query queryFunc, limits queryLimits) *sinkSSH {
 func (s *sinkSSH) connect() *ssh.Client {
 	s.t.Helper()
 	c, err := ssh.Dial("tcp", s.addr, &ssh.ClientConfig{
-		User:            trust.ClientPrincipal,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(s.auth)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         5 * time.Second,
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		User:              trust.ClientPrincipal,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(s.auth)},
+		HostKeyCallback:   ssh.InsecureIgnoreHostKey(),
+		Timeout:           5 * time.Second,
 	})
 	if err != nil {
 		s.t.Fatal(err)

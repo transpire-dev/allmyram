@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"filippo.io/age"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/snapshot"
@@ -708,13 +709,17 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		State:          Starting,
 		Created:        time.Now().UTC(),
 	}
-	// A hybrid signing key cannot by itself receive encrypted artifacts.
-	if k := req.ClientKey; k != nil && k.Type() == ssh.KeyAlgoMLDSA87P384 {
-		return "", errors.New("a hybrid client needs an artifact recipient")
-	}
-	if k := req.ClientKey; k != nil && k.Type() == ssh.KeyAlgoED25519 {
-		rec.ClientKey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(k)))
+	if k := req.ClientKey; k != nil {
+		if k.Type() != ssh.KeyAlgoMLDSA87P384 {
+			return "", errors.New("a hybrid SSH client key is required")
+		}
+		if _, err := age.ParseHybridRecipient(req.ArtifactRecipient); err != nil {
+			return "", errors.New("invalid hybrid age artifact recipient")
+		}
+		rec.ArtifactRecipient = req.ArtifactRecipient
 		rec.ClientKeyID = ssh.FingerprintSHA256(k)
+	} else if req.ArtifactRecipient != "" {
+		return "", errors.New("artifact recipient requires an authenticated client")
 	}
 	var ctl *runCtl
 	r.submitMu.Lock()
@@ -949,7 +954,7 @@ func (r *Runner) start(rec Record, ctl *runCtl) error {
 	// staged here; one that can't be is logged and the job runs without
 	// it, so it keeps no artifacts.
 	artifactsDir := ctl.native
-	if !ctl.native && rec.ClientKey != "" {
+	if !ctl.native && rec.ArtifactRecipient != "" {
 		if err := r.stageArtifactsDir(id); err != nil {
 			r.log.Error("prepare the artifacts directory; the run keeps no artifacts", "run_id", id, "err", err)
 		} else {
@@ -1914,7 +1919,7 @@ func (r *Runner) Reconcile(ctx context.Context) error {
 			e.stopped = true
 			// Its guest went with the reaping, and any artifacts with it.
 			e.artifactsDone = true
-			if !e.unstarted && rec.ClientKey != "" {
+			if !e.unstarted && rec.ArtifactRecipient != "" {
 				e.artifacts = &ArtifactsResult{NotKept: notKeptRestarted}
 			}
 			r.removeStaged(rec.RunID)

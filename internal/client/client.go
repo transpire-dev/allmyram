@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"filippo.io/age"
 	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/crilog"
@@ -106,7 +107,7 @@ type Options struct {
 	// when a long run or attach outlives its day key. nil means the client
 	// only picks up a certificate something else renewed.
 	Refresh func(ctx context.Context) error
-	// Now is the laptop's clock, which judges when certificates are valid.
+	// Now is the laptop's clock for certificates and artifact keys.
 	// nil means time.Now.
 	Now func() time.Time
 	// LaptopOffset reports how far the laptop's clock is from true time. It
@@ -132,8 +133,7 @@ type Client struct {
 	// the certificate on disk (see Options.Refresh).
 	keyPath, certPath string
 	refresh           func(ctx context.Context) error
-	// now is the laptop's clock (see Options.Now). Only certificate
-	// validity goes by it; timeouts and waits use real time.
+	// now is the laptop's clock (see Options.Now). Timeouts use real time.
 	now func() time.Time
 	// laptopOffset is Options.LaptopOffset, never nil.
 	laptopOffset func() skew.Offset
@@ -469,6 +469,9 @@ func parseHostKey(line string) (ssh.PublicKey, error) {
 	if _, ok := k.(*ssh.Certificate); ok {
 		return nil, errors.New("is a certificate; it must be the plain host key")
 	}
+	if k.Type() != ssh.KeyAlgoMLDSA87P384 {
+		return nil, errors.New("expected an ssh-mldsa87-p384 host key")
+	}
 	return k, nil
 }
 
@@ -486,6 +489,9 @@ func loadClientIdentity(configPath, keyPath, certPath string, owner ssh.PublicKe
 	key, err := ssh.ParsePrivateKey(keyPEM)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", keyPath, err)
+	}
+	if key.PublicKey().Type() != ssh.KeyAlgoMLDSA87P384 {
+		return nil, fmt.Errorf("%s: expected an ssh-mldsa87-p384 client key", keyPath)
 	}
 	pub, err := readPublicKey(certPath)
 	if err != nil {
@@ -654,8 +660,9 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 	var runnerOff skew.Offset
 	var heardTime bool
 	cfg := &ssh.ClientConfig{
-		User: trust.ClientPrincipal,
-		Auth: []ssh.AuthMethod{ssh.PublicKeys(auth)},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		User:              trust.ClientPrincipal,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(auth)},
 		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			cert, ok := key.(*ssh.Certificate)
 			if !ok {
@@ -672,10 +679,6 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			}
 			return nil
 		},
-	}
-	// Go SSH requires explicit negotiation for the pinned hybrid host key.
-	if c.hostKey.Type() == ssh.KeyAlgoMLDSA87P384 {
-		cfg.HostKeyAlgorithms = []string{ssh.CertAlgoMLDSA87P384}
 	}
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
@@ -960,8 +963,15 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 
+	ids, err := c.artifactKeys(true)
+	if err != nil {
+		return fail(fmt.Errorf("prepare artifact key: %w", err))
+	}
 	key := newIdempotencyKey()
-	submit, err := json.Marshal(runner.SubmitRequest{Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch, Serve: req.Serve})
+	submit, err := json.Marshal(runner.SubmitRequest{
+		Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch, Serve: req.Serve,
+		ArtifactRecipient: ids[0].(*age.HybridIdentity).Recipient().String(),
+	})
 	if err != nil {
 		return fail(err)
 	}

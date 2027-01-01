@@ -93,12 +93,10 @@ type Record struct {
 	// the Stop's final reading, once the sandbox is stopped. Nil when
 	// nothing was measured.
 	Usage *RunUsage `json:",omitempty"`
-	// ClientKey is the submitting laptop's client key, one authorized_keys
-	// line with no newline, and ClientKeyID its ssh.FingerprintSHA256. Both
-	// are empty for a run submitted with no ssh-ed25519 client key, which
-	// keeps no artifacts.
-	ClientKey   string `json:",omitempty"`
-	ClientKeyID string `json:",omitempty"`
+	// ArtifactRecipient encrypts the archive. ClientKeyID identifies the
+	// authenticated submitter for retries, revocation and collection.
+	ArtifactRecipient string `json:",omitempty"`
+	ClientKeyID       string `json:",omitempty"`
 	// Artifacts is what became of the run's artifacts, written with the
 	// end of its teardown; nil when it had none.
 	Artifacts *ArtifactsResult `json:",omitempty"`

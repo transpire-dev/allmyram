@@ -201,6 +201,12 @@ func TestFetchLater(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
 	runID := runLeavingArtifacts(t, g)
+	// Rotate in another process before a fresh client collects the archive.
+	next := g.client(runnerName)
+	next.now = func() time.Time { return time.Now().Add(artifactWeek) }
+	if ids, err := next.artifactKeys(true); err != nil || len(ids) != 2 {
+		t.Fatalf("rotate: %d keys, %v", len(ids), err)
+	}
 	dir := t.TempDir()
 	c := g.client(runnerName)
 	c.SetArtifactsDir(dir)

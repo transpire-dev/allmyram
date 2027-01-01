@@ -948,7 +948,7 @@ func TestKeyedSubmitIsPerClient(t *testing.T) {
 	ids := map[string]bool{}
 	for range 2 {
 		key, _ := testClientKey(t)
-		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k", ClientKey: key})
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k", ClientKey: key, ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -6,8 +6,6 @@ package owner
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -369,7 +367,7 @@ func ensureDir(configPath string) (laptopdir.Dir, error) {
 }
 
 func newClientKey() (ssh.PublicKey, []byte, error) {
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
 		return nil, nil, err
 	}

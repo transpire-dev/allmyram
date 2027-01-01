@@ -77,7 +77,7 @@ func TestHybridDayKeyTransition(t *testing.T) {
 
 func BenchmarkDayKey(b *testing.B) {
 	owner, classic, hybrid := hybridOwnerDays(b)
-	client := trusttest.Ed25519Signer(b)
+	client := trusttest.HybridSigner(b)
 	approval, err := trust.SignApproval(owner, client.PublicKey())
 	if err != nil {
 		b.Fatal(err)

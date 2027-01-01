@@ -17,8 +17,6 @@ import (
 	"regexp"
 	"time"
 
-	"filippo.io/age"
-
 	"allmyram.org/internal/artifacts"
 	"allmyram.org/internal/ledger"
 	"allmyram.org/internal/runner"
@@ -100,14 +98,6 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Fetched{}, err
 	}
-	key, err := os.ReadFile(c.keyPath)
-	if err != nil {
-		return Fetched{}, fmt.Errorf("read the client key: %w", err)
-	}
-	identity, err := artifacts.ParseIdentity(key)
-	if err != nil {
-		return Fetched{}, fmt.Errorf("%s: %w", c.keyPath, err)
-	}
 	if err := makeArtifactsDir(dir); err != nil {
 		return Fetched{}, err
 	}
@@ -118,7 +108,7 @@ func (c *Client) FetchArtifacts(ctx context.Context, runID string) (Fetched, err
 		return Fetched{}, err
 	}
 	defer os.RemoveAll(stage)
-	sum, err := c.fetchInto(ctx, runID, identity, filepath.Join(stage, runID))
+	sum, err := c.fetchInto(ctx, runID, filepath.Join(stage, runID))
 	if err != nil {
 		return Fetched{}, err
 	}
@@ -182,7 +172,7 @@ func makeArtifactsDir(dir string) error {
 // the unpacking, which age authenticates; that exactly the announced bytes
 // arrived, and that the command succeeded, can only be known once it has
 // unpacked.
-func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Identity, dst string) (artifacts.Summary, error) {
+func (c *Client) fetchInto(ctx context.Context, runID string, dst string) (artifacts.Summary, error) {
 	client, err := c.connect(ctx, nil)
 	if err != nil {
 		return artifacts.Summary{}, err
@@ -244,9 +234,16 @@ func (c *Client) fetchInto(ctx context.Context, runID string, identity age.Ident
 			return artifacts.Summary{}, ErrNoArtifacts
 		}
 	}
+	identities, err := c.artifactKeys(false)
+	if err != nil {
+		return artifacts.Summary{}, err
+	}
+	if len(identities) == 0 {
+		return artifacts.Summary{}, errors.New("artifact decryption key expired or unavailable")
+	}
 	stream := &countingReader{r: br}
 	body := io.LimitReader(stream, h.Bytes)
-	sum, err := artifacts.Unpack(body, identity, dst)
+	sum, err := artifacts.Unpack(body, identities, dst)
 	if err != nil {
 		if stream.err != nil {
 			// The stream ended short: the runner's own failure, if it had

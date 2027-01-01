@@ -89,7 +89,7 @@ func TestRevocationDeletesArtifacts(t *testing.T) {
 	g.mu.Unlock()
 	submit := func(key ssh.PublicKey) string {
 		t.Helper()
-		id, err := r.Submit(context.Background(), runner.SubmitRequest{Job: testJob(), Repo: first.Repo, Snapshot: first.Snapshot, ClientKey: key})
+		id, err := r.Submit(context.Background(), runner.SubmitRequest{Job: testJob(), Repo: first.Repo, Snapshot: first.Snapshot, ArtifactRecipient: first.ArtifactRecipient, ClientKey: key})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Package artifacts archives a job's files (tar, then zstd, then age to the
-// submitting laptop's ssh-ed25519 client key) and unpacks such an archive
+// submitting laptop's hybrid age recipient) and unpacks such an archive
 // safely on the laptop. It does no cryptography of its own.
 package artifacts
 
@@ -16,9 +16,7 @@ import (
 	"strings"
 
 	"filippo.io/age"
-	"filippo.io/age/agessh"
 	"github.com/klauspost/compress/zstd"
-	"golang.org/x/crypto/ssh"
 )
 
 // MaxPlaintextBytes is the most regular-file content one run may keep.
@@ -77,19 +75,11 @@ type Writer struct {
 	summary Summary
 }
 
-// NewWriter archives into dst, encrypted to recipient, one authorized_keys
-// line of type ssh-ed25519; any other key type is an error.
+// NewWriter encrypts the archive to a hybrid age recipient.
 func NewWriter(dst io.Writer, recipient string) (*Writer, error) {
-	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(recipient))
+	rcpt, err := age.ParseHybridRecipient(recipient)
 	if err != nil {
-		return nil, fmt.Errorf("artifacts: parse recipient: %w", err)
-	}
-	if pub.Type() != ssh.KeyAlgoED25519 {
-		return nil, fmt.Errorf("artifacts: recipient key type %s, want %s", pub.Type(), ssh.KeyAlgoED25519)
-	}
-	rcpt, err := agessh.NewEd25519Recipient(pub)
-	if err != nil {
-		return nil, fmt.Errorf("artifacts: recipient: %w", err)
+		return nil, errors.New("artifacts: invalid hybrid age recipient")
 	}
 	enc, err := age.Encrypt(dst, rcpt)
 	if err != nil {
@@ -193,17 +183,4 @@ func ArchiveTar(src io.Reader, w *Writer) error {
 			return err
 		}
 	}
-}
-
-// ParseIdentity reads an unencrypted OpenSSH ed25519 private key (the
-// laptop's client key, laptopdir.ClientKeyFile).
-func ParseIdentity(keyPEM []byte) (age.Identity, error) {
-	id, err := agessh.ParseIdentity(keyPEM)
-	if err != nil {
-		return nil, fmt.Errorf("artifacts: parse identity: %w", err)
-	}
-	if _, ok := id.(*agessh.Ed25519Identity); !ok {
-		return nil, errors.New("artifacts: identity is not an ssh-ed25519 key")
-	}
-	return id, nil
 }

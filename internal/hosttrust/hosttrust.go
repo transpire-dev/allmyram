@@ -9,8 +9,6 @@ package hosttrust
 import (
 	"bufio"
 	"bytes"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -53,7 +51,7 @@ func CheckInvite(r io.Reader) (join.Invite, error) {
 	return join.ParseInvite(line)
 }
 
-// GenerateHostKey writes a new ed25519 SSH host key to out (0600) and its
+// GenerateHostKey writes a new hybrid SSH host key to out (0600) and its
 // public key to out.pub (0644), refusing to overwrite either.
 func GenerateHostKey(out string) error {
 	pub, priv, err := NewHostKeyPair()
@@ -63,10 +61,10 @@ func GenerateHostKey(out string) error {
 	return CreatePair(out+".pub", pub, 0o644, out, priv)
 }
 
-// NewHostKeyPair makes an ed25519 SSH host key, returning its public half as
+// NewHostKeyPair makes a hybrid SSH host key, returning its public half as
 // an authorized-key line and its private half in PEM.
 func NewHostKeyPair() (pub, priv []byte, err error) {
-	pubKey, privKey, err := ed25519.GenerateKey(rand.Reader)
+	privKey, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -74,7 +72,7 @@ func NewHostKeyPair() (pub, priv []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	sshPub, err := ssh.NewPublicKey(pubKey)
+	sshPub, err := ssh.NewPublicKey(privKey.Public())
 	if err != nil {
 		return nil, nil, err
 	}

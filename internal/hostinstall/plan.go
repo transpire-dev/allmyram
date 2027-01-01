@@ -328,6 +328,9 @@ func checkKeyPair(priv, pub []byte) error {
 	if err != nil {
 		return fmt.Errorf("its .pub file is not a public key: %w", err)
 	}
+	if signer.PublicKey().Type() != ssh.KeyAlgoMLDSA87P384 {
+		return errors.New("expected an ssh-mldsa87-p384 host key")
+	}
 	if !bytes.Equal(signer.PublicKey().Marshal(), want.Marshal()) {
 		return errors.New("the .pub file is not its public half (the certificate must be signed for the key the runner holds)")
 	}

@@ -172,8 +172,8 @@ type ProbeResponse struct {
 }
 
 // ArtifactsRequest asks the warden, after the run's Stop, to archive the
-// run's artifacts directory to Recipient (one authorized_keys line,
-// ssh-ed25519), leaving the ciphertext at <StagingRoot>/<RunID>.artifacts.age,
+// run's artifacts directory to a hybrid age Recipient,
+// leaving the ciphertext at <StagingRoot>/<RunID>.artifacts.age,
 // or with Discard to drop it unread.
 type ArtifactsRequest struct {
 	RunID     string

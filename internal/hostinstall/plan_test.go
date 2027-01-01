@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/tailscale/tailcat"
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/types/key"
 
 	"allmyram.org/internal/hosttrust"
@@ -72,6 +74,24 @@ func writeFile(t *testing.T, dir, name, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestRejectEd25519HostKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(priv, "host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := ssh.NewPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkKeyPair(pem.EncodeToMemory(block), ssh.MarshalAuthorizedKey(pub)); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
+		t.Fatalf("host key refusal: %v", err)
+	}
 }
 
 func TestPlanRefusals(t *testing.T) {

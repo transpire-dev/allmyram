@@ -138,7 +138,7 @@ func addSink(t *testing.T, configPath, name string) key.NodePublic {
 	node := key.NewNode().Public()
 	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
 		return c.AddSink(name, laptopdir.SinkEntry{
-			Address: unreachable, HostKey: authorizedLine(trusttest.Ed25519Signer(t).PublicKey()), ClientNodeKey: node.String(),
+			Address: unreachable, HostKey: authorizedLine(trusttest.HybridSigner(t).PublicKey()), ClientNodeKey: node.String(),
 		})
 	})
 	if err != nil {
@@ -173,7 +173,7 @@ func TestInfoOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = dir.UpdateConfig(func(c *laptopdir.Config) error {
-		c.Runners["balrog"] = laptopdir.RunnerEntry{Address: unreachable, HostKey: authorizedLine(trusttest.Ed25519Signer(t).PublicKey())}
+		c.Runners["balrog"] = laptopdir.RunnerEntry{Address: unreachable, HostKey: authorizedLine(trusttest.HybridSigner(t).PublicKey())}
 		return nil
 	})
 	if err != nil {
@@ -334,7 +334,7 @@ func TestRotateClientKeyCommand(t *testing.T) {
 	if !strings.Contains(logged.String(), "trusttest: signing refused") {
 		t.Errorf("the agent did not log the refusal: %q", logged.String())
 	}
-	if code != 1 || !strings.Contains(errs, "allmyram revoke --config "+laptopdir.ShellWord(configPath)+" 'ssh-ed25519 ") {
+	if code != 1 || !strings.Contains(errs, "allmyram revoke --config "+laptopdir.ShellWord(configPath)+" 'ssh-mldsa87-p384 ") {
 		t.Errorf("rotate with the revocation refused: code=%d stderr=%q, want 1 with the revoke line", code, errs)
 	}
 }

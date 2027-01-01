@@ -115,7 +115,7 @@ func (n *runnerNet) add(name string) *testRunner {
 	n.t.Helper()
 	day, err := n.l.CurrentDayKey()
 	must(n.t, err)
-	hostKey := trusttest.Ed25519Signer(n.t)
+	hostKey := trusttest.HybridSigner(n.t)
 	cert, err := day.SignHost(hostKey.PublicKey(), name, trust.RoleRunner, time.Now())
 	must(n.t, err)
 	return n.addWithCert(name, hostKey, cert)
@@ -141,7 +141,7 @@ func (n *runnerNet) addSink(name string) *testRunner {
 	n.t.Helper()
 	day, err := n.l.CurrentDayKey()
 	must(n.t, err)
-	hostKey := trusttest.Ed25519Signer(n.t)
+	hostKey := trusttest.HybridSigner(n.t)
 	cert, err := day.SignHost(hostKey.PublicKey(), name, trust.RoleSink, time.Now())
 	must(n.t, err)
 	return n.addSinkWithCert(name, hostKey, cert)
@@ -312,10 +312,11 @@ func (r *testRunner) connectAs(t *testing.T, l *Laptop, key ssh.Signer, approval
 	certSigner, err := ssh.NewCertSigner(cert, key)
 	must(t, err)
 	c, err := ssh.Dial("tcp", r.addr, &ssh.ClientConfig{
-		User:            trust.ClientPrincipal,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // the test's own runner
-		Timeout:         5 * time.Second,
+		User:              trust.ClientPrincipal,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		HostKeyCallback:   ssh.InsecureIgnoreHostKey(), // the test's own runner
+		Timeout:           5 * time.Second,
 	})
 	if err != nil {
 		return err
@@ -467,7 +468,7 @@ func TestRevokePushesAndReports(t *testing.T) {
 	b := rn.add("b")
 	b.down.Store(true)
 
-	victim := trusttest.Ed25519Signer(t)
+	victim := trusttest.HybridSigner(t)
 	approval, err := trust.SignApproval(ownerSigner(t, l), victim.PublicKey())
 	must(t, err)
 	if err := a.connectAs(t, l, victim, approval); err != nil {
@@ -741,7 +742,7 @@ func TestRenewAfterExpiry(t *testing.T) {
 	then := time.Now().Add(-31 * 24 * time.Hour)
 	oldDay, _, err := trust.NewDayKey(ownerSigner(t, l), then)
 	must(t, err)
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	expired, err := oldDay.SignHost(hostKey.PublicKey(), "a", trust.RoleRunner, then)
 	must(t, err)
 	a := rn.addWithCert("a", hostKey, expired)

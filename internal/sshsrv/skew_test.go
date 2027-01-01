@@ -23,11 +23,12 @@ func (r *rig) dialForBanner(auth ssh.Signer) (string, error) {
 	r.t.Helper()
 	var banner string
 	cfg := &ssh.ClientConfig{
-		User:            trust.ClientPrincipal,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(auth)},
-		HostKeyCallback: r.hostCallback(runnerName, nil),
-		BannerCallback:  func(msg string) error { banner = msg; return nil },
-		Timeout:         5 * time.Second,
+		User:              trust.ClientPrincipal,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(auth)},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		HostKeyCallback:   r.hostCallback(runnerName, nil),
+		BannerCallback:    func(msg string) error { banner = msg; return nil },
+		Timeout:           5 * time.Second,
 	}
 	nc, err := net.Dial("tcp", r.addr)
 	if err != nil {
@@ -88,7 +89,7 @@ func TestSkewLookingRefusalLogged(t *testing.T) {
 	}
 	otherOwner := func(r *rig) ssh.Signer {
 		other := newOwner(r.t)
-		key := trusttest.Ed25519Signer(r.t)
+		key := trusttest.HybridSigner(r.t)
 		approval, err := trust.SignApproval(other, key.PublicKey())
 		if err != nil {
 			r.t.Fatal(err)

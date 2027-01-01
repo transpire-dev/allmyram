@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"filippo.io/age"
 	"golang.org/x/sys/unix"
 
 	"allmyram.org/internal/artifacts"
@@ -23,7 +24,7 @@ import (
 )
 
 // After Stop, the Artifacts operation archives a run's artifacts directory
-// to the submitting laptop's client key and leaves only the ciphertext,
+// to the submitting laptop's age recipient and leaves only the ciphertext,
 // <StagingRoot>/<runID>.artifacts.age, for the runner. On a Linux host the
 // directory is back in staging, <StagingRoot>/<runID>.artifacts, where the
 // runner removes it afterwards, as it removes a workspace: the warden is
@@ -32,9 +33,7 @@ import (
 // removes before the warden next starts, so the operation removes it
 // however it ends.
 
-// badRecipientDetail is the refusal of a client key the archive cannot be
-// encrypted to.
-const badRecipientDetail = "the client key is not ssh-ed25519"
+const badRecipientDetail = "invalid hybrid age recipient"
 
 // podStillThereDetail is the refusal of a run whose job may still be
 // writing its artifacts.
@@ -96,8 +95,8 @@ func (s *server) doArtifacts(ctx context.Context, r ArtifactsRequest) (Artifacts
 	if r.Discard {
 		return ArtifactsResponse{}, removeStale()
 	}
-	if _, err := artifacts.NewWriter(io.Discard, r.Recipient); err != nil {
-		return ArtifactsResponse{}, refuse(badRecipientDetail, err)
+	if _, err := age.ParseHybridRecipient(r.Recipient); err != nil {
+		return ArtifactsResponse{}, refuse(badRecipientDetail, errors.New(badRecipientDetail))
 	}
 
 	root := s.cfg.StagingRoot

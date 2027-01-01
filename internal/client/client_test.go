@@ -7,8 +7,6 @@ import (
 	"bytes"
 	"context"
 	"crypto"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -610,7 +608,7 @@ func (g *rig) cfg() string { return " --config " + laptopdir.ShellWord(g.configP
 
 func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]string) string {
 	g.t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -772,7 +770,7 @@ func (c *testConn) Close() error {
 
 func newSigner(t *testing.T) ssh.Signer {
 	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -394,7 +394,7 @@ func TestSyncSinkRenewsHostCert(t *testing.T) {
 	rn := newRunnerNet(t, l)
 	day, err := l.CurrentDayKey()
 	must(t, err)
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	// Signed as if 21 days ago, it has 9 days left.
 	short, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-21*24*time.Hour))
 	must(t, err)
@@ -532,7 +532,7 @@ func TestRenewSinkAfterExpiry(t *testing.T) {
 	then := time.Now().Add(-31 * 24 * time.Hour)
 	oldDay, _, err := trust.NewDayKey(ownerSigner(t, l), then)
 	must(t, err)
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	expired, err := oldDay.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, then)
 	must(t, err)
 	sink := rn.addSinkWithCert("collector", hostKey, expired)
@@ -626,7 +626,7 @@ func shortSink(t *testing.T, l *Laptop, rn *runnerNet) *testRunner {
 	t.Helper()
 	day, err := l.CurrentDayKey()
 	must(t, err)
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	// Signed as if 21 days ago, it has 9 days left.
 	short, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-21*24*time.Hour))
 	must(t, err)
@@ -892,7 +892,7 @@ func TestRenewSinkCertIfDueExpired(t *testing.T) {
 	rn := newRunnerNet(t, l)
 	day, err := l.CurrentDayKey()
 	must(t, err)
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	// Signed as if 31 days ago, it ended a day ago.
 	expired, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-31*24*time.Hour))
 	must(t, err)
@@ -1059,7 +1059,7 @@ func TestQuerySinkDoesNotRenewTheHostCert(t *testing.T) {
 	rn := newRunnerNet(t, l)
 	day, err := l.CurrentDayKey()
 	must(t, err)
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	// Signed as if 25 days ago, it has 5 days left.
 	short, err := day.SignHost(hostKey.PublicKey(), "collector", trust.RoleSink, time.Now().Add(-25*24*time.Hour))
 	must(t, err)
@@ -1097,7 +1097,7 @@ func (r *testRunner) presentedHostKey(t *testing.T) ssh.PublicKey {
 			presented = key
 			return nil
 		},
-		HostKeyAlgorithms: []string{ssh.CertAlgoED25519v01},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
 		Timeout:           5 * time.Second,
 	})
 	if presented == nil {

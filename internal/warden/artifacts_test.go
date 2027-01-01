@@ -8,10 +8,8 @@ package warden
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/pem"
 	"errors"
 	"io/fs"
 	"maps"
@@ -30,7 +28,7 @@ import (
 	"allmyram.org/job"
 )
 
-// laptopKey is a submitting laptop's client key: the recipient the warden
+// laptopKey is a submitting laptop's artifact key: the recipient the warden
 // encrypts to and the identity that opens the archive.
 type laptopKey struct {
 	recipient string // authorized_keys line
@@ -39,23 +37,11 @@ type laptopKey struct {
 
 func newLaptopKey(t *testing.T) laptopKey {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := artifacts.ParseIdentity(pem.EncodeToMemory(block))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return laptopKey{recipient: string(ssh.MarshalAuthorizedKey(sshPub)), identity: id}
+	return laptopKey{recipient: id.Recipient().String(), identity: id}
 }
 
 // newArtifactsDir makes run's artifacts directory where the Artifacts
@@ -104,7 +90,7 @@ func unpackArchive(t *testing.T, cfg ServerConfig, run string, k laptopKey) map[
 	}
 	defer f.Close()
 	dst := filepath.Join(t.TempDir(), "out")
-	if _, err := artifacts.Unpack(f, k.identity, dst); err != nil {
+	if _, err := artifacts.Unpack(f, []age.Identity{k.identity}, dst); err != nil {
 		t.Fatalf("Unpack: %v", err)
 	}
 	return treeOf(t, dst)
@@ -154,7 +140,7 @@ func fillOverLimit(t *testing.T, dir string) {
 	}
 }
 
-// Directories and regular files are archived, encrypted to the client key,
+// Directories and regular files are archived, encrypted to the artifact key,
 // and come back as they were.
 func TestArchiveKeepsFilesAndDirs(t *testing.T) {
 	cfg, _ := testConfig(t)
@@ -338,7 +324,7 @@ func TestArchiveRefusesWhilePodExists(t *testing.T) {
 	}
 }
 
-// Only an ssh-ed25519 client key is a recipient.
+// Only hybrid age recipients are accepted.
 func TestArchiveRefusesBadRecipient(t *testing.T) {
 	cfg, _ := testConfig(t)
 	client := startFakeServer(t, cfg, newFakeCRI(false), nil)
@@ -355,7 +341,7 @@ func TestArchiveRefusesBadRecipient(t *testing.T) {
 	for _, recipient := range []string{string(ssh.MarshalAuthorizedKey(pub)), "", "not a key"} {
 		resp, err := requestArtifacts(t, client, ArtifactsRequest{RunID: run, Recipient: recipient})
 		var werr *Error
-		if !errors.As(err, &werr) || werr.Detail != "the client key is not ssh-ed25519" {
+		if !errors.As(err, &werr) || werr.Detail != "invalid hybrid age recipient" {
 			t.Errorf("recipient %q: Artifacts = %+v, %v; want a refusal naming the key type", recipient, resp, err)
 		}
 	}

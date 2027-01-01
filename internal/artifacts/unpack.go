@@ -21,11 +21,11 @@ import (
 // Unpack decrypts, decompresses and unpacks src into dst, which must not
 // exist. It unpacks into a new sibling directory and renames it to dst
 // only when everything succeeded; on any error nothing is at dst.
-func Unpack(src io.Reader, identity age.Identity, dst string) (Summary, error) {
-	return unpack(src, identity, dst, MaxPlaintextBytes)
+func Unpack(src io.Reader, identities []age.Identity, dst string) (Summary, error) {
+	return unpack(src, identities, dst, MaxPlaintextBytes)
 }
 
-func unpack(src io.Reader, identity age.Identity, dst string, limit int64) (Summary, error) {
+func unpack(src io.Reader, identities []age.Identity, dst string, limit int64) (Summary, error) {
 	if _, err := os.Lstat(dst); err == nil {
 		return Summary{}, fmt.Errorf("artifacts: %s already exists", dst)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -35,7 +35,7 @@ func unpack(src io.Reader, identity age.Identity, dst string, limit int64) (Summ
 	if err != nil {
 		return Summary{}, err
 	}
-	sum, err := unpackInto(src, identity, tmp, limit)
+	sum, err := unpackInto(src, identities, tmp, limit)
 	if err == nil {
 		err = os.Chmod(tmp, 0o755)
 	}
@@ -56,9 +56,9 @@ func unpack(src io.Reader, identity age.Identity, dst string, limit int64) (Summ
 	return sum, nil
 }
 
-func unpackInto(src io.Reader, identity age.Identity, dir string, limit int64) (Summary, error) {
+func unpackInto(src io.Reader, identities []age.Identity, dir string, limit int64) (Summary, error) {
 	var sum Summary
-	plain, err := age.Decrypt(src, identity)
+	plain, err := age.Decrypt(src, identities...)
 	if err != nil {
 		return sum, fmt.Errorf("artifacts: decrypt: %w", err)
 	}

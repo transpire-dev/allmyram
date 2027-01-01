@@ -6,7 +6,6 @@ package owner
 import (
 	"context"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
@@ -67,7 +66,7 @@ func newLaptopAt(t *testing.T, now time.Time, dayLeft time.Duration) (*Laptop, *
 	}
 	write(laptopdir.OwnerPubFile, ssh.MarshalAuthorizedKey(ownerSigner.PublicKey()))
 
-	_, clientPriv, err := ed25519.GenerateKey(rand.Reader)
+	clientPriv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
 		t.Fatal(err)
 	}

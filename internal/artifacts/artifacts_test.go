@@ -7,7 +7,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"crypto/ecdsa"
-	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"errors"
@@ -23,29 +22,17 @@ import (
 )
 
 type testKey struct {
-	recipient string // authorized_keys line
+	recipient string
 	identity  age.Identity
 }
 
 func newKey(t *testing.T) testKey {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := ParseIdentity(pemBytes(t, block))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return testKey{recipient: string(ssh.MarshalAuthorizedKey(sshPub)), identity: id}
+	return testKey{recipient: id.Recipient().String(), identity: id}
 }
 
 // rawArchive encrypts whatever fill writes into a tar stream, bypassing
@@ -101,7 +88,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Fatalf("summary = %+v, want %+v", sum, want)
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	got, err := Unpack(bytes.NewReader(data), k.identity, dst)
+	got, err := Unpack(bytes.NewReader(data), []age.Identity{k.identity}, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +116,7 @@ func TestWrongKeyCannotOpen(t *testing.T) {
 	})
 	parent := t.TempDir()
 	dst := filepath.Join(parent, "out")
-	if _, err := Unpack(bytes.NewReader(data), b.identity, dst); err == nil {
+	if _, err := Unpack(bytes.NewReader(data), []age.Identity{b.identity}, dst); err == nil {
 		t.Fatal("unpack with the wrong key succeeded")
 	}
 	assertEmpty(t, parent)
@@ -147,7 +134,7 @@ func TestCiphertextHoldsNoPlaintext(t *testing.T) {
 	}
 }
 
-func TestRefusesNonEd25519Recipient(t *testing.T) {
+func TestRefusesSSHRecipient(t *testing.T) {
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -157,8 +144,8 @@ func TestRefusesNonEd25519Recipient(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = NewWriter(io.Discard, string(ssh.MarshalAuthorizedKey(pub)))
-	if err == nil || !strings.Contains(err.Error(), "ecdsa") {
-		t.Fatalf("err = %v, want an error naming the ecdsa type", err)
+	if err == nil || !strings.Contains(err.Error(), "invalid hybrid age recipient") {
+		t.Fatalf("err = %v, want a hybrid recipient error", err)
 	}
 }
 
@@ -174,7 +161,7 @@ func TestWriterSkipsUnsafeNames(t *testing.T) {
 		t.Fatalf("summary = %+v, want 8 skipped and no files", sum)
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	if _, err := Unpack(bytes.NewReader(data), k.identity, dst); err != nil {
+	if _, err := Unpack(bytes.NewReader(data), []age.Identity{k.identity}, dst); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := os.ReadDir(dst)
@@ -245,7 +232,7 @@ func TestArchiveTarFilters(t *testing.T) {
 		t.Fatalf("summary = %+v, want %+v", sum, want)
 	}
 	dst := filepath.Join(t.TempDir(), "out")
-	if _, err := Unpack(&buf, k.identity, dst); err != nil {
+	if _, err := Unpack(&buf, []age.Identity{k.identity}, dst); err != nil {
 		t.Fatal(err)
 	}
 	var names []string
@@ -262,17 +249,15 @@ func TestArchiveTarFilters(t *testing.T) {
 	}
 }
 
-func TestParseIdentityRefusesNonEd25519(t *testing.T) {
-	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+func TestRequiresHybridRecipient(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ParseIdentity(pemBytes(t, block)); err == nil {
-		t.Fatal("ParseIdentity accepted an ecdsa key")
+	for _, s := range []string{"", id.Recipient().String(), id.String()} {
+		if _, err := NewWriter(io.Discard, s); err == nil {
+			t.Fatal("accepted invalid recipient")
+		}
 	}
 }
 

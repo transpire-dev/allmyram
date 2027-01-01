@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"filippo.io/age"
 )
 
 func TestUnreachable(t *testing.T) {
@@ -131,7 +133,11 @@ func TestClientStartAndHealthcheckRefusals(t *testing.T) {
 func TestArtifactsRoundTrip(t *testing.T) {
 	want := ArtifactsResponse{Files: 3, PlaintextBytes: 1234, Skipped: 1}
 	client, sent := answerOnce(t, want)
-	r := ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: "ssh-ed25519 AAAA test"}
+	id, err := age.GenerateHybridIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := ArtifactsRequest{RunID: "r-0123456789abcdef", Recipient: id.Recipient().String()}
 	got, err := client.Artifacts(context.Background(), r)
 	if err != nil || got != want {
 		t.Errorf("Artifacts = %+v, %v; want %+v", got, err, want)

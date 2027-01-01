@@ -6,8 +6,6 @@ package runner
 import (
 	"bufio"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -90,10 +88,11 @@ func sshBridge(addr string) int {
 		return fail(err)
 	}
 	c, err := ssh.Dial("tcp", addr, &ssh.ClientConfig{
-		User:            trust.ClientPrincipal,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(signer)},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // the bridge only ever talks to the test's own server
-		Timeout:         5 * time.Second,
+		User:              trust.ClientPrincipal,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		HostKeyCallback:   ssh.InsecureIgnoreHostKey(), // the bridge only ever talks to the test's own server
+		Timeout:           5 * time.Second,
 	})
 	if err != nil {
 		return fail(err)
@@ -1263,8 +1262,8 @@ func newSSHRig(t *testing.T) *sshRig {
 	}()
 
 	// certify makes a client key and its certificate from the day key.
-	certify := func() (ed25519.PrivateKey, ssh.Signer, *ssh.Certificate) {
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
+	certify := func() (*ssh.CompositePrivateKey, ssh.Signer, *ssh.Certificate) {
+		priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1288,10 +1287,11 @@ func newSSHRig(t *testing.T) *sshRig {
 			t.Fatal(err)
 		}
 		client, err := ssh.Dial("tcp", ln.Addr().String(), &ssh.ClientConfig{
-			User:            trust.ClientPrincipal,
-			Auth:            []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
-			HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-			Timeout:         5 * time.Second,
+			User:              trust.ClientPrincipal,
+			Auth:              []ssh.AuthMethod{ssh.PublicKeys(certSigner)},
+			HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+			HostKeyCallback:   ssh.InsecureIgnoreHostKey(),
+			Timeout:           5 * time.Second,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1325,7 +1325,7 @@ func newSSHRig(t *testing.T) *sshRig {
 
 func newSigner(t *testing.T) ssh.Signer {
 	t.Helper()
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1557,7 +1557,7 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	body, err := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
+	body, err := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1592,7 +1592,7 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 	// A run that failed to start says why in its status.
 	s.backend.createErr = errors.New("warden: boom")
 	s.backend.createDetail = "could not pull image \"x\": not found"
-	failBody, _ := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k2"})
+	failBody, _ := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k2"})
 	if _, _, status := s.run("submit", string(failBody)); status == 0 {
 		t.Fatal("submit with a failing Create succeeded")
 	}
@@ -2295,7 +2295,7 @@ func TestSubmitServeRecorded(t *testing.T) {
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	submit := func(serve *Serve) string {
 		t.Helper()
-		body, err := json.Marshal(SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, Serve: serve})
+		body, err := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, Serve: serve})
 		if err != nil {
 			t.Fatal(err)
 		}

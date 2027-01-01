@@ -291,6 +291,9 @@ func (l *Laptop) joinHooks(approve func(context.Context, join.Pending) (bool, er
 		},
 		Approve: approve,
 		Finish: func(ctx context.Context, p join.Pending, runnerRevs []trust.Revocation) (*ssh.Certificate, *trust.Revocations, error) {
+			if p.HostKey.Type() != ssh.KeyAlgoMLDSA87P384 {
+				return nil, nil, errors.New("expected an ssh-mldsa87-p384 host key")
+			}
 			// Refuse a name the other kind of member has before the member
 			// saves anything; Commit checks again under the config lock.
 			cfg, err := l.Dir.ReadConfig()

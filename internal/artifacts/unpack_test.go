@@ -6,13 +6,14 @@ package artifacts
 import (
 	"archive/tar"
 	"bytes"
-	"encoding/pem"
 	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
 
 func must(t *testing.T, err error) {
@@ -20,11 +21,6 @@ func must(t *testing.T, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func pemBytes(t *testing.T, b *pem.Block) []byte {
-	t.Helper()
-	return pem.EncodeToMemory(b)
 }
 
 func readFile(t *testing.T, p string) string {
@@ -76,7 +72,7 @@ func TestUnpackRefusesEscapes(t *testing.T) {
 			})
 			parent := t.TempDir()
 			dst := filepath.Join(parent, "out")
-			if _, err := Unpack(bytes.NewReader(data), k.identity, dst); err == nil {
+			if _, err := Unpack(bytes.NewReader(data), []age.Identity{k.identity}, dst); err == nil {
 				t.Fatal("unpack accepted the entry")
 			}
 			assertEmpty(t, parent)
@@ -91,7 +87,7 @@ func TestUnpackStopsAtLimit(t *testing.T) {
 	})
 	parent := t.TempDir()
 	dst := filepath.Join(parent, "out")
-	_, err := unpack(bytes.NewReader(data), k.identity, dst, 10)
+	_, err := unpack(bytes.NewReader(data), []age.Identity{k.identity}, dst, 10)
 	if !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
 	}
@@ -132,7 +128,7 @@ func TestUnpackLeavesNothingOnError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			parent := t.TempDir()
 			dst := filepath.Join(parent, "out")
-			_, err := Unpack(bytes.NewReader(c.data), k.identity, dst)
+			_, err := Unpack(bytes.NewReader(c.data), []age.Identity{k.identity}, dst)
 			if err == nil {
 				t.Fatal("unpack succeeded")
 			}
@@ -152,7 +148,7 @@ func TestUnpackRefusesExistingDst(t *testing.T) {
 	dst := filepath.Join(t.TempDir(), "out")
 	must(t, os.Mkdir(dst, 0o755))
 	must(t, os.WriteFile(filepath.Join(dst, "keep"), []byte("mine"), 0o644))
-	_, err := Unpack(bytes.NewReader(data), k.identity, dst)
+	_, err := Unpack(bytes.NewReader(data), []age.Identity{k.identity}, dst)
 	if err == nil || !strings.Contains(err.Error(), dst) {
 		t.Fatalf("err = %v, want one naming %s", err, dst)
 	}
@@ -183,7 +179,7 @@ func TestUnpackBoundsHeaderOnlyArchives(t *testing.T) {
 	})
 	parent := t.TempDir()
 	dst := filepath.Join(parent, "out")
-	_, err := unpack(bytes.NewReader(data), k.identity, dst, 10)
+	_, err := unpack(bytes.NewReader(data), []age.Identity{k.identity}, dst, 10)
 	if !errors.Is(err, ErrTooLarge) {
 		t.Fatalf("err = %v, want ErrTooLarge", err)
 	}

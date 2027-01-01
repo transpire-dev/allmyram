@@ -51,7 +51,7 @@ func sshServer(t *testing.T) testRunner {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostKey := trusttest.Ed25519Signer(t)
+	hostKey := trusttest.HybridSigner(t)
 	hostCert, err := day.SignHost(hostKey.PublicKey(), "runner-1", trust.RoleRunner, time.Now())
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestSSHOverTailcat(t *testing.T) {
 		t.Fatal(err)
 	}
 	sshKey := func() ssh.Signer {
-		s := trusttest.Ed25519Signer(t)
+		s := trusttest.HybridSigner(t)
 		approval, err := trust.SignApproval(tr.owner, s.PublicKey())
 		if err != nil {
 			t.Fatal(err)
@@ -125,9 +125,10 @@ func TestSSHOverTailcat(t *testing.T) {
 		return trust.CheckHostCert(tr.owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "runner-1", HostKey: tr.hostKey, Role: trust.RoleRunner})
 	}
 	cc, chans, reqs, err := ssh.NewClientConn(conn, "runner-1:22", &ssh.ClientConfig{
-		User:            "client",
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(sshKey)},
-		HostKeyCallback: checkHost,
+		User:              "client",
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(sshKey)},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		HostKeyCallback:   checkHost,
 	})
 	if err != nil {
 		t.Fatal(err)

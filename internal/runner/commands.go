@@ -154,7 +154,7 @@ func ownsRun(rec Record, s sshsrv.Session) bool {
 // read. A record that cannot be read again leaves the one given.
 func (r *Runner) artifactsToCome(rec Record) (Record, bool) {
 	toCome := func(rec Record) bool {
-		return rec.ClientKey != "" && rec.Reason != "StartFailed" && rec.Artifacts == nil &&
+		return rec.ArtifactRecipient != "" && rec.Reason != "StartFailed" && rec.Artifacts == nil &&
 			(active(rec.State) || rec.TeardownPending)
 	}
 	if _, none := r.noArtifacts.Load(rec.RunID); none || !toCome(rec) {

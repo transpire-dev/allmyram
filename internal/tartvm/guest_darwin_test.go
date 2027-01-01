@@ -7,9 +7,6 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +23,6 @@ import (
 	"time"
 
 	"filippo.io/age"
-	"golang.org/x/crypto/ssh"
 	"golang.org/x/sys/unix"
 
 	"allmyram.org/internal/artifacts"
@@ -214,7 +210,7 @@ func TestGuestArchive(t *testing.T) {
 	}
 	defer f.Close()
 	got := filepath.Join(t.TempDir(), "got")
-	if _, err := artifacts.Unpack(f, k.identity, got); err != nil {
+	if _, err := artifacts.Unpack(f, []age.Identity{k.identity}, got); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(got, "d", "f")); err != nil || string(data) != "guest output\n" {
@@ -416,7 +412,7 @@ func TestGuestArchiveWarned(t *testing.T) {
 	}
 	defer f.Close()
 	got := filepath.Join(t.TempDir(), "got")
-	if _, err := artifacts.Unpack(f, k.identity, got); err != nil {
+	if _, err := artifacts.Unpack(f, []age.Identity{k.identity}, got); err != nil {
 		t.Fatal(err)
 	}
 	if data, err := os.ReadFile(filepath.Join(got, "ok")); err != nil || string(data) != "kept\n" {
@@ -600,23 +596,11 @@ type laptopKey struct {
 
 func newLaptopKey(t *testing.T) laptopKey {
 	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	sshPub, err := ssh.NewPublicKey(pub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, err := artifacts.ParseIdentity(pem.EncodeToMemory(block))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return laptopKey{recipient: string(ssh.MarshalAuthorizedKey(sshPub)), identity: id}
+	return laptopKey{recipient: id.Recipient().String(), identity: id}
 }
 
 // startGuestJob runs runScript on this host as the guest would, with argv

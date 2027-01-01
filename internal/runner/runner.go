@@ -628,9 +628,9 @@ type SubmitRequest struct {
 	// Serve, if set, says which of the job's ports may be forwarded to the
 	// client. It is not part of Job, whose decoder drops fields it does not
 	// know: a runner too old for it must refuse the submit.
-	Serve *Serve `json:"serve,omitempty"`
-	// ClientKey is the submitting session's client key, never on the
-	// wire. The run's artifacts are encrypted to it; nil keeps none.
+	Serve             *Serve `json:"serve,omitempty"`
+	ArtifactRecipient string `json:"artifact_recipient,omitempty"`
+	// ClientKey comes from the authenticated session and identifies the submitter.
 	ClientKey ssh.PublicKey `json:"-"`
 }
 

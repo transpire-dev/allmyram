@@ -26,7 +26,7 @@ import (
 
 // A run's artifacts are what its job wrote to $ALLMYRAM_ARTIFACTS. When the
 // run ends the backend archives them, encrypted to the submitting laptop's
-// client key, into the staging root as <runID>.artifacts.age; the runner
+// hybrid age recipient, into the staging root as <runID>.artifacts.age; the runner
 // moves that file into its artifacts store, <ArtifactsRoot>/<runID>.age, and
 // records the result on the run. Only an archive the backend reported
 // finished is moved: one left by a call that was cut off stays in staging,
@@ -184,7 +184,7 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		e.artifactsDone = true // settled by an attempt before a restart
 		return nil
 	}
-	if rec.ClientKey == "" {
+	if rec.ArtifactRecipient == "" {
 		e.artifactsDone = true
 		r.discardArtifacts(e.runID, e.native)
 		return nil
@@ -206,7 +206,7 @@ func (r *Runner) keepArtifacts(e *ending) error {
 		if e.ctx != nil {
 			unhook = context.AfterFunc(e.ctx, cancel)
 		}
-		resp, err := r.sandbox(e.native).Artifacts(ctx, warden.ArtifactsRequest{RunID: e.runID, Recipient: rec.ClientKey})
+		resp, err := r.sandbox(e.native).Artifacts(ctx, warden.ArtifactsRequest{RunID: e.runID, Recipient: rec.ArtifactRecipient})
 		unhook()
 		cancel()
 		// An answer that came, the backend's refusal included, is the

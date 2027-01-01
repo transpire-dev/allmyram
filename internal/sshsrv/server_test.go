@@ -175,7 +175,7 @@ func newRigForDay(t testing.TB, owner ssh.Signer, day trust.DayKey, role trust.R
 		owner:     owner,
 		day:       day,
 		role:      role,
-		hostKey:   trusttest.Ed25519Signer(t),
+		hostKey:   trusttest.HybridSigner(t),
 		clock:     &clock{t: now},
 		store:     &memStore{},
 		log:       &syncBuffer{},
@@ -282,10 +282,11 @@ func (r *rig) hostCallback(name string, seen **ssh.Certificate) ssh.HostKeyCallb
 func (r *rig) dial(name, user string, auth ssh.Signer, seen **ssh.Certificate) (*ssh.Client, error) {
 	r.t.Helper()
 	cfg := &ssh.ClientConfig{
-		User:            user,
-		Auth:            []ssh.AuthMethod{ssh.PublicKeys(auth)},
-		HostKeyCallback: r.hostCallback(name, seen),
-		Timeout:         5 * time.Second,
+		User:              user,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(auth)},
+		HostKeyAlgorithms: []string{ssh.CertAlgoMLDSA87P384},
+		HostKeyCallback:   r.hostCallback(name, seen),
+		Timeout:           5 * time.Second,
 	}
 	nc, err := net.Dial("tcp", r.addr)
 	if err != nil {
@@ -327,7 +328,7 @@ func (r *rig) client() (ssh.Signer, ssh.PublicKey) {
 // re-signed by resign (the day key if nil).
 func (r *rig) clientCert(day trust.DayKey, now time.Time, mutate func(*ssh.Certificate), resign ssh.Signer) (ssh.Signer, ssh.PublicKey) {
 	r.t.Helper()
-	key := trusttest.Ed25519Signer(r.t)
+	key := trusttest.HybridSigner(r.t)
 	approval, err := trust.SignApproval(r.owner, key.PublicKey())
 	if err != nil {
 		r.t.Fatal(err)
@@ -399,6 +400,27 @@ func TestClientCertAccepted(t *testing.T) {
 	out, _, _ = run(t, c, "who")
 	if want := ssh.FingerprintSHA256(key); out != want {
 		t.Errorf("KeyID = %q, want %q", out, want)
+	}
+}
+
+func TestRefuseEd25519ClientCertificate(t *testing.T) {
+	r := newRig(t)
+	client := trusttest.Ed25519Signer(t)
+	approval, err := trust.SignApproval(r.owner, client.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := r.day.SignClient(client.PublicKey(), approval, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := r.connect(trust.ClientPrincipal, certSigner(t, client, cert))
+	if err == nil {
+		conn.Close()
+		t.Fatal("accepted Ed25519 client")
+	}
+	if !strings.Contains(err.Error(), "unable to authenticate") {
+		t.Fatalf("expected authentication refusal: %v", err)
 	}
 }
 
@@ -499,7 +521,7 @@ func TestRejected(t *testing.T) {
 		}),
 		"host cert as client cert": signed(func(c *ssh.Certificate) { c.CertType = ssh.HostCert }),
 		"wrong principal":          signed(func(c *ssh.Certificate) { c.ValidPrincipals = []string{"runner"} }),
-		"plain key, no cert":       trusttest.Ed25519Signer(t),
+		"plain key, no cert":       trusttest.HybridSigner(t),
 	}
 	for name, signer := range cases {
 		t.Run(name, func(t *testing.T) {

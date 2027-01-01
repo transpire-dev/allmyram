@@ -67,13 +67,25 @@ func checkSinkTrustFile(t *testing.T, stateDir string, owner ssh.Signer) {
 		laptop.run(t, ctx, laptopConn, sinkNode)
 	}()
 	var stderr strings.Builder
-	_, err = joinOver(ctx, sinkConn, inv, join.RunnerParams{
+	bundle, err := joinOver(ctx, sinkConn, inv, join.RunnerParams{
 		Role: trust.RoleSink, Name: "collector", HostKey: hostKey, Address: testAddr(t), NodeKey: sinkNode, ClientNodeKey: clientKey,
 	}, stateDir, &stderr)
 	sinkConn.Close()
 	<-done
 	if err != nil || laptop.err != nil {
 		t.Fatalf("join: sink %v, laptop %v", err, laptop.err)
+	}
+	line, err := os.ReadFile(filepath.Join(stateDir, sinkHostKeyFile+".pub"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, _, _, err := ssh.ParseAuthorizedKey(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := hosttrust.SinkOwnerKey(inv, bundle, "collector", pub)
+	if err != nil || !keysEqual(verified, owner.PublicKey()) {
+		t.Fatalf("verify sink bundle with saved host key: %v", err)
 	}
 	if laptop.pending.Role != trust.RoleSink || laptop.pending.ClientNodeKey != clientKey {
 		t.Errorf("the laptop saw %+v, want a sink with its client key", laptop.pending)
@@ -101,7 +113,7 @@ func checkSinkTrustFile(t *testing.T, stateDir string, owner ssh.Signer) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := trust.CheckHostCert(owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "collector", HostKey: hostKey.PublicKey(), Role: trust.RoleSink}); err != nil {
+	if err := trust.CheckHostCert(owner.PublicKey(), cert, time.Now(), trust.HostCheck{Name: "collector", HostKey: pub, Role: trust.RoleSink}); err != nil {
 		t.Errorf("saved host certificate: %v", err)
 	}
 
