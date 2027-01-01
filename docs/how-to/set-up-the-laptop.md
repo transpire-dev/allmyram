@@ -92,8 +92,10 @@ follow the steps below.
 
 There are two other ways to get the binary:
 
-- With Go installed, `go install allmyram.org/cmd/allmyram@vX.Y.Z` builds
-  it into `$(go env GOPATH)/bin`. That binary works as the laptop, but it
+- From a checkout with Go installed, run `go install ./cmd/allmyram`.
+  Use the checkout because the hybrid SSH dependency uses a temporary
+  `replace` directive that prevents installation with `@version`.
+  The binary in `$(go env GOPATH)/bin` works as the laptop, but it
   lacks the Mac runner's VM payload, so it can't be a [Mac
   runner](add-a-mac-runner.md): a runner started from it fails with `this
   allmyram was built without the Mac runner's VM payload`.
@@ -341,7 +343,8 @@ With another agent, these also apply:
 - **`reach the ssh-agent: dial unix ...`** The agent isn't running, or the
   socket path is wrong.
 - **`owner key type ... is not supported`** The owner key must be
-  `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or `ssh-ed25519`.
+  `ssh-mldsa87-p384`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or
+  `ssh-ed25519`.
   Run `ssh-add -L` to see the exact algorithm at the start of each line.
 
 ## Day to day
@@ -432,12 +435,14 @@ skill differs, the old one stays until you do.
 
 ## Using another ssh-agent
 
-allmyram uses the owner key only through an ssh-agent, so any agent works
-if it holds an `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or
-`ssh-ed25519` key. A laptop without
-Hoard, such as one set up from the release tarball alone, brings its own
-agent and passes `--owner-key`; nothing changes for it. Hoard's key is not
-used then.
+Pass `--owner-key` to select a key from your ssh-agent instead of Hoard's
+key. The agent must be able to sign with `ssh-mldsa87-p384`,
+`ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or `ssh-ed25519`.
+
+For a hybrid owner key in Pocket Signer, select the fingerprint of the
+`ssh-mldsa87-p384` key. Make sure your runners and sinks also support
+hybrid owners before you join them. The client, day and host keys remain
+Ed25519.
 
 1. Make a key in the agent, one that asks you before every signature: the
    24-hour limit on a copied laptop holds only if a new day key needs you.

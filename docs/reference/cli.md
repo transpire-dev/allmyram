@@ -865,7 +865,7 @@ allmyram init [--owner-key SHA256:...] [--agent-socket PATH] [--new-owner] [--co
 
 | Flag | Meaning |
 |---|---|
-| `--owner-key` | the owner key's fingerprint, `SHA256:...`, as `ssh-add -l` lists it. The key must be `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or `ssh-ed25519`. Without it the key is Hoard's |
+| `--owner-key` | the owner key's fingerprint, `SHA256:...`, as `ssh-add -l` lists it. The key must be `ssh-mldsa87-p384`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp256` or `ssh-ed25519`. Without it the key is Hoard's |
 | `--agent-socket` | the ssh-agent holding the owner key, saved in `client.json`; default `$SSH_AUTH_SOCK`, read on each use. Needs `--owner-key` |
 | `--new-owner` | replace this laptop's owner key, dropping its runners, sink, sink record and revocations |
 | `--config PATH` | the client config file; `~/.config/allmyram/client.json` by default. The laptop's keys and state live in the same directory, so give each client config a directory of its own |
