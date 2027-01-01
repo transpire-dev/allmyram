@@ -66,6 +66,46 @@ func gitLine(ctx context.Context, repoDir string, extraEnv []string, args ...str
 	return strings.TrimSpace(string(out)), err
 }
 
+// CheckPrivateKeys refuses a push that includes a configured key blob, even
+// under a different name. send-pack sends ancestors as well as the new tree.
+func CheckPrivateKeys(ctx context.Context, repoDir, sha string, paths ...string) error {
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	args := []string{"hash-object", "--no-filters", "--"}
+	for _, path := range paths {
+		if !filepath.IsAbs(path) {
+			path = wd + string(filepath.Separator) + path
+		}
+		args = append(args, path)
+	}
+	ids, err := git(ctx, repoDir, nil, nil, args...)
+	if err != nil {
+		return fmt.Errorf("identify private key blobs: %w", err)
+	}
+	// Avoid walking history on every run. An object in the local database
+	// may also be staged, dangling or reachable only on another branch.
+	env := []string{"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1"}
+	info, err := git(ctx, repoDir, env, bytes.NewReader(ids), "cat-file", "--batch-check=%(objecttype)")
+	if err != nil {
+		return err
+	}
+	if !bytes.Contains(info, []byte("blob\n")) {
+		return nil
+	}
+	objects, err := git(ctx, repoDir, env, nil, "rev-list", "--objects", "--no-object-names", sha)
+	if err != nil {
+		return err
+	}
+	for _, id := range bytes.Fields(ids) {
+		if bytes.Contains(objects, append(id, '\n')) {
+			return errors.New("private key in snapshot history: refusing to send this repository to the runner")
+		}
+	}
+	return nil
+}
+
 // CurrentBranch returns the branch HEAD is on in repoDir, or "" with no error
 // when HEAD is detached.
 func CurrentBranch(ctx context.Context, repoDir string) (string, error) {

@@ -948,6 +948,9 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 	if err != nil {
 		return fail(fmt.Errorf("snapshot the working tree: %w", err))
 	}
+	if err := snapshot.CheckPrivateKeys(ctx, req.Dir, sha, c.keyPath, c.tailcatKey); err != nil {
+		return fail(err)
+	}
 	repo, err := snapshot.RepoKey(ctx, req.Dir)
 	if err != nil {
 		return fail(err)

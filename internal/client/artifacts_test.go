@@ -684,6 +684,33 @@ func (g *rig) submittedSnapshot() string {
 	return ""
 }
 
+func TestRunRefusesPrivateKeyInSnapshotHistory(t *testing.T) {
+	for _, name := range []string{"client", "tailcat"} {
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t)
+			c := g.client(runnerName)
+			path := c.keyPath
+			if name == "tailcat" {
+				path = c.tailcatKey
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := workRepo(t, map[string]string{"old-key": string(data), "safe": "hello"})
+			testGit(t, dir, "rm", "old-key")
+			testGit(t, dir, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "remove key")
+			g.writeLog(criLine("stdout", "F", "out"))
+			g.exited(0)
+			var stderr bytes.Buffer
+			code := c.Run(t.Context(), RunRequest{Dir: dir, Job: testJob(), Self: os.Args[0]}, io.Discard, &stderr)
+			if code != ExitFailed || !strings.Contains(stderr.String(), "private key in snapshot history") {
+				t.Fatalf("run returned %d: %s", code, stderr.String())
+			}
+		})
+	}
+}
+
 func TestSnapshotLeavesOutLaptopSecrets(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
@@ -705,6 +732,9 @@ func TestSnapshotLeavesOutLaptopSecrets(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
+			// Staging writes both blobs locally, but the excluded files are
+			// unreachable from the snapshot and must not block submission.
+			testGit(t, dir, "add", "--", "custom-client", "custom-tailcat")
 		}
 		if err := os.WriteFile(filepath.Join(dir, "untracked.txt"), []byte{byte(i)}, 0600); err != nil {
 			t.Fatal(err)

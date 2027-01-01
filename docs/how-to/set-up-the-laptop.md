@@ -106,9 +106,11 @@ There are two other ways to get the binary:
 ## Check existing client and host keys
 
 For a first installation, continue to [the keys](#the-keys-briefly).
-Before upgrading an existing hoard, check the first word of the
-laptop's `client-cert.pub` and each runner and sink's `host_key` entry
-in `client.json`. Both files normally live in `~/.config/allmyram`.
+Before upgrading an existing hoard, open the client configuration you
+use (normally `~/.config/allmyram/client.json`). Check the first word of
+each runner and sink's `host_key` entry and of the certificate named by
+`client_cert`. If that setting is empty or absent, check `client-cert.pub`
+beside the configuration file.
 Keep `client.json` private because it contains secret addresses.
 
 The client certificate must start with `ssh-mldsa87-p384-cert` and each
@@ -118,7 +120,9 @@ and [save the run history and logs](collect-telemetry-with-a-sink.md#query-an-ar
 before replacing the setup. Start with a fresh laptop configuration
 using the [setup steps](#steps), then install and join each member
 afresh with its own invite. An ordinary upgrade or rejoin reuses the
-stored host key. Old archives cannot be fetched with the new setup.
+stored host key. Old job artifacts cannot be fetched with the new setup.
+On a machine already hosting a sink,
+[set aside its old identity](#replace-a-sink-identity) before installing.
 
 The runner installer generates the host key automatically. If you supply
 one with `--host-key FILE` on Linux or macOS, use an unencrypted
@@ -128,8 +132,47 @@ install command.
 
 Keep the laptop configuration directory outside project trees. Snapshots
 omit that directory and any custom SSH and tailcat private key paths.
+Git also sends the snapshot's ancestors. The client refuses a snapshot
+that contains an exact copy of either configured private key anywhere in
+the history it sends. If you committed a key, replace it and clean up
+the repository history before submitting another run.
 If the configuration directory holds the project root, the run stops
 before sending the snapshot.
+
+### Replace a sink identity
+
+Save the telemetry archive first. Keep the old binaries and laptop
+configuration for rollback. On Linux, let any jobs on the same machine
+finish too. The runner and sink share a binary.
+
+Stop the sink and move its entire `state` directory into a new private
+directory. Leave `data` in place. On Linux run:
+
+```sh
+sudo systemctl stop allmyram-sink &&
+backup=$(sudo mktemp -d /var/lib/allmyram-sink/previous.XXXXXXXX) &&
+sudo mv /var/lib/allmyram-sink/state "$backup/state" &&
+printf 'Saved sink state in %s\n' "$backup"
+```
+
+On a Mac, run as the user who installed the sink:
+
+```sh
+base="$HOME/Library/Application Support/allmyram-sink"
+launchctl bootout gui/$(id -u)/name.allmyram.sink &&
+backup=$(mktemp -d "$base/previous.XXXXXXXX") &&
+mv "$base/state" "$backup/state" &&
+printf 'Saved sink state in %s\n' "$backup"
+```
+
+Continue only after the move succeeds. Keep the printed path private.
+Use a fresh `allmyram invite --sink` from the new laptop setup and
+follow the [Linux](collect-telemetry-with-a-sink.md#add-the-sink-on-linux)
+or [Mac](collect-telemetry-with-a-sink.md#add-the-sink-on-a-mac)
+installation steps with `--join`. The installer creates a new identity.
+For rollback, stop the sink, set aside the new state separately and
+restore the saved `state` directory with the old binaries and laptop
+configuration.
 
 ## The keys, briefly
 
