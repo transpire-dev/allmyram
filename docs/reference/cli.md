@@ -514,6 +514,15 @@ stored them. The destination is handled as for
 [`run`](#what-run-prints-when-the-job-ends): never overwritten, mode 0700,
 and a `.gitignore` in a `DIR` the client makes.
 
+The laptop stores up to three hybrid age private keys in
+`artifact-keys.json` beside `client.json` (mode 0600). The first submission
+creates a key. Once it is seven days old, the next submission creates
+another. Each key can decrypt archives for 21 days from creation,
+independent of day key renewal. The client drops expired keys when it
+next opens the file to submit a run or decrypt an archive. On an idle
+laptop the file stays on disk. Anyone with a copy of a key can still
+decrypt a matching archive, even after the client drops the key.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--runner NAME` | the run's runner in this laptop's ledger | the runner, by its name in `client.json`; needed for a run the ledger does not hold |
@@ -962,9 +971,8 @@ files, as other commands that connect do.
 
 A runner that takes a revocation deletes the unfetched artifacts of every
 run the revoked key submitted, and a run of that key still going keeps
-none when it ends. Artifacts are encrypted to the key that submitted the
-run and served only to it, so after `rotate-client-key` this laptop could
-not fetch the old key's artifacts in any case: fetch the ones you want
+none when it ends. The runner checks the submitting SSH key before
+serving an archive. Fetch the files you want
 with [`allmyram artifacts`](#allmyram-artifacts) before rotating.
 
 ## Certificates and clocks

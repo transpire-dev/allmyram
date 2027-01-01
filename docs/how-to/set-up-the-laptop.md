@@ -112,8 +112,11 @@ keys that all lead back to one key you hold:
   Secure Enclave, where it stays: it can't be copied off the Mac. macOS asks
   for your password, Touch ID or Apple Watch each time it signs something,
   so you see each use. A key in another ssh-agent has that agent's rules.
-- The **client key** is this laptop's own key. `init` makes it and has the
-  owner key approve it.
+- The **client key** identifies this laptop to runners and sinks. `init`
+  generates an `ssh-mldsa87-p384` key and asks the owner to approve it.
+- The laptop automatically creates and rotates a separate **artifact key**
+  to decrypt [files from your runs](../reference/cli.md#allmyram-artifacts).
+  This takes no approval.
 - The **day key** lets the laptop work all day on one approval. Once
   a day the owner key certifies a fresh day key for 24 hours, and the day
   key signs everything routine after that: the laptop's client certificate
@@ -448,11 +451,14 @@ at setup and on each renewal. An existing Ed25519 day key stays valid
 until it expires. Run `allmyram renew-day-key` to switch sooner.
 Other owner types continue to use Ed25519 day keys.
 
-The day key signs certificates for client and host keys. Setup generates
-Ed25519 keys for both. You can supply an `ssh-mldsa87-p384` host key to
-the runner installer with `--host-key`. Before switching keys, check that
-every laptop can negotiate the runner's hybrid host certificate.
-Changing an existing host key requires a new join.
+All owner types use `ssh-mldsa87-p384` client and host keys. Set up
+the laptop and join each member afresh if you have Ed25519 client or
+host keys. Old encrypted archives cannot be fetched with the new setup.
+
+The installer generates the host key automatically. If you supply one
+with `--host-key FILE` on Linux, use an unencrypted `ssh-mldsa87-p384`
+private key with its matching public key in `FILE.pub`. A replacement
+host key needs a fresh `--join`.
 
 1. Make a key in the agent, one that asks you before every signature: the
    24-hour limit on a copied laptop holds only if a new day key needs you.

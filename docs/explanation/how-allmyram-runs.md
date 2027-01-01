@@ -347,9 +347,13 @@ is the run's own, beside its workspace and apart from pads, and only the
 job's own container gets it; its services do not. A native macOS job finds
 it in its command's environment, in the guest.
 
+When the laptop submits a run, it sends a public hybrid age recipient
+over the authenticated SSH connection. The runner records that recipient
+and the fingerprint of the SSH client key that submitted the run.
+
 When the run ends, however it ended, unless it never started, the
-directory is archived: tar, then zstd, then age, encrypted to the client
-key of the laptop that submitted the run. The warden builds the archive,
+directory is archived with tar, compressed with zstd and encrypted to
+that recipient with age. The warden builds the archive,
 or for a native macOS guest the Mac does, encrypting the guest's `tar`
 stream as it reads it, before the guest is deleted; either way only
 ciphertext is written out. The runner moves the archive into its artifacts store and records on the run
@@ -366,7 +370,7 @@ archiving or removing stay where they are until its next start deals
 with them, and, as with a workspace, files it fails to remove stay too.
 
 Only the laptop that submitted the run can fetch it. The runner serves the
-archive to a session whose client key is the one the run recorded, and
+archive to a session whose client key matches the recorded fingerprint and
 answers any other laptop exactly as it would for a run with no artifacts.
 The laptop decrypts and unpacks it, then confirms, and the runner deletes
 it. `allmyram run` and `attach` do this as the run ends, into
