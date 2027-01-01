@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -85,7 +86,14 @@ func archiveHistory(dest *os.Root, config string) error {
 		}
 		config = path
 	}
-	d, err := laptopdir.Open(config)
+	// Resolve the parent before laptopdir.Open cleans away a symlink
+	// followed by "..". The config itself may be absent beside a ledger.
+	parent, name := filepath.Split(config)
+	parent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return err
+	}
+	d, err := laptopdir.Open(filepath.Join(parent, name))
 	if err != nil {
 		return err
 	}

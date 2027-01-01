@@ -183,6 +183,27 @@ func TestArchivePathResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	// link/.. means nested. filepath.Join would remove both components.
+	t.Run("config", func(t *testing.T) {
+		if err := os.Chmod(base, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for dir, key := range map[string]string{base: "wrong", nested: "intended"} {
+			archiveSource(t, dir, "client.json", "{}")
+			appendLines(t, filepath.Join(dir, "client.json"), submitted(time.Hour, key, "mac", "rk", "make"))
+		}
+		dest := filepath.Join(t.TempDir(), "copy")
+		if warning := archiveCommand(t, 0, "--config", link+"/../client.json", dest); warning != "" {
+			t.Fatal(warning)
+		}
+		data, err := os.ReadFile(filepath.Join(dest, "runs.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runs []ledger.Run
+		if err := json.Unmarshal(data, &runs); err != nil || len(runs) != 1 || runs[0].Key != "intended" {
+			t.Fatalf("wrong ledger: %s, %v", data, err)
+		}
+	})
 	t.Run("destination", func(t *testing.T) {
 		config := ledgerConfig(t)
 		threeRuns(t, config)
