@@ -4,7 +4,6 @@
 package hostinstall
 
 import (
-	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -13,8 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"golang.org/x/crypto/ssh"
 
 	"allmyram.org/internal/hosttrust"
 	"allmyram.org/internal/join"
@@ -162,7 +159,7 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 		if err != nil {
 			return p, fmt.Errorf("--host-key %s needs its public half beside it: %w", in.HostKey, err)
 		}
-		if err := checkKeyPair(priv, pub); err != nil {
+		if _, err := hosttrust.CheckHostKeyPair(priv, pub); err != nil {
 			return p, fmt.Errorf("--host-key %s: %w", in.HostKey, err)
 		}
 		p.HostKeyIn, p.HostKeyPubIn = priv, pub
@@ -314,25 +311,6 @@ func ValidateDataDir(p string) error {
 		if p == root || strings.HasPrefix(p, root+"/") {
 			return fmt.Errorf("%s is under %s, which the runner's services cannot use", p, root)
 		}
-	}
-	return nil
-}
-
-// checkKeyPair says whether pub is the public half of the private key priv.
-func checkKeyPair(priv, pub []byte) error {
-	signer, err := ssh.ParsePrivateKey(priv)
-	if err != nil {
-		return fmt.Errorf("not an unencrypted OpenSSH private key: %w", err)
-	}
-	want, _, _, _, err := ssh.ParseAuthorizedKey(pub)
-	if err != nil {
-		return fmt.Errorf("its .pub file is not a public key: %w", err)
-	}
-	if signer.PublicKey().Type() != ssh.KeyAlgoMLDSA87P384 {
-		return errors.New("expected an ssh-mldsa87-p384 host key")
-	}
-	if !bytes.Equal(signer.PublicKey().Marshal(), want.Marshal()) {
-		return errors.New("the .pub file is not its public half (the certificate must be signed for the key the runner holds)")
 	}
 	return nil
 }

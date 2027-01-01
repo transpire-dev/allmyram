@@ -427,13 +427,9 @@ func (p *installPlan) readHostKey(l installLayout, hostKey string) error {
 	if p.hostKeyPub, err = os.ReadFile(hostKey + ".pub"); err != nil {
 		return fmt.Errorf("--host-key %s needs its public half beside it: %w", hostKey, err)
 	}
-	signer, err := ssh.ParsePrivateKey(p.hostKey)
+	pub, err := hosttrust.CheckHostKeyPair(p.hostKey, p.hostKeyPub)
 	if err != nil {
-		return fmt.Errorf("--host-key %s: it must be an unencrypted OpenSSH private key: %w", hostKey, err)
-	}
-	pub, _, _, _, err := ssh.ParseAuthorizedKey(p.hostKeyPub)
-	if err != nil || !bytes.Equal(pub.Marshal(), signer.PublicKey().Marshal()) {
-		return fmt.Errorf("--host-key %s: %s.pub is not its public half (the certificate must be signed for the key the runner holds)", hostKey, hostKey)
+		return fmt.Errorf("--host-key %s: %w", hostKey, err)
 	}
 	// A certificate names one key. The same key with a new comment keeps it;
 	// a stored key that can't be read matches no certificate.

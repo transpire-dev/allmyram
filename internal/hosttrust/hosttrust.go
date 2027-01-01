@@ -79,6 +79,25 @@ func NewHostKeyPair() (pub, priv []byte, err error) {
 	return ssh.MarshalAuthorizedKey(sshPub), pem.EncodeToMemory(block), nil
 }
 
+// CheckHostKeyPair verifies an installer-supplied host key and its .pub file.
+func CheckHostKeyPair(priv, pub []byte) (ssh.PublicKey, error) {
+	signer, err := ssh.ParsePrivateKey(priv)
+	if err != nil {
+		return nil, fmt.Errorf("not an unencrypted OpenSSH private key: %w", err)
+	}
+	if signer.PublicKey().Type() != ssh.KeyAlgoMLDSA87P384 {
+		return nil, errors.New("expected an ssh-mldsa87-p384 host key")
+	}
+	want, _, _, _, err := ssh.ParseAuthorizedKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("its .pub file is not a public key: %w", err)
+	}
+	if !bytes.Equal(signer.PublicKey().Marshal(), want.Marshal()) {
+		return nil, errors.New("the .pub file is not its public half (the certificate must be signed for the key the runner holds)")
+	}
+	return want, nil
+}
+
 // WriteTrust verifies bundle against the invite and this runner's name and
 // host key, and writes etc/trust.json, 0640 with group gid (-1 leaves the
 // group as the process's own).

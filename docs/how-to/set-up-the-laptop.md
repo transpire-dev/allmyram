@@ -456,9 +456,9 @@ the laptop and join each member afresh if you have Ed25519 client or
 host keys. Old encrypted archives cannot be fetched with the new setup.
 
 The installer generates the host key automatically. If you supply one
-with `--host-key FILE` on Linux, use an unencrypted `ssh-mldsa87-p384`
+with `--host-key FILE` on Linux or macOS, use an unencrypted `ssh-mldsa87-p384`
 private key with its matching public key in `FILE.pub`. A replacement
-host key needs a fresh `--join`.
+host key needs `--join` with a fresh invite in the same install command.
 
 1. Make a key in the agent, one that asks you before every signature: the
    24-hour limit on a copied laptop holds only if a new day key needs you.

@@ -89,7 +89,7 @@ func TestRejectEd25519HostKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkKeyPair(pem.EncodeToMemory(block), ssh.MarshalAuthorizedKey(pub)); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
+	if _, err := hosttrust.CheckHostKeyPair(pem.EncodeToMemory(block), ssh.MarshalAuthorizedKey(pub)); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
 		t.Fatalf("host key refusal: %v", err)
 	}
 }
