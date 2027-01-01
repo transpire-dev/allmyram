@@ -196,6 +196,10 @@ func TestOpenSSHHybridFullRevocationJoin(t *testing.T) {
 func fullRevocationJoin(t *testing.T, priv any) {
 	r := newRig(t)
 	r.useOwner(t, priv)
+	if r.owner.PublicKey().Type() == ssh.KeyAlgoMLDSA87P384 {
+		r.hello.ClientKey = trusttest.HybridSigner(t).PublicKey()
+		r.params.HostKey = trusttest.HybridSigner(t)
+	}
 	revs := make([]trust.Revocation, trust.MaxRevocations)
 	for i := range revs {
 		if r.owner.PublicKey().Type() == ssh.KeyAlgoMLDSA87P384 {

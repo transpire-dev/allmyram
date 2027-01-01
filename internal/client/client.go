@@ -673,6 +673,10 @@ func (c *Client) handshake(ctx context.Context, onReply func()) (*ssh.Client, *s
 			return nil
 		},
 	}
+	// Go SSH requires explicit negotiation for the pinned hybrid host key.
+	if c.hostKey.Type() == ssh.KeyAlgoMLDSA87P384 {
+		cfg.HostKeyAlgorithms = []string{ssh.CertAlgoMLDSA87P384}
+	}
 	conn.SetDeadline(time.Now().Add(handshakeTimeout))
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	sc, chans, reqs, err := ssh.NewClientConn(conn, net.JoinHostPort(c.name, "22"), cfg)

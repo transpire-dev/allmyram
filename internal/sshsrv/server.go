@@ -242,7 +242,8 @@ func (s *Server) serverConfig() (*ssh.ServerConfig, error) {
 		return nil, err
 	}
 	cfg := &ssh.ServerConfig{
-		PublicKeyCallback: s.authenticate,
+		PublicKeyAuthAlgorithms: []string{ssh.KeyAlgoED25519, ssh.KeyAlgoMLDSA87P384},
+		PublicKeyCallback:       s.authenticate,
 		// Sent before authentication, so a client this runner refuses for
 		// a certificate its clock judges invalid can say whose clock is off.
 		BannerCallback: func(ssh.ConnMetadata) string { return skew.Banner(s.now(), s.clockOffset()) },

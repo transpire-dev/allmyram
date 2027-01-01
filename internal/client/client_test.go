@@ -6,6 +6,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -613,6 +614,11 @@ func (g *rig) writeClientConfig(dir string, extraRunners map[string]map[string]s
 	if err != nil {
 		g.t.Fatal(err)
 	}
+	return g.writeClientConfigWithKey(dir, extraRunners, priv)
+}
+
+func (g *rig) writeClientConfigWithKey(dir string, extraRunners map[string]map[string]string, priv crypto.PrivateKey) string {
+	g.t.Helper()
 	signer, err := ssh.NewSignerFromKey(priv)
 	if err != nil {
 		g.t.Fatal(err)

@@ -267,6 +267,48 @@ func serveScriptedReplies(c net.Conn, cfg *ssh.ServerConfig, replies map[string]
 
 func lines(s string) int { return strings.Count(s, "\n") }
 
+func TestHybridTrustSync(t *testing.T) {
+	g := newRig(t)
+	g.owner = trusttest.HybridSigner(t)
+	day, _, err := trust.NewDayKey(g.owner, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.day = day
+	g.restartSSH(func() {
+		g.srvOwner = g.owner.PublicKey()
+		g.hostKey, g.hostCert = newHostCertFor(t, day, trusttest.HybridSigner(t), runnerName)
+	})
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.configPath = g.writeClientConfigWithKey(t.TempDir(), nil, priv)
+	revs := make([]trust.Revocation, trust.MaxRevocations)
+	for i := range revs {
+		revs[i] = g.revoke(trusttest.HybridSigner(t).PublicKey())
+	}
+	g.laptopRevokes(revs...)
+	if err := g.client(runnerName).SyncTrust(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	saved := g.store.savedRevocations()
+	if saved == nil || !bytes.Equal(saved.Marshal(), g.laptopRevocations().Marshal()) {
+		t.Fatal("runner did not save the full hybrid revocation set")
+	}
+}
+
+func TestHybridHostHandshake(t *testing.T) {
+	g := newRig(t)
+	g.restartSSH(func() {
+		g.hostKey, g.hostCert = newHostCertFor(t, g.day, trusttest.HybridSigner(t), runnerName)
+	})
+	g.configPath = g.writeClientConfig(t.TempDir(), nil)
+	if err := g.client(runnerName).SyncTrust(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHostKeyMismatchRefused(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)

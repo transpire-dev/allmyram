@@ -402,6 +402,34 @@ func TestClientCertAccepted(t *testing.T) {
 	}
 }
 
+func TestHybridClientHandshake(t *testing.T) {
+	owner, _, day := hybridOwnerDays(t)
+	r := newRigForDay(t, owner, day, trust.RoleRunner, nil, nil)
+	client := trusttest.HybridSigner(t)
+	approval, err := trust.SignApproval(owner, client.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := day.SignClient(client.PublicKey(), approval, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := certSigner(t, client, cert)
+	c := r.mustConnect(auth)
+	out, stderr, status := run(t, c, "client-key")
+	want := ssh.FingerprintSHA256(client.PublicKey())
+	if status != 0 || stderr != "" || out != want+"\n"+want {
+		t.Fatalf("client-key: out=%q stderr=%q status=%d", out, stderr, status)
+	}
+	if _, err := r.srv.AddRevocations([]trust.Revocation{r.revocation(client.PublicKey())}); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := r.connect(trust.ClientPrincipal, auth); err == nil {
+		next.Close()
+		t.Fatal("revoked hybrid client reconnected")
+	}
+}
+
 func TestHandlerSeesClientKey(t *testing.T) {
 	r := newRig(t)
 	auth, key := r.client()
