@@ -7,13 +7,19 @@ a way an older node cannot read, so every runner, sink and laptop must be
 upgraded together; a new patch
 number means anything else.
 
-## Unreleased
+## v0.2.0-beta.1
 
 ### Here be dragons
 
-**This release breaks compatibility with existing hoards.** Try it on a
-fresh hoard first. Replacing the binaries alone will leave an older
-laptop, runner or sink unable to connect.
+**This is a beta because hybrid SSH support depends on a
+[fork of Go's crypto module](https://github.com/transpire-dev/crypto/tree/3aa0f403a066)
+carrying [Go change 868638](https://go-review.googlesource.com/c/crypto/+/868638).**
+The Go SSH implementation can still change before a stable release.
+
+**This release breaks compatibility with v0.1.x hoards.** Try it on a
+fresh hoard first. Older clients and hosts use Ed25519 identities that
+this release will refuse. Upgrade the laptop, every runner and the sink
+together.
 
 Before replacing an existing hoard:
 
@@ -33,8 +39,9 @@ Before replacing an existing hoard:
   certificates. Owners can use P-384 or a hybrid key through an SSH
   agent. Hoard's built-in owner key still works. A hybrid owner also
   gets hybrid day keys.
-- Hybrid SSH support uses a [fork of Go's crypto module](https://github.com/transpire-dev/crypto/tree/3aa0f403a066)
-  with the proposed [Go SSH change](https://go-review.googlesource.com/c/crypto/+/868638).
+- A run stops before sending the snapshot if Git would send an exact
+  copy of the configured SSH or tailcat private key, even under a
+  different filename in an earlier commit.
 - Runners encrypt job artifacts to separate hybrid age keys held by
   the laptop. It rotates keys on submission after a week and keeps up to three.
   Each key expires after 21 days. A runner may remove artifacts sooner.
@@ -122,8 +129,7 @@ Before replacing an existing hoard:
   pressure level**, so `HOARDABLE` and `TOTAL` fill in for Mac runners.
   The level is a new metric, `allmyram.host.memory.pressure_level`, which
   the sink's `runners` query and `follow` heartbeats give as
-  `memory_pressure_level` (`normal`, `warn` or `critical`). The metric is
-  additive, so an older sink ignores it. A Mac sends no pressure stall
+  `memory_pressure_level` (`normal`, `warn` or `critical`). A Mac sends no pressure stall
   percentages and no warden memory, rather than zeros. On either platform
   a heartbeat whose CPU tick counters did not advance, and a runner's
   first heartbeat, leave out `allmyram.host.cpu.idle_cores` rather than
@@ -173,9 +179,8 @@ Before replacing an existing hoard:
   show it, and a new `TOTAL` column shows the total, which keeps its meaning
   in `allmyram.host.memory.hoardable`, `hoardable_bytes` and the `usage`
   query. The sink's `runners` query, `follow` heartbeats, `hoard --json`
-  and `serve` gain `available_for_jobs_bytes`. An older sink leaves the
-  key out, and it is null in `hoard --json` and `serve` for an older runner
-  or through an older sink: `HOARDABLE` shows `-`, and while that
+  and `serve` gain `available_for_jobs_bytes`. When that figure is
+  missing, `HOARDABLE` shows `-`, and while that
   runner is up and reports its total, `hoard` lists an `attention`
   problem saying so. The runner still does not refuse a job for memory.
 - **A native macOS run reports its memory.** It used to record a peak of
@@ -189,9 +194,7 @@ Before replacing an existing hoard:
   native run recorded before this, shows `-` in `runs` and Hoard, and
   `run`'s usage line and Hoard's run details leave out a CPU figure or
   peak of 0 rather than show one that was not measured; a live memory of
-  0, before a run's first sample, shows as `-` too. An older client or
-  Hoard reading a native run from a new runner shows `0s of CPU time` for
-  it, since the run now has usage with no CPU measured.
+  0, before a run's first sample, shows as `-` too.
 
 ### The client
 
