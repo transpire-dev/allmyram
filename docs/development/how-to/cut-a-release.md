@@ -1,6 +1,6 @@
 # How to cut a release
 
-A release is a `vX.Y.Z` tag on main. `just release` starts the release
+A release is a `vX.Y.Z` or `vX.Y.Z-beta.N` tag on main. `just release` starts the release
 workflow (`.github/workflows/release.yml`) on main with the version, and
 the workflow builds, checks, signs and notarizes the binaries and the Mac
 app, Hoard, then waits for you to try them. Once you accept them, it tags
@@ -60,6 +60,12 @@ While the version is 0.x:
   means upgrading every runner, sink and laptop.
 - Raise the **patch** number (`v0.2.5` after `v0.2.4`) for anything else.
 
+For a beta, append `-beta.1` to the planned version. Use the full tag
+such as `v0.2.0-beta.1` everywhere the steps below show `vX.Y.Z`,
+including the changelog heading and download filenames. Increment the
+beta number for each subsequent beta. GitHub marks these releases as
+prereleases and keeps the latest stable release in place.
+
 A version is used once its tag is on GitHub, because a pushed tag is never
 moved or deleted. Until `publish` pushes it, the version is free: a run
 that fails or is cancelled can be followed by another with the same
@@ -92,7 +98,8 @@ allmyram, with anything they must do before upgrading first.
 
     It refuses, and starts nothing, unless all of these hold:
 
-    - the version has the form `vX.Y.Z`, with no leading zeros in the numbers;
+    - the version has the form `vX.Y.Z` or `vX.Y.Z-beta.N`, with no leading
+      zeros and beta numbers starting at 1;
     - the checkout is on main, with no uncommitted or untracked files;
     - `github`'s main is the checkout's HEAD;
     - the tag exists neither locally nor on `github` or `origin`;
@@ -137,8 +144,8 @@ allmyram, with anything they must do before upgrading first.
 
     `publish` pushes an annotated tag `vX.Y.Z` to `github` on the commit
     the run built, packages the tarballs, the app's zip and `SHA512SUMS`,
-    attests their build provenance, and publishes the release as the
-    latest. It creates the release as a draft and publishes it only once
+    attests their build provenance, and publishes the release as a
+    prerelease for a beta or as latest otherwise. It creates the release as a draft and publishes it only once
     every file is uploaded, so a run that fails leaves at most a draft that
     nobody else sees.
 

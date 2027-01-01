@@ -36,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'The version to release, vX.Y.Z; its tag must not exist on GitHub'
+        description: 'Unused release tag, vX.Y.Z or vX.Y.Z-beta.N'
         type: string
         required: true
       commit:
@@ -373,6 +373,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check the inputs
+        id: channel
         env:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
@@ -432,6 +433,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          PRERELEASE: ${{ steps.channel.outputs.prerelease }}
+          LATEST: ${{ steps.channel.outputs.latest }}
         run: |
           tag=$VERSION
           if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>"$RUNNER_TEMP/view.err"); then
@@ -445,5 +448,5 @@ jobs:
             cat "$RUNNER_TEMP/view.err" >&2
             exit 1
           fi
-          gh release create "$tag" --draft --verify-tag --title "allmyram $tag" --generate-notes dist/release/*
-          gh release edit "$tag" --draft=false --latest
+          gh release create "$tag" --draft --verify-tag --title "allmyram $tag" --prerelease="$PRERELEASE" --generate-notes dist/release/*
+          gh release edit "$tag" --draft=false --prerelease="$PRERELEASE" --latest="$LATEST"

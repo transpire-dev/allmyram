@@ -643,7 +643,7 @@ vm-image-publish REPO="transpire-dev/allmyram":
 # git ls-remote takes one remote at a time, so each is asked in turn. The run builds github/main's HEAD, which the
 # checks say is this checkout's HEAD.
 [group('release')]
-[doc("Start the release workflow on main for VERSION (vX.Y.Z); it tags and publishes once you approve. Use on main, clean and pushed to github, once CI has passed on it.")]
+[doc("Start the release workflow on main for VERSION (vX.Y.Z or vX.Y.Z-beta.N) once CI has passed. It tags and publishes after approval.")]
 release VERSION:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -652,7 +652,7 @@ release VERSION:
     refuse() { echo "release: $*" >&2; exit 1; }
     # Go rejects numbers with leading zeros as semver; the workflow refuses them too, but only once a runner has started.
     num='(0|[1-9][0-9]*)'
-    [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
+    [[ $version =~ ^v$num\.$num\.$num(-beta\.[1-9][0-9]*)?$ ]] || refuse "$version is not vX.Y.Z or vX.Y.Z-beta.N (N starts at 1, no leading zeros)"
     [[ $(git rev-parse --abbrev-ref HEAD) == main ]] || refuse "not on main"
     [[ -z $(git status --porcelain) ]] || refuse "the checkout has uncommitted or untracked changes"
     git fetch -q github main || refuse "git fetch github main failed"
@@ -703,7 +703,7 @@ release-tag VERSION:
     repo=transpire-dev/allmyram
     refuse() { echo "release-tag: $*" >&2; exit 1; }
     num='(0|[1-9][0-9]*)'
-    [[ $version =~ ^v$num\.$num\.$num$ ]] || refuse "$version is not vX.Y.Z (numbers without leading zeros)"
+    [[ $version =~ ^v$num\.$num\.$num(-beta\.[1-9][0-9]*)?$ ]] || refuse "$version is not vX.Y.Z or vX.Y.Z-beta.N (N starts at 1, no leading zeros)"
     on_github=$(git ls-remote --tags github "refs/tags/$version") || refuse "git ls-remote github failed"
     [[ -n $on_github ]] || refuse "tag $version is not on github; the release run pushes it when you approve publish. Find the run with: gh run list --repo $repo --workflow release.yml --limit 1"
     want=${on_github%%[[:space:]]*}

@@ -5,6 +5,7 @@
 
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -15,9 +16,11 @@ OTHER = "89abcdef0123456789abcdef0123456789abcdef"
 UNSET = object()
 
 
-def check(version, commit, github_sha=SHA, github_ref="refs/heads/main"):
+def check(version, commit, github_sha=SHA, github_ref="refs/heads/main", output=None):
     """Run the script as the workflow does: the file itself, with the inputs in env."""
     env = {"PATH": os.environ["PATH"]}
+    if output:
+        env["GITHUB_OUTPUT"] = str(output)
     for name, value in (("VERSION", version), ("COMMIT", commit), ("GITHUB_SHA", github_sha), ("GITHUB_REF", github_ref)):
         if value is not UNSET:
             env[name] = value
@@ -49,6 +52,20 @@ class TestReleaseCheckInputs(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(result.stdout, f"inputs: version {version}, commit {SHA}\n")
                 self.assertEqual(result.stderr, "")
+
+    def test_only_stable_versions_become_latest(self):
+        for version, beta, latest in (("v0.2.0-beta.1", "true", "false"), ("v0.2.0", "false", "true")):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "outputs"
+                output.touch()
+                result = check(version, SHA, output=output)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(output.read_text(), f"prerelease={beta}\nlatest={latest}\n")
+
+    def test_refuses_invalid_betas(self):
+        for suffix in ("-beta", "-beta.0", "-beta.01", "-beta.-1", "-beta.1.extra", "-beta.1+build"):
+            with self.subTest(suffix=suffix):
+                self.assert_refused(check("v0.2.0" + suffix, SHA), "is not vX.Y.Z")
 
     def test_refuses_a_commit_other_than_the_runs(self):
         result = check("v0.1.5", OTHER)

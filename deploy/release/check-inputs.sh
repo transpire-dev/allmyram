@@ -12,8 +12,8 @@
 # (GitHub Actions sets GITHUB_SHA and GITHUB_REF; GITHUB_REF only names
 # the ref in the mismatch message.)
 #
-# VERSION must be vX.Y.Z with no leading zeros in the numbers, as Go
-# requires of a semver tag. COMMIT must be a full 40-digit lowercase hex
+# VERSION accepts vX.Y.Z and vX.Y.Z-beta.N with N starting at 1.
+# COMMIT must be a full 40-digit lowercase hex
 # SHA and equal GITHUB_SHA: `just release` passes the commit it checked
 # (on main, CI passed), and a run that checked out another commit, because
 # main moved before GitHub took the dispatch, stops here before anything
@@ -43,7 +43,7 @@ for name in version commit; do
   [[ ${!name} != *[[:cntrl:]]* ]] || fail "$name holds a control character, so it is not shown"
 done
 num='(0|[1-9][0-9]*)'
-[[ $version =~ ^v$num\.$num\.$num$ ]] || fail "version $(shown "$version") is not vX.Y.Z (numbers without leading zeros)"
+[[ $version =~ ^v$num\.$num\.$num(-beta\.[1-9][0-9]*)?$ ]] || fail "version $(shown "$version") is not vX.Y.Z or vX.Y.Z-beta.N (N starts at 1, no leading zeros)"
 [[ $commit =~ ^[0-9a-f]{40}$ ]] || fail "commit $(shown "$commit") is not a full 40-digit lowercase hex SHA"
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail "GITHUB_SHA is unset or not a full SHA; this check runs inside a GitHub Actions job"
 # A run always builds the tip of the branch it was dispatched on, whatever
@@ -52,3 +52,10 @@ num='(0|[1-9][0-9]*)'
 [[ $commit == "$sha" ]] ||
   fail "this run checked out $sha, the tip of $(shown "${ref:-its ref}") when GitHub took the dispatch, but its commit input is $commit. The commit must be main's tip at the moment of dispatch, with the run started on main: run just release again, which checks it and passes it, or by hand, git fetch github and pass git rev-parse github/main"
 echo "inputs: version $version, commit $commit"
+if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+  if [[ $version == *-beta.* ]]; then
+    printf 'prerelease=true\nlatest=false\n' >> "$GITHUB_OUTPUT"
+  else
+    printf 'prerelease=false\nlatest=true\n' >> "$GITHUB_OUTPUT"
+  fi
+fi

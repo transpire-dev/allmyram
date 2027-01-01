@@ -18,7 +18,7 @@ usage() {
 usage: app/macos/bundle.sh --binary PATH --id ID --version X.Y.Z --out DIR/Hoard.app
   --binary   the built Hoard executable
   --id       CFBundleIdentifier, such as org.allmyram.hoard
-  --version  CFBundleShortVersionString and CFBundleVersion
+  --version  release version, optionally ending in -beta.N
   --out      the bundle to write, ending in .app; replaced if it exists
 USAGE
 }
@@ -93,8 +93,9 @@ cat > "$out/Contents/Info.plist" <<PLIST
     <key>CFBundleName</key><string>Hoard</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-    <key>CFBundleShortVersionString</key><string>$version</string>
-    <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleShortVersionString</key><string>${version%-beta.*}</string>
+    <key>CFBundleVersion</key><string>${version%-beta.*}</string>
+    <key>AllmyramVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>LSUIElement</key><true/>
 </dict>

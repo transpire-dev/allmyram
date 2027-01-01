@@ -11,7 +11,8 @@ public enum AppVersion {
     /// "Hoard v0.1.3", as the release's tag names it. Every build but a
     /// release is 0.0.0.
     static func text(_ info: [String: Any]?) -> String? {
-        guard let version = info?["CFBundleShortVersionString"] as? String else { return nil }
+        // The numeric bundle version omits the beta suffix.
+        guard let version = (info?["AllmyramVersion"] ?? info?["CFBundleShortVersionString"]) as? String else { return nil }
         return version == "0.0.0" ? "Hoard, not a release" : "Hoard v\(version)"
     }
 }
