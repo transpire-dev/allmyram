@@ -105,11 +105,24 @@ func TestRejectEd25519HostKey(t *testing.T) {
 	if _, err := PlanInstall(in, f, nil); err == nil || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) || !strings.Contains(err.Error(), "--join") {
 		t.Fatalf("stored host key refusal: %v", err)
 	}
+	sink := Inputs{Role: RoleSink, RoleGiven: true}
+	// Uninstall without purge leaves keys and trust behind.
+	f.Joined = true
+	if _, err := PlanInstall(sink, f, nil); err != nil {
+		t.Fatalf("sink without an installed runner: %v", err)
+	}
+	f.Record.Runner = &RunnerRecord{Name: "smaug"}
+	if _, err := PlanInstall(sink, f, nil); err == nil || !strings.Contains(err.Error(), "runner first") || !strings.Contains(err.Error(), ssh.KeyAlgoMLDSA87P384) {
+		t.Errorf("sink on a host with an incompatible runner: %v", err)
+	}
 	in.HostKey = writeKeyPair(t, dir, "replacement")
 	if _, err := PlanInstall(in, f, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.StoredHostKey = in.HostKey
+	if _, err := PlanInstall(sink, f, nil); err != nil {
+		t.Fatalf("sink with a hybrid runner: %v", err)
+	}
 	if _, err := PlanInstall(runnerInputs(), f, nil); err != nil {
 		t.Fatal(err)
 	}

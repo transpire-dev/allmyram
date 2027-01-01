@@ -247,6 +247,9 @@ not offer automatic login while FileVault is on.
 
 [Check existing client and host keys](set-up-the-laptop.md#check-existing-client-and-host-keys)
 before upgrading. Ed25519 client or host keys require a fresh setup.
+If the same machine runs a runner with an Ed25519 host key, upgrade
+and rejoin the runner first. The sink installer checks the installed
+runner's key before replacing their shared binary.
 
 Download, check and unpack the new release and copy its two binaries to the
 sink machine, as in step 1. Then run the new copy, without `--join`:

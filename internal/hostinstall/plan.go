@@ -163,8 +163,13 @@ func PlanInstall(in Inputs, f Facts, invite io.Reader) (Plan, error) {
 			return p, fmt.Errorf("--host-key %s: %w", in.HostKey, err)
 		}
 		p.HostKeyIn, p.HostKeyPubIn = priv, pub
-	} else if runner && f.StoredHostKey != "" {
+	} else if (runner || hasRunner) && f.StoredHostKey != "" {
+		// Installing the sink replaces the shared binary and can restart
+		// an installed runner. Uninstalled runners can leave keys behind.
 		if err := hosttrust.CheckStoredHostKey(f.StoredHostKey); err != nil {
+			if !runner {
+				return p, fmt.Errorf("the sink shares its binary with the runner. Upgrade and rejoin the runner first. %w", err)
+			}
 			return p, err
 		}
 	}
