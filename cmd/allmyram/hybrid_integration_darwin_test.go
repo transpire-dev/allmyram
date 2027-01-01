@@ -37,8 +37,8 @@ import (
 func TestHybridHoard(t *testing.T) {
 	// Reserve time for both services and the VM to shut down.
 	deadline := time.Now().Add(9 * time.Minute)
-	if end, ok := t.Deadline(); ok && end.Add(-2*time.Minute).Before(deadline) {
-		deadline = end.Add(-2 * time.Minute)
+	if end, ok := t.Deadline(); ok && end.Add(-3*time.Minute).Before(deadline) {
+		deadline = end.Add(-3 * time.Minute)
 	}
 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	defer cancel()
@@ -58,7 +58,12 @@ func TestHybridHoard(t *testing.T) {
 		t.Fatal(err)
 	}
 	var vm *limavm.VM
+	var runnerStillStopping bool
 	t.Cleanup(func() {
+		if runnerStillStopping {
+			t.Errorf("runner still stopping, preserving %s", root)
+			return
+		}
 		if vm != nil {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 			defer cancel()
@@ -134,12 +139,23 @@ func TestHybridHoard(t *testing.T) {
 					t.Error(err)
 				}
 			}
+			grace := 30 * time.Second
+			if role == "runner" {
+				// Lima alone can spend 30 seconds waiting for guest power-off.
+				grace = 90 * time.Second
+			}
 			select {
 			case <-done:
-			case <-time.After(30 * time.Second):
+			case <-time.After(grace):
 				t.Errorf("%s did not stop", role)
 				if err := cmd.Process.Kill(); err != nil {
 					t.Error(err)
+				}
+				select {
+				case <-done:
+				case <-time.After(5 * time.Second):
+					t.Errorf("%s still running after kill", role)
+					runnerStillStopping = role == "runner"
 				}
 				return
 			}
@@ -196,6 +212,21 @@ func TestHybridHoard(t *testing.T) {
 	}
 	if invite.SinkErr != nil || len(invite.SinkPush.Reached) != 1 || invite.SinkPush.Reached[0] != "smaug" || len(invite.SinkPush.SinkRecordFailed) != 0 {
 		t.Fatalf("sink assignment: %v %+v", invite.SinkErr, invite.SinkPush)
+	}
+	// Check delivery before another connection can resend the assignment.
+	members, err := laptopdir.ReadConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := trust.ParseSinkRecord([]byte(readFile(t, loaded.SinkRecordFile())))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := record.Verify(loaded.Owner); err != nil {
+		t.Fatal(err)
+	}
+	if record.NodeKey.IsZero() || record.NodeKey.String() != members.Sinks["collector"].ClientNodeKey {
+		t.Fatal("runner did not install collector's sink assignment")
 	}
 	start("sink", "--name", "collector", "--state-dir", sinkDir, "--dir", filepath.Join(root, "data"))
 	if err := laptop.SyncNewSink(ctx); err != nil {
@@ -254,7 +285,7 @@ func TestHybridHoard(t *testing.T) {
 			t.Fatal("jobs must have distinct artifact recipients and a key expiry")
 		}
 		firstRecipient = rec.ArtifactRecipient
-		verifyArchiveRecipient(t, ctx, loaded.ArtifactsRoot, rec, keys)
+		verifyArchiveRecipient(t, ctx, &store, loaded.ArtifactsRoot, rec, keys)
 		runCLI("attach", "--config", config, "--runner", "smaug", "--artifacts-dir", root, run)
 		if got := readFile(t, filepath.Join(root, run, "out.txt")); got != "hybrid hoard\n" {
 			t.Fatal("wrong artifact")
@@ -274,7 +305,7 @@ func TestHybridHoard(t *testing.T) {
 }
 
 // A successful multi-key fetch alone cannot tell us which recipient was used.
-func verifyArchiveRecipient(t *testing.T, ctx context.Context, dir string, rec runner.Record, keys []map[string]json.RawMessage) {
+func verifyArchiveRecipient(t *testing.T, ctx context.Context, store *runner.Store, dir string, rec runner.Record, keys []map[string]json.RawMessage) {
 	t.Helper()
 	var identity *age.HybridIdentity
 	for _, entry := range keys {
@@ -294,14 +325,19 @@ func verifyArchiveRecipient(t *testing.T, ctx context.Context, dir string, rec r
 	if identity == nil {
 		t.Fatal("unknown artifact recipient")
 	}
-	wait, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
 	for {
+		current, err := store.Get(rec.RunID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		f, err := os.Open(filepath.Join(dir, rec.RunID+".age"))
 		if os.IsNotExist(err) {
+			if current.Reason == "StartFailed" || (!current.TeardownPending && (current.State == runner.Exited || current.State == runner.Stopped)) {
+				t.Fatalf("no archive for %s: %s exit %d %s, artifacts %+v", rec.RunID, current.Reason, current.ExitCode, current.FailureDetail, current.Artifacts)
+			}
 			select {
-			case <-wait.Done():
-				t.Fatalf("archive %s: %v", rec.RunID, wait.Err())
+			case <-ctx.Done():
+				t.Fatalf("archive %s (%s): %v", rec.RunID, current.State, ctx.Err())
 			case <-time.After(100 * time.Millisecond):
 				continue
 			}
