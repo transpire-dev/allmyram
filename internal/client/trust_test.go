@@ -275,8 +275,13 @@ func TestHybridTrustSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.day = day
+	revs := make([]trust.Revocation, trust.MaxRevocations)
+	for i := range revs {
+		revs[i] = g.revoke(trusttest.HybridSigner(t).PublicKey())
+	}
 	g.restartSSH(func() {
 		g.srvOwner = g.owner.PublicKey()
+		g.srvRevocations = revs[:1]
 		g.hostKey, g.hostCert = newHostCertFor(t, day, trusttest.HybridSigner(t), runnerName)
 	})
 	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
@@ -284,17 +289,13 @@ func TestHybridTrustSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.configPath = g.writeClientConfigWithKey(t.TempDir(), nil, priv)
-	revs := make([]trust.Revocation, trust.MaxRevocations)
-	for i := range revs {
-		revs[i] = g.revoke(trusttest.HybridSigner(t).PublicKey())
-	}
-	g.laptopRevokes(revs...)
+	g.laptopRevokes(revs[1:]...)
 	if err := g.client(runnerName).SyncTrust(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	saved := g.store.savedRevocations()
-	if saved == nil || !bytes.Equal(saved.Marshal(), g.laptopRevocations().Marshal()) {
-		t.Fatal("runner did not save the full hybrid revocation set")
+	if saved == nil || saved.Len() != len(revs) || !bytes.Equal(saved.Marshal(), g.laptopRevocations().Marshal()) {
+		t.Fatal("peers did not both save the full hybrid revocation set")
 	}
 }
 
@@ -699,6 +700,27 @@ func TestCancelDuringSyncWarnsNothing(t *testing.T) {
 	}
 	if warn.String() != "" {
 		t.Errorf("warnings %q; a sync cut short by the caller is not the runner's fault", warn.String())
+	}
+}
+
+func TestForcedRenewalReportsSkippedCertificate(t *testing.T) {
+	for _, command := range []string{"trust-sync", "sink-record"} {
+		t.Run(command, func(t *testing.T) {
+			g := newRig(t)
+			replies := map[string][]byte{"trust-sync": trust.NewRevocations(g.owner.PublicKey()).Marshal()}
+			replies[command] = nil
+			g.addScriptedRunnerReplies("slow", replies)
+			var warn lockedBuffer
+			c := g.clientWith("slow", Options{Warn: &warn, SignHost: g.signHost})
+			c.trustTimeout = 200 * time.Millisecond
+			err := c.RenewHostCert(t.Context())
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "host certificate") {
+				t.Fatalf("RenewHostCert = %v, want skipped renewal error", err)
+			}
+			if lines(warn.String()) != 1 || !strings.Contains(warn.String(), "did not answer "+command) {
+				t.Fatalf("unexpected warning %q", warn.String())
+			}
+		})
 	}
 }
 

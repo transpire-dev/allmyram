@@ -88,8 +88,7 @@ func (c *Client) RenewHostCert(ctx context.Context) error {
 // HostRenewBefore is left (or always, with forceRenew). A failure to note
 // the expiry is warned about here; a failed revocation swap is syncErr, a
 // failed sink record swap sinkErr and a failed renewal renewErr. The swaps and the renewal together get
-// trustTimeout; when it runs out, the one step it cut short fails and the
-// rest is skipped, so the caller has at most one thing to warn about.
+// trustTimeout. A forced renewal must report if the swaps used up its time.
 func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert *ssh.Certificate, forceRenew bool) (syncErr, sinkErr, renewErr error) {
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
@@ -102,14 +101,16 @@ func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert
 	if err := c.syncRevocations(exCtx, client); err != nil {
 		syncErr = fmt.Errorf("could not swap revocations: %w", err)
 	}
-	if exCtx.Err() != nil {
-		return syncErr, nil, nil
+	if exCtx.Err() == nil {
+		if err := c.syncSinkRecord(exCtx, client); err != nil {
+			sinkErr = fmt.Errorf("could not swap the sink record: %w", err)
+		}
 	}
-	if err := c.syncSinkRecord(exCtx, client); err != nil {
-		sinkErr = fmt.Errorf("could not swap the sink record: %w", err)
-	}
-	if exCtx.Err() != nil {
-		return syncErr, sinkErr, nil
+	if err := exCtx.Err(); err != nil {
+		if forceRenew {
+			renewErr = fmt.Errorf("trust exchange ended before sending the host certificate: %w", err)
+		}
+		return syncErr, sinkErr, renewErr
 	}
 	if forceRenew || (c.signHost != nil && ends.Sub(c.now()) < HostRenewBefore) {
 		if err := c.renewHostCert(exCtx, client, hostCert); err != nil {
