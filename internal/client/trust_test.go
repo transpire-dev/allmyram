@@ -39,6 +39,18 @@ func TestHybridTrustReplySizes(t *testing.T) {
 	}
 }
 
+func TestTrustExchangeBudget(t *testing.T) {
+	if extra := revocationUploadTime(4); extra != 0 {
+		t.Fatalf("empty set adds %v", extra)
+	}
+	// At 100 KiB/s the full upload and merged response take over 40 seconds.
+	budget := trustExchangeTimeout + revocationUploadTime(trust.MaxRevocationBytes)
+	transfer := 2 * trust.MaxRevocationBytes * time.Second / (100 << 10)
+	if budget <= transfer || budget > time.Minute {
+		t.Fatalf("full exchange budget %v for transfer %v", budget, transfer)
+	}
+}
+
 func TestTrustReplyLimits(t *testing.T) {
 	for _, tc := range []struct {
 		command    string

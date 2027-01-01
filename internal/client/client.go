@@ -161,8 +161,8 @@ type Client struct {
 	// closed, so a laptop waking from sleep reconnects instead of waiting on
 	// a connection that is gone.
 	keepaliveEvery, keepaliveTimeout time.Duration
-	// trustTimeout bounds the trust exchange after each handshake, so a
-	// runner that accepts the sessions but never answers cannot hold up the
+	// trustTimeout bounds the exchange apart from the upload allowance. A
+	// runner that accepts sessions but never answers cannot hold up the
 	// command.
 	trustTimeout time.Duration
 

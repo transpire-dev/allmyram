@@ -23,9 +23,15 @@ const HostRenewBefore = 10 * 24 * time.Hour
 // unknownCommand is the exit status of a command the member does not offer.
 const unknownCommand = 127
 
-// trustExchangeTimeout bounds the trust exchange (trust-sync, sink-record,
+// trustExchangeTimeout is the base budget for the trust exchange (trust-sync, sink-record,
 // then renew-host-cert) that follows each handshake.
 const trustExchangeTimeout = 30 * time.Second
+
+// The upload and reply are sequential. Allow up to another 30 seconds
+// for a full upload, in whole seconds so small sets add no delay.
+func revocationUploadTime(size int) time.Duration {
+	return time.Duration(30*min(size, trust.MaxRevocationBytes)/trust.MaxRevocationBytes) * time.Second
+}
 
 // SinkRecordError is SyncTrust swapping revocations with the runner but
 // failing to swap sink records with it.
@@ -87,19 +93,28 @@ func (c *Client) RenewHostCert(ctx context.Context) error {
 // runner a new host certificate when SignHost is set and under
 // HostRenewBefore is left (or always, with forceRenew). A failure to note
 // the expiry is warned about here; a failed revocation swap is syncErr, a
-// failed sink record swap sinkErr and a failed renewal renewErr. The swaps and the renewal together get
-// trustTimeout. A forced renewal must report if the swaps used up its time.
+// failed sink record swap sinkErr and a failed renewal renewErr. The swaps
+// and renewal share a deadline. A forced renewal reports if the swaps
+// used up its time.
 func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert *ssh.Certificate, forceRenew bool) (syncErr, sinkErr, renewErr error) {
 	stop := context.AfterFunc(ctx, func() { client.Close() })
 	defer stop()
-	exCtx, cancel := context.WithTimeout(ctx, c.trustTimeout)
+	ours, syncErr := c.dir.Revocations()
+	var upload []byte
+	if syncErr == nil {
+		upload = ours.Marshal()
+	}
+	exCtx, cancel := context.WithTimeout(ctx, c.trustTimeout+revocationUploadTime(len(upload)))
 	defer cancel()
 	ends := time.Unix(int64(hostCert.ValidBefore), 0)
 	if err := c.dir.RecordHostExpiry(c.name, ends); err != nil {
 		c.warnIf(fmt.Errorf("could not note the host certificate's expiry: %w", err))
 	}
-	if err := c.syncRevocations(exCtx, client); err != nil {
-		syncErr = fmt.Errorf("could not swap revocations: %w", err)
+	if syncErr == nil {
+		syncErr = c.syncRevocations(exCtx, client, ours, upload)
+	}
+	if syncErr != nil {
+		syncErr = fmt.Errorf("could not swap revocations: %w", syncErr)
 	}
 	if exCtx.Err() == nil {
 		if err := c.syncSinkRecord(exCtx, client); err != nil {
@@ -123,12 +138,8 @@ func (c *Client) exchangeTrust(ctx context.Context, client *ssh.Client, hostCert
 // syncRevocations sends the runner the laptop's revocations and adds the
 // ones in its reply that the laptop lacks. A reply that does not verify under
 // owner.pub changes nothing.
-func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client) error {
-	ours, err := c.dir.Revocations()
-	if err != nil {
-		return err
-	}
-	reply, err := c.runCommand(ctx, client, "trust-sync", ours.Marshal(), trust.MaxRevocationBytes)
+func (c *Client) syncRevocations(ctx context.Context, client *ssh.Client, ours *trust.Revocations, upload []byte) error {
+	reply, err := c.runCommand(ctx, client, "trust-sync", upload, trust.MaxRevocationBytes)
 	if err != nil {
 		return err
 	}
@@ -261,7 +272,7 @@ func (c *Client) runCommand(ctx context.Context, client *ssh.Client, command str
 			return nil, err
 		}
 	case <-ctx.Done():
-		return nil, fmt.Errorf("%s did not answer %s within %s: %w", c.member(), command, c.trustTimeout, ctx.Err())
+		return nil, fmt.Errorf("%s did not answer %s before the trust exchange ended: %w", c.member(), command, ctx.Err())
 	}
 	if stdout.Len() > max {
 		return nil, fmt.Errorf("%s sent more than %d bytes", c.member(), max)
