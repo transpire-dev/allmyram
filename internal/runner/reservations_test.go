@@ -153,7 +153,7 @@ func TestReservationGoneOnceTheSandboxIsStopped(t *testing.T) {
 		return nil
 	}
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}

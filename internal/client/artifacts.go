@@ -234,7 +234,7 @@ func (c *Client) fetchInto(ctx context.Context, runID string, dst string) (artif
 			return artifacts.Summary{}, ErrNoArtifacts
 		}
 	}
-	identities, err := c.artifactKeys(false)
+	identities, _, err := c.artifactKeys(false)
 	if err != nil {
 		return artifacts.Summary{}, err
 	}

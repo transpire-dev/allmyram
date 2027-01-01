@@ -716,9 +716,13 @@ func (r *Runner) Submit(ctx context.Context, req SubmitRequest) (string, error) 
 		if _, err := age.ParseHybridRecipient(req.ArtifactRecipient); err != nil {
 			return "", errors.New("invalid hybrid age artifact recipient")
 		}
+		if req.ArtifactKeyExpires.IsZero() {
+			return "", errors.New("missing artifact recipient expiry")
+		}
+		rec.ArtifactKeyExpires = req.ArtifactKeyExpires.UTC()
 		rec.ArtifactRecipient = req.ArtifactRecipient
 		rec.ClientKeyID = ssh.FingerprintSHA256(k)
-	} else if req.ArtifactRecipient != "" {
+	} else if req.ArtifactRecipient != "" || !req.ArtifactKeyExpires.IsZero() {
 		return "", errors.New("artifact recipient requires an authenticated client")
 	}
 	var ctl *runCtl

@@ -81,12 +81,14 @@ func openArchive(t *testing.T, path string, id age.Identity) map[string]string {
 func (g *testRig) artifactsRun(pub ssh.PublicKey, files map[string]string, st warden.StatusResponse) (string, Record) {
 	g.t.Helper()
 	recipient := ""
+	var expiry time.Time
 	if pub != nil {
+		expiry = time.Now().Add(21 * 24 * time.Hour)
 		recipient = testArtifactIdentity(g.t).Recipient().String()
 	}
 	// A snapshot of its own, so one rig can make several runs.
 	repo, snap := g.seed(map[string]string{"a.txt": strconv.FormatInt(time.Now().UnixNano(), 10)})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: recipient})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: expiry, ArtifactRecipient: recipient})
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -146,9 +148,10 @@ func TestInvalidArtifactRecipient(t *testing.T) {
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
 	pub, id := testClientKey(t)
 	for _, req := range []SubmitRequest{
-		{ClientKey: pub, ArtifactRecipient: id.String()},
-		{ClientKey: pub, ArtifactRecipient: string(ssh.MarshalAuthorizedKey(pub))},
-		{ArtifactRecipient: id.Recipient().String()},
+		{ClientKey: pub, ArtifactRecipient: id.Recipient().String()},
+		{ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: id.String()},
+		{ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: string(ssh.MarshalAuthorizedKey(pub))},
+		{ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: id.Recipient().String()},
 	} {
 		req.Job, req.Repo, req.Snapshot = testJob(), repo, snap
 		run, err := g.r.Submit(t.Context(), req)
@@ -163,7 +166,7 @@ func TestSubmitRecordsClientKey(t *testing.T) {
 	g := newTestRig(t)
 	pub, key := testClientKey(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +195,7 @@ func TestSubmitRecordsClientKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err = g.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: other, ArtifactRecipient: key.Recipient().String()})
+	id, err = g.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: other, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if id != "" || err == nil || !strings.Contains(err.Error(), "hybrid SSH") {
 		t.Fatalf("unsupported client: run %q, err %v", id, err)
 	}
@@ -203,7 +206,7 @@ func TestSubmitCommandRecordsSessionKey(t *testing.T) {
 	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	body, err := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap})
+	body, err := json.Marshal(SubmitRequest{ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,6 +225,40 @@ func TestSubmitCommandRecordsSessionKey(t *testing.T) {
 	}
 }
 
+func TestArtifactKeyExpiry(t *testing.T) {
+	for _, remaining := range []time.Duration{time.Minute, -time.Minute} {
+		t.Run(remaining.String(), func(t *testing.T) {
+			g := newTestRig(t)
+			pub, key := testClientKey(t)
+			repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
+			expires := time.Now().UTC().Add(remaining)
+			id, err := g.r.Submit(t.Context(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String(), ArtifactKeyExpires: expires})
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.backend.setArtifacts(id, map[string]string{"out.txt": "hello"})
+			g.backend.setStatus(id, exitedOK)
+			rec := g.waitFor(id, tornDown)
+			if rec.Reason != "Completed" || rec.ExitCode != 0 || rec.Artifacts == nil {
+				t.Fatalf("run %s: %s, artifacts %+v", id, rec.Reason, rec.Artifacts)
+			}
+			if remaining > 0 {
+				if !rec.Artifacts.Available() || !rec.Artifacts.Expires.Equal(expires) {
+					t.Fatalf("availability %+v, key expires %v", rec.Artifacts, expires)
+				}
+			} else {
+				if rec.Artifacts.Available() || rec.Artifacts.NotKept != "artifact decryption key expired" {
+					t.Fatalf("expired key: %+v", rec.Artifacts)
+				}
+				if _, err := os.Stat(g.r.artifactPath(id)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("expired archive: %v", err)
+				}
+			}
+			assertEmpty(t, g.cfg.StagingRoot)
+		})
+	}
+}
+
 func TestRunKeepsArtifacts(t *testing.T) {
 	t.Parallel()
 	g := newTestRig(t)
@@ -232,7 +269,7 @@ func TestRunKeepsArtifacts(t *testing.T) {
 		return nil
 	}
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +338,7 @@ func TestNativeArchivesBeforeStop(t *testing.T) {
 	nb := g.nativeRig()
 	pub, key := testClientKey(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: nativeJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: nativeJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +536,7 @@ func TestJobThatClosesItsArtifactsDirStillEnds(t *testing.T) {
 	wsRoot := g.useWorkspaceRoot()
 	pub, key := testClientKey(t)
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +564,7 @@ func TestNoArtifactsBeforeStopSucceeds(t *testing.T) {
 	pub, key := testClientKey(t)
 	g.backend.setStopErr(errors.New("warden: stop: containerd is unavailable"))
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -572,7 +609,7 @@ func TestUnstartedRunKeepsNoArtifacts(t *testing.T) {
 		pub, key := testClientKey(t)
 		g.backend.createErr = errors.New("warden: create: image pull failed")
 		repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 		if err == nil {
 			t.Fatal("Submit succeeded though Create failed")
 		}
@@ -591,7 +628,7 @@ func TestUnstartedRunKeepsNoArtifacts(t *testing.T) {
 		pub, key := testClientKey(t)
 		nb.createErr = errors.New("tartvm: clone failed")
 		repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: nativeJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+		id, err := g.r.Submit(context.Background(), SubmitRequest{Job: nativeJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 		if err == nil {
 			t.Fatal("Submit succeeded though Create failed")
 		}
@@ -617,7 +654,7 @@ func TestReconcileRetriesArtifactsAfterRestart(t *testing.T) {
 		return ctx.Err()
 	}
 	repo, snap := g.seed(map[string]string{"a.txt": "a\n"})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -660,9 +697,9 @@ func TestReconcileNativeRecordsArtifactsLost(t *testing.T) {
 	g.nativeRig()
 	key := testArtifactIdentity(t).Recipient().String()
 	now := time.Now().UTC()
-	running := Record{RunID: "r-0000000000000001", State: Running, Job: nativeJob(), Created: now, ArtifactRecipient: key}
+	running := Record{RunID: "r-0000000000000001", State: Running, Job: nativeJob(), Created: now, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key}
 	unstarted := Record{RunID: "r-0000000000000002", State: Stopped, Reason: "StartFailed", ExitCode: -1, TeardownPending: true,
-		Job: nativeJob(), Created: now, Finished: now, ArtifactRecipient: key}
+		Job: nativeJob(), Created: now, Finished: now, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key}
 	keyless := Record{RunID: "r-0000000000000003", State: Running, Job: nativeJob(), Created: now}
 	for _, rec := range []Record{running, unstarted, keyless} {
 		if err := g.r.store.Put(rec); err != nil {
@@ -872,6 +909,7 @@ func (g *testRig) pendingEnding(key *age.HybridIdentity, state State, created ti
 		rec.Reason, rec.Finished = "Completed", time.Now().UTC()
 	}
 	if key != nil {
+		rec.ArtifactKeyExpires = time.Now().Add(21 * 24 * time.Hour)
 		rec.ArtifactRecipient = key.Recipient().String()
 	}
 	if err := g.r.store.Put(rec); err != nil {
@@ -1189,7 +1227,7 @@ func (g *testRig) submitArtifactsRun(pub ssh.PublicKey, files map[string]string)
 	key := testArtifactIdentity(g.t)
 	g.t.Helper()
 	repo, snap := g.seed(map[string]string{"a.txt": strconv.FormatInt(time.Now().UnixNano(), 10)})
-	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactRecipient: key.Recipient().String()})
+	id, err := g.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: pub, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String()})
 	if err != nil {
 		g.t.Fatal(err)
 	}
@@ -1303,7 +1341,7 @@ func TestFetchPendingWhileTearingDown(t *testing.T) {
 	other, _ := s.dial()
 	entered, release := holdArtifacts(t, s.backend)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: s.clientKey, ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: s.clientKey, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1453,7 +1491,7 @@ func TestCancelWhileArchivingSucceeds(t *testing.T) {
 	s.r.artifactsWait = 300 * time.Millisecond
 	entered, release := holdArtifacts(t, s.backend)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: s.clientKey, ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
+	id, err := s.r.Submit(context.Background(), SubmitRequest{Job: testJob(), Repo: repo, Snapshot: snap, ClientKey: s.clientKey, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1594,7 +1632,7 @@ func TestTeardownWaitDropsArtifactsWhenStopFails(t *testing.T) {
 	pub, key := testClientKey(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC(),
-		ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
+		ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -1624,7 +1662,7 @@ func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterIt(t *testing.T) {
 	pub, key := testClientKey(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC(),
-		ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
+		ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -1653,7 +1691,7 @@ func TestArtifactsToComeRereadsAStaleRecord(t *testing.T) {
 	pub, key := testClientKey(t)
 	stale := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: testJob(), Created: time.Now().UTC(), Finished: time.Now().UTC(),
-		ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
+		ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
 	done := stale
 	done.TeardownPending = false
 	if err := g.r.store.Put(done); err != nil {
@@ -1685,7 +1723,7 @@ func TestTeardownWaitKeepsArtifactsDeadlineForPadsAfterNone(t *testing.T) {
 	pub, key := testClientKey(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC(),
-		ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
+		ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -1712,7 +1750,7 @@ func TestTeardownWaitResumesArtifactsDeadlineAfterStopRetry(t *testing.T) {
 	pub, key := testClientKey(t)
 	rec := Record{RunID: "r-0000000000000001", JobStarted: true, State: Exited, Reason: "Completed", TeardownPending: true,
 		Job: padJob(targetPad), Created: time.Now().UTC(), Finished: time.Now().UTC(),
-		ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
+		ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key.Recipient().String(), ClientKeyID: ssh.FingerprintSHA256(pub)}
 	if err := g.r.store.Put(rec); err != nil {
 		t.Fatal(err)
 	}
@@ -1938,7 +1976,7 @@ func TestOrphanSweepLeavesRunsBeingEnded(t *testing.T) {
 	key := testArtifactIdentity(t).Recipient().String()
 	now := time.Now().UTC()
 	ending := Record{RunID: "r-00000000000000ad", State: Exited, Reason: "Completed", Job: testJob(),
-		Created: now, Finished: now, ArtifactRecipient: key, TeardownPending: true}
+		Created: now, Finished: now, ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: key, TeardownPending: true}
 	if err := g.r.store.Put(ending); err != nil {
 		t.Fatal(err)
 	}

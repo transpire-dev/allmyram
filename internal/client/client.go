@@ -963,14 +963,15 @@ func (c *Client) Run(ctx context.Context, req RunRequest, stdout, stderr io.Writ
 		return fail(err)
 	}
 
-	ids, err := c.artifactKeys(true)
+	ids, expires, err := c.artifactKeys(true)
 	if err != nil {
 		return fail(fmt.Errorf("prepare artifact key: %w", err))
 	}
 	key := newIdempotencyKey()
 	submit, err := json.Marshal(runner.SubmitRequest{
 		Job: req.Job, Repo: repo, Snapshot: sha, IdempotencyKey: key, Branch: branch, Serve: req.Serve,
-		ArtifactRecipient: ids[0].(*age.HybridIdentity).Recipient().String(),
+		ArtifactKeyExpires: expires,
+		ArtifactRecipient:  ids[0].(*age.HybridIdentity).Recipient().String(),
 	})
 	if err != nil {
 		return fail(err)

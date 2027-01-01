@@ -22,7 +22,10 @@ func TestArtifactKeyLifetime(t *testing.T) {
 	c := Client{dir: dir, now: func() time.Time { return now }}
 	keys := func(submit bool, count int) []age.Identity {
 		t.Helper()
-		ids, err := c.artifactKeys(submit)
+		ids, expires, err := c.artifactKeys(submit)
+		if count == 1 && now.Before(start.Add(artifactWeek)) && !expires.Equal(start.Add(3*artifactWeek)) {
+			t.Fatalf("wrong initial expiry: %v", expires)
+		}
 		if err != nil || len(ids) != count {
 			t.Fatalf("at %v got %d identities, want %d: %v", now, len(ids), count, err)
 		}
@@ -65,7 +68,7 @@ func TestConcurrentArtifactKeys(t *testing.T) {
 	recipients := make(chan string, 8)
 	for range cap(recipients) {
 		wg.Go(func() {
-			ids, err := c.artifactKeys(true)
+			ids, _, err := c.artifactKeys(true)
 			if err != nil {
 				t.Error(err)
 				return
@@ -89,7 +92,7 @@ func TestConcurrentArtifactKeys(t *testing.T) {
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.artifactKeys(true); err == nil {
+	if _, _, err := c.artifactKeys(true); err == nil {
 		t.Fatal("accepted exposed keyring")
 	}
 	if err := os.Chmod(path, 0600); err != nil {
@@ -98,7 +101,7 @@ func TestConcurrentArtifactKeys(t *testing.T) {
 	if err := os.WriteFile(path, []byte("invalid"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.artifactKeys(true); err == nil {
+	if _, _, err := c.artifactKeys(true); err == nil {
 		t.Fatal("accepted corrupt keyring")
 	}
 	data, err := os.ReadFile(path)

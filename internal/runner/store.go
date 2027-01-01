@@ -95,8 +95,9 @@ type Record struct {
 	Usage *RunUsage `json:",omitempty"`
 	// ArtifactRecipient encrypts the archive. ClientKeyID identifies the
 	// authenticated submitter for retries, revocation and collection.
-	ArtifactRecipient string `json:",omitempty"`
-	ClientKeyID       string `json:",omitempty"`
+	ArtifactKeyExpires time.Time `json:",omitzero"`
+	ArtifactRecipient  string    `json:",omitempty"`
+	ClientKeyID        string    `json:",omitempty"`
 	// Artifacts is what became of the run's artifacts, written with the
 	// end of its teardown; nil when it had none.
 	Artifacts *ArtifactsResult `json:",omitempty"`

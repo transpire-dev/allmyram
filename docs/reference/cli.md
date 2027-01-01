@@ -510,7 +510,10 @@ artifacts were still being archived. It decrypts and unpacks them into
 stdout, and tells the runner, which then deletes its copy. Only the laptop
 that submitted the run can fetch them, until they expire: 24 times the
 run's duration, at least an hour and at most a week, from when the runner
-stored them. The destination is handled as for
+stored them. The artifact key's expiry can shorten this window. If the
+key has expired when the archive is made, the runner reports
+`artifact decryption key expired` and discards the archive. The job
+keeps its exit status. The destination is handled as for
 [`run`](#what-run-prints-when-the-job-ends): never overwritten, mode 0700,
 and a `.gitignore` in a `DIR` the client makes.
 

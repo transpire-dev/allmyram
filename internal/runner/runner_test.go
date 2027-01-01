@@ -1557,7 +1557,7 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 	t.Parallel()
 	s := newSSHRig(t)
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
-	body, err := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
+	body, err := json.Marshal(SubmitRequest{ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1592,7 +1592,7 @@ func TestSubmitAndStatusCommands(t *testing.T) {
 	// A run that failed to start says why in its status.
 	s.backend.createErr = errors.New("warden: boom")
 	s.backend.createDetail = "could not pull image \"x\": not found"
-	failBody, _ := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k2"})
+	failBody, _ := json.Marshal(SubmitRequest{ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, IdempotencyKey: "k2"})
 	if _, _, status := s.run("submit", string(failBody)); status == 0 {
 		t.Fatal("submit with a failing Create succeeded")
 	}
@@ -2295,7 +2295,7 @@ func TestSubmitServeRecorded(t *testing.T) {
 	repo, snap := s.seed(map[string]string{"a.txt": "a\n"})
 	submit := func(serve *Serve) string {
 		t.Helper()
-		body, err := json.Marshal(SubmitRequest{ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, Serve: serve})
+		body, err := json.Marshal(SubmitRequest{ArtifactKeyExpires: time.Now().Add(21 * 24 * time.Hour), ArtifactRecipient: testArtifactIdentity(t).Recipient().String(), Job: testJob(), Repo: repo, Snapshot: snap, Serve: serve})
 		if err != nil {
 			t.Fatal(err)
 		}

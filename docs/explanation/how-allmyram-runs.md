@@ -384,8 +384,13 @@ the client makes holds a `.gitignore` that ignores it, for git's sake.
 
 An unfetched archive waits 24 times as long as the run took, at least an
 hour and at most a week, counted from when it was stored: a 30-second job
-keeps its files an hour, an hour-long job a day. The runner deletes it
-earlier in two cases. When the data filesystem falls under the
+keeps its files an hour, an hour-long job a day. The laptop sends the
+artifact key's expiry with the recipient. The runner caps the archive's
+lifetime at that date. If a long job finishes after the key expires,
+the runner discards the archive and reports why. The job can run to
+completion even if the key expires.
+
+The runner deletes a stored archive earlier in two cases. When the data filesystem falls under the
 [free-space floor](../reference/linux-runner.md#the-free-space-floor), it
 deletes unfetched archives, nearest expiry first, until it is above the
 floor again, and stops running jobs only if that was not enough; archives

@@ -258,6 +258,12 @@ func (r *Runner) artifactsResult(e *ending, rec Record, resp warden.ArtifactsRes
 	case resp.Files == 0:
 		return nil
 	}
+	// An unusually long job may finish after its laptop retired the key.
+	// Check after archiving so a job with no files still reports no artifacts.
+	if !time.Now().Before(rec.ArtifactKeyExpires) {
+		r.removeStagedArchive(e.runID, e.native)
+		return &ArtifactsResult{NotKept: "artifact decryption key expired", Skipped: resp.Skipped}
+	}
 	dst := r.artifactPath(e.runID)
 	err = moveArchive(os.Rename, r.stagedArchive(e.runID, e.native), dst)
 	var fi os.FileInfo
@@ -278,9 +284,13 @@ func (r *Runner) artifactsResult(e *ending, rec Record, resp warden.ArtifactsRes
 	if finished.IsZero() {
 		finished = time.Now().UTC()
 	}
+	expires := time.Now().UTC().Add(keepFor(rec.Created, finished))
+	if rec.ArtifactKeyExpires.Before(expires) {
+		expires = rec.ArtifactKeyExpires
+	}
 	return &ArtifactsResult{
 		Files: resp.Files, Bytes: fi.Size(), Skipped: resp.Skipped,
-		Expires: time.Now().UTC().Add(keepFor(rec.Created, finished)),
+		Expires: expires,
 	}
 }
 
