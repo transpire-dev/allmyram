@@ -474,8 +474,13 @@ func TestLinuxBackendDial(t *testing.T) {
 	}
 	send(t, pod, conn, "answer")
 
-	ln.Close()
-	if _, err := (LinuxBackend{}).Dial(t.Context(), "", addr); !errors.Is(err, syscall.ECONNREFUSED) {
+	// The connected client's source port stays reserved without listening.
+	// A closed listener's port could be claimed by another parallel test.
+	source := netip.MustParseAddrPort(pod.RemoteAddr().String())
+	if unexpected, err := (LinuxBackend{}).Dial(t.Context(), "", source); !errors.Is(err, syscall.ECONNREFUSED) {
+		if unexpected != nil {
+			unexpected.Close()
+		}
 		t.Errorf("a port nothing listens on: %v, want connection refused", err)
 	}
 }
