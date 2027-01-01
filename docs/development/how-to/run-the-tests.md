@@ -47,3 +47,21 @@ If you are iterating on one area, run its part alone:
 - If you changed a package whose tests build only on Linux, such as
   `internal/warden`, `just test-linux-unit HOST PKG` runs them on a Linux host
   with no sandbox.
+
+## Check a fresh hybrid hoard on macOS
+
+On an Apple silicon Mac with Lima, use the pinned VM image from
+`internal/vmimage/vmimage.go`. The test verifies its SHA-512 digest.
+It needs internet access for tailcat and the Alpine image pull.
+
+```sh
+just build-darwin
+ALLMYRAM_TEST_VMIMAGE=/absolute/path/to/allmyram-vm-2150.15.0-5.raw.zst \
+  go test -tags integration -count=1 -v -timeout 12m ./cmd/allmyram -run '^TestHybridHoard$'
+```
+
+The test creates a temporary laptop, runner, sink and Lima VM. It runs
+two jobs and advances the first artifact key's creation date into the
+past to trigger rotation. It checks that the jobs used different
+recipients, fetches both archives and verifies the original SSH key's
+revocation on both members. It removes the temporary state on exit.

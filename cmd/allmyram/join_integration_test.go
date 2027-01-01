@@ -84,6 +84,13 @@ func TestInviteAndJoinOverTailcat(t *testing.T) {
 }
 
 func TestHybridDayKeyJoinsOverTailcat(t *testing.T) {
+	path, agent := newHybridLaptop(t)
+	checkRunnerJoin(t, path)
+	checkSinkJoin(t, path, agent)
+}
+
+func newHybridLaptop(t *testing.T) (string, *trusttest.Agent) {
+	t.Helper()
 	agent := trusttest.StartAgent(t)
 	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
 	if err != nil {
@@ -97,16 +104,19 @@ func TestHybridDayKeyJoinsOverTailcat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkRunnerJoin(t, path)
-	checkSinkJoin(t, path, agent)
+	return path, agent
 }
 
 func checkRunnerJoin(t *testing.T, configPath string) {
 	t.Helper()
+	joinRunnerAt(t, configPath, t.TempDir())
+}
+
+func joinRunnerAt(t *testing.T, configPath, dir string) runner.Config {
+	t.Helper()
 	inv := startCLIInvite(t, configPath, "y\n")
 	invite := inv.invite
 
-	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	if err := os.Mkdir(stateDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -158,6 +168,7 @@ func checkRunnerJoin(t *testing.T, configPath string) {
 	if !ok || entry.HostKey != authorizedLine(parsePub(t, host+".pub")) {
 		t.Errorf("client.json smaug = %+v, want the runner's host key", entry)
 	}
+	return runner.Config{Name: "smaug", StateDir: stateDir, RepoDir: filepath.Join(dir, "repos"), HostKey: host, TrustFile: filepath.Join(etc, hosttrust.TrustFileName)}
 }
 
 // A rejoin over real tailcat sends the laptop what the runner already
