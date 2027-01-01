@@ -6,6 +6,7 @@ package sshsrv
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -279,18 +280,26 @@ func TestTrustSyncRejectsForged(t *testing.T) {
 	}
 }
 
-func TestTrustSyncTooLarge(t *testing.T) {
+func TestTrustRequestLimits(t *testing.T) {
 	r := newSinkRig(t, nil)
 	auth, _ := r.client()
 	c := r.mustConnect(auth)
-	for cmd, limit := range map[string]int{
-		"trust-sync":      trust.MaxRevocationBytes,
-		"renew-host-cert": maxHostCertBytes,
-		"sink-record":     trust.MaxSinkRecordBytes,
+	for _, tc := range []struct {
+		cmd        string
+		limit      int
+		parseError string
+	}{
+		{"trust-sync", trust.MaxRevocationBytes, "parse revocations"},
+		{"renew-host-cert", maxHostCertBytes, "parse the host certificate"},
+		{"sink-record", trust.MaxSinkRecordBytes, "parse sink record"},
 	} {
-		_, stderr, status := runIn(t, c, cmd, make([]byte, limit+1))
-		if status != 1 || !strings.Contains(stderr, "larger than") {
-			t.Errorf("%s: status=%d stderr=%q", cmd, status, stderr)
+		_, stderr, status := runIn(t, c, tc.cmd, make([]byte, tc.limit))
+		if status != 1 || !strings.Contains(stderr, tc.parseError) {
+			t.Errorf("%s at limit: status=%d stderr=%q", tc.cmd, status, stderr)
+		}
+		_, stderr, status = runIn(t, c, tc.cmd, make([]byte, tc.limit+1))
+		if status != 1 || !strings.Contains(stderr, fmt.Sprintf("message is larger than %d bytes", tc.limit)) {
+			t.Errorf("%s above limit: status=%d stderr=%q", tc.cmd, status, stderr)
 		}
 	}
 }

@@ -172,6 +172,14 @@ func TestFullRevocationSetFits(t *testing.T) {
 }
 
 func TestHybridFullRevocationJoin(t *testing.T) {
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fullRevocationJoin(t, priv)
+}
+
+func TestOpenSSHHybridFullRevocationJoin(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "owner")
 	trusttest.GenerateHybridOwner(t, path)
 	pem, err := os.ReadFile(path)
@@ -200,8 +208,14 @@ func fullRevocationJoin(t *testing.T, priv any) {
 
 	// Both sides already hold every revocation, so a merge alone would
 	// conceal any records omitted in transit.
+	var hello laptopHelloBody
 	var finish finishMsg
 	o := r.run(func(dir string, i int, frame []byte) []byte {
+		if dir == "laptop->runner" && i == 1 {
+			var reveal revealMsg
+			unmarshalT(t, frame, &reveal)
+			unmarshalT(t, reveal.Body, &hello)
+		}
 		if dir == "laptop->runner" && i == 2 {
 			unmarshalT(t, frame, &finish)
 		}
@@ -212,6 +226,9 @@ func fullRevocationJoin(t *testing.T, priv any) {
 	}
 	if len(r.finished) != 1 || len(r.finished[0]) != trust.MaxRevocations {
 		t.Fatal("laptop did not receive the full runner revocation set")
+	}
+	if !bytes.Equal(hello.Revocations, r.laptopRevs.Marshal()) {
+		t.Fatal("laptop hello omitted revocations")
 	}
 	if !bytes.Equal(finish.Revocations, r.laptopRevs.Marshal()) {
 		t.Fatal("runner did not receive the full laptop revocation set")

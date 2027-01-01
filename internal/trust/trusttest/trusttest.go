@@ -15,7 +15,6 @@ import (
 	"net"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,9 +27,6 @@ import (
 // These interoperability tests require both implementations of the algorithm.
 func GenerateHybridOwner(t *testing.T, path string) {
 	t.Helper()
-	if !slices.Contains(ssh.SupportedAlgorithms().PublicKeyAuths, "ssh-mldsa87-p384") {
-		t.Skip("Go SSH lacks ssh-mldsa87-p384 certificate support")
-	}
 	keys, err := exec.CommandContext(t.Context(), "ssh", "-Q", "key").Output()
 	if errors.Is(err, exec.ErrNotFound) || err == nil && !strings.Contains(string(keys), "ssh-mldsa87-p384\n") {
 		t.Skip("requires OpenSSH with ssh-mldsa87-p384")

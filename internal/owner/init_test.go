@@ -66,10 +66,8 @@ func TestHybridOwnerFromAgent(t *testing.T) {
 	blob, err := base64.StdEncoding.DecodeString(fields[1])
 	must(t, err)
 	pub := &agent.Key{Format: fields[0], Blob: blob}
-	if slices.Contains(ssh.SupportedAlgorithms().PublicKeyAuths, pub.Type()) {
-		must(t, trust.CheckOwnerKeyType(pub))
-		return
-	}
+	must(t, trust.CheckOwnerKeyType(pub))
+	pub.Blob = blob[:len(blob)-1]
 	ag := trusttest.StartAgent(t, pub)
 	dir := filepath.Join(t.TempDir(), "allmyram")
 	_, err = Init(ctx, InitOptions{
@@ -78,12 +76,21 @@ func TestHybridOwnerFromAgent(t *testing.T) {
 		OwnerFingerprint: ssh.FingerprintSHA256(pub),
 	})
 	if err == nil || !strings.Contains(err.Error(), "cannot read ssh-mldsa87-p384 owner key") {
-		t.Fatalf("expected unsupported hybrid key, got %v", err)
+		t.Fatalf("expected malformed hybrid key, got %v", err)
 	}
 	wantSigns(t, ag, 0)
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("expected no configuration directory, stat returned %v", err)
 	}
+}
+
+func TestInitSelectsHybridOwner(t *testing.T) {
+	opts, agent, _ := initFixture(t)
+	priv, err := ssh.GenerateCompositeKey(ssh.KeyAlgoMLDSA87P384)
+	must(t, err)
+	pub := agent.AddKey(t, priv)
+	opts.OwnerFingerprint = ssh.FingerprintSHA256(pub)
+	checkAgentInit(t, opts, agent, pub)
 }
 
 func TestInitSelectsP384Owner(t *testing.T) {
