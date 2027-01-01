@@ -1186,12 +1186,12 @@ func TestCancel(t *testing.T) {
 	g.writeLog(criLine("stdout", "F", "working"))
 	g.running()
 
-	var cancelErr atomic.Value
+	cancelErr := make(chan error, 1)
+	canceller := g.client(runnerName)
 	stdout, stderr := newStreams(func(n int) {
 		if n == 1 {
 			go func() {
-				err := g.client(runnerName).Cancel(context.Background(), g.backend.runIDs()[0])
-				cancelErr.Store(fmt.Sprint(err))
+				cancelErr <- canceller.Cancel(t.Context(), g.backend.runIDs()[0])
 			}()
 		}
 	})
@@ -1199,8 +1199,14 @@ func TestCancel(t *testing.T) {
 	if code != 130 {
 		t.Errorf("exit %d, want 130", code)
 	}
-	if got := cancelErr.Load(); got != "<nil>" {
-		t.Errorf("cancel: %v", got)
+	// Run can observe the cancelled state before Cancel gets its reply.
+	select {
+	case err := <-cancelErr:
+		if err != nil {
+			t.Errorf("cancel: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Cancel did not return")
 	}
 	if !strings.Contains(stderr.String(), "cancelled") {
 		t.Errorf("stderr %q should say the run was cancelled", stderr.String())
