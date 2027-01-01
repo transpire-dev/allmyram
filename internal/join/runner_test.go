@@ -225,7 +225,9 @@ func fullRevocationJoin(t *testing.T, priv any) {
 	// conceal any records omitted in transit.
 	var hello laptopHelloBody
 	var finish finishMsg
-	o := r.run(func(dir string, i int, frame []byte) []byte {
+	// Under -race each peer verifies hundreds of signatures across several
+	// exchanges. Keep the production deadline on each individual step.
+	o := r.runWithin(time.Minute, func(dir string, i int, frame []byte) []byte {
 		if dir == "laptop->runner" && i == 1 {
 			var reveal revealMsg
 			unmarshalT(t, frame, &reveal)

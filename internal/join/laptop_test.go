@@ -200,7 +200,12 @@ type rewriteFunc func(dir string, i int, frame []byte) []byte
 // when rewrite is set.
 func (r *rig) run(rewrite rewriteFunc) outcome {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return r.runWithin(10*time.Second, rewrite)
+}
+
+func (r *rig) runWithin(limit time.Duration, rewrite rewriteFunc) outcome {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(r.t.Context(), limit)
 	defer cancel()
 
 	var wg sync.WaitGroup
